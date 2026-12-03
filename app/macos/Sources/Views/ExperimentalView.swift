@@ -26,6 +26,7 @@ struct ExperimentalView: View {
                     }
                 }
                 .settingsMark(String(localized: "Agent"))
+                .tourTarget("experimental.agent")
                 if model.agentEnabled {
                     LabeledContent("Where it thinks, its model and memory") {
                         Button("Agent Settings") {

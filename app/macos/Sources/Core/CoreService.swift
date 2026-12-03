@@ -58,6 +58,13 @@ final class CoreService: @unchecked Sendable {
     static var defaultConfig: String {
         var cfg: [String: Any] = ["language": L10n.uiLanguage,
                                   "fleet": true]
+        // Valtz as a server (Settings › Valtz Server), as its settings say
+        // -- never in a scripted run, which leaves the person's port alone.
+        // (VALTZ_SNAPSHOT_SERVE=1: one that listens -- a scratch HOME's
+        // settings, its own port -- an MCP client's calls seen on screen.)
+        let scripted = ProcessInfo.processInfo.environment["VALTZ_SNAPSHOT"] != nil
+        cfg["serve"] = !scripted
+            || ProcessInfo.processInfo.environment["VALTZ_SNAPSHOT_SERVE"] != nil
         // A scripted run keeps a fleet of its own, unless one is named:
         // the person's is left alone.
         let env = ProcessInfo.processInfo.environment
@@ -206,8 +213,34 @@ final class CoreService: @unchecked Sendable {
     func agentState(_ agent: String) -> CoreReply {
         send(core.agent_state, ["agent": agent])
     }
+    /// The project's sessions of this run, newest first.
+    func agents(project: String) -> CoreReply {
+        send(core.agents, ["project": project])
+    }
     func agentSettingsJSON() -> Data {
         Data(String(core.agent_settings()).utf8)
+    }
+
+    // MARK: Valtz as a server (DESIGN §9e)
+
+    /// {"settings", "state"}: Settings › Valtz Server.
+    func serverJSON() -> Data {
+        Data(String(core.serve_settings()).utf8)
+    }
+    /// Any of the settings' keys but "token"; the reply carries the
+    /// settings and the state, an error too where it could not listen.
+    func setServer(_ changes: [String: Any]) -> CoreReply {
+        send(core.set_serve_settings, changes)
+    }
+    func serverStateJSON() -> Data {
+        Data(String(core.serve_state()).utf8)
+    }
+    func newServerToken() -> CoreReply {
+        reply(core.serve_new_token())
+    }
+    /// The project of the window in front: what an MCP client works on.
+    func serveFrontProject(_ project: String) {
+        _ = send(core.serve_front_project, ["project": project])
     }
     func setAgentSettings(_ settings: [String: Any]) -> CoreReply {
         send(core.set_agent_settings, settings)
@@ -249,6 +282,23 @@ final class CoreService: @unchecked Sendable {
             "{\"seq\":\(seq),\"max\":\(max)}"))).utf8)
     }
     func clearLog() { core.clear_log() }
+
+    /// A line of the app's in the Log (the intro's steps): never a
+    /// credential or a project's content.
+    func noteLog(_ category: String, _ text: String) {
+        guard let data = try? JSONSerialization.data(withJSONObject: [
+            "category": category, "text": text]) else { return }
+        core.note_log(std.string(String(decoding: data, as: UTF8.self)))
+    }
+
+    /// THE INTRO's SETUP (bridge onboarding_plan): what the uses chosen
+    /// need downloaded, and where it goes.
+    func onboardingPlan(_ uses: [String]) -> Data {
+        let data = (try? JSONSerialization.data(withJSONObject: [
+            "uses": uses])) ?? Data()
+        return Data(String(core.onboarding_plan(
+            std.string(String(decoding: data, as: UTF8.self)))).utf8)
+    }
 
     /// The machine's live load (the status bar's; any thread).
     func machineStatusJSON() -> Data {
@@ -559,6 +609,14 @@ final class CoreService: @unchecked Sendable {
                                  "frames": frames])
     }
 
+    /// A timeline's frame rate (num / den): its layers and keys kept
+    /// where they play, in seconds.
+    func setCompositionRate(project: String, asset: String, num: Int64,
+                            den: Int64) -> CoreReply {
+        send(core.set_timeline, ["project": project, "asset": asset,
+                                 "rate_num": num, "rate_den": den])
+    }
+
     /// The generation history, oldest first ("entries").
     func history(project: String) -> CoreReply {
         reply(core.history_json(std.string(project)))
@@ -568,6 +626,24 @@ final class CoreService: @unchecked Sendable {
     /// "prompt", "inline"?, "row"?, "prompt_asset"?} -> {"asset"}.
     func capturePrompt(_ req: [String: Any]) -> CoreReply {
         send(core.capture_prompt, req)
+    }
+
+    /// A new empty prompt (bridge new_prompt) -> {"asset"}.
+    func newPrompt(project: String) -> CoreReply {
+        send(core.new_prompt, ["project": project])
+    }
+
+    /// A prompt's copy, its words its own (bridge duplicate_prompt).
+    func duplicatePrompt(project: String, asset: String) -> CoreReply {
+        send(core.duplicate_prompt, ["project": project, "asset": asset])
+    }
+
+    /// A prompt's words changed in place -- refused once something was
+    /// made from it (bridge set_prompt_text).
+    func setPromptText(project: String, asset: String,
+                       text: String) -> CoreReply {
+        send(core.set_prompt_text,
+             ["project": project, "asset": asset, "text": text])
     }
 
     /// The task queue (generations, upscales, exports), in the order they
@@ -845,11 +921,15 @@ final class CoreService: @unchecked Sendable {
               let t = r["transform"] as? [Double], t.count == 6 else {
             return nil
         }
+        let clip = (r["clip"] as? [Double]).flatMap { k in
+            k.count == 4 ? CGRect(x: k[0], y: k[1], width: k[2], height: k[3])
+                         : nil
+        }
         return CropPlacement(
             canvas: CGSize(width: canvas[0], height: canvas[1]),
             transform: CGAffineTransform(a: t[0], b: t[1], c: t[2], d: t[3],
                                          tx: t[4], ty: t[5]),
-            pad: spec.padColor)
+            pad: spec.padColor, clip: clip)
     }
 
     /// An identity crop spelled out, so the core places the content on

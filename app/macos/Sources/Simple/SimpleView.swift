@@ -370,7 +370,7 @@ struct StageDrop: DropDelegate {
     }
 }
 
-private struct StageSlotKey: PreferenceKey {
+struct StageSlotKey: PreferenceKey {
     static let defaultValue: Anchor<CGRect>? = nil
     static func reduce(value: inout Anchor<CGRect>?,
                        nextValue: () -> Anchor<CGRect>?) {
@@ -609,7 +609,7 @@ private struct StagePlayer: View {
     }
 }
 
-private struct ResultStage: View {
+struct ResultStage: View {
     @Bindable var model: AppModel
     /// The editor's own area, in the window (SimpleView): the drag ring
     /// reaches no further.
@@ -671,6 +671,7 @@ private struct ResultStage: View {
                         model.stageCardFrame = $0
                         cardWidth = $0.width
                     }
+                    .tourTarget("stage")
                     // Media dropped on the stage are INSTANTIATED in its
                     // work: in the selected layer when it is blank, else
                     // in a new one right above it (StageDrop).
@@ -1047,8 +1048,7 @@ private struct ResultStage: View {
                             case .ended:
                                 bandHovered.remove(i)
                             }
-                            model.stageDragReady = !model.navOpen
-                                && !model.timelineOpen
+                            model.stageDragReady = !model.timelineOpen
                                 && !bandHovered.isEmpty
                         }
                         .pointerStyle(.grabIdle)
@@ -1144,12 +1144,15 @@ private struct ClipBar: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            TitleBarButton(symbol: "repeat", title: "Loop",
-                           help: loops ? "Play the clip once"
-                                       : "Play the clip again and again",
-                           on: loops, action: toggle)
-                .titleBarCapsule()
+            // Loop goes with the transport -- its mute and its playback
+            // -- shown with the prompt box, not the timeline's.
             if let transport {
+                TitleBarButton(symbol: "repeat", title: "Loop",
+                               help: loops ? "Play the clip once"
+                                           : "Play the clip again and again",
+                               on: loops, action: toggle)
+                    .titleBarCapsule()
+                    .transition(.opacity)
                 transport
                     .transition(.opacity)
             }
@@ -1157,14 +1160,16 @@ private struct ClipBar: View {
                 TitleBarButton(symbol: "camera.viewfinder",
                                title: "Grab Frame",
                                help: "Grab this frame as a still, into the prompt",
-                               on: false, action: grabFrame)
+                               on: false, labeled: true,
+                               action: grabFrame)
                     .titleBarCapsule()
             }
             if canContinue {
                 TitleBarButton(symbol: "arrow.right.to.line",
                                title: "Continue",
                                help: "Continue the clip from its end: its picture and sound, or the latents it kept",
-                               on: false, action: openMenu)
+                               on: false, labeled: true,
+                               action: openMenu)
                     .background(MenuAnchorView(anchor: anchor))
                     .titleBarCapsule()
                     .onChange(of: menuRequest) { openMenu() }

@@ -264,14 +264,11 @@ struct AtlasPlacementPanel: View {
                 Label("Open in Editor", systemImage: "rectangle.and.pencil.and.ellipsis")
             }
             .help("Open the composition in the editor, the Trim panel there")
-            Button {
+            AtlasCircleButton(symbol: "xmark",
+                              help: String(localized: "Close")) {
                 model.atlasNodeOpen = nil
-            } label: {
-                Image(systemName: "xmark")
             }
-            .buttonStyle(.borderless)
             .keyboardShortcut(.cancelAction)
-            .help("Close")
         }
     }
 

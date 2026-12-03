@@ -666,7 +666,7 @@ struct SpeedRow: View {
             }
         }
         .frame(maxWidth: .infinity)
-        .searchMark(model.searchHits.contains(SettingsRow.speed))
+        .searchMark(model.searchLevel(SettingsRow.speed))
     }
 
     @ViewBuilder

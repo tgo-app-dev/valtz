@@ -163,6 +163,18 @@ zip(const Crop& p, const Crop& a, const Crop& b, const Crop& n, F f)
   }
   for (int i = 0; i < 4; ++i) {
     o.pad[i] = f(p.pad[i], a.pad[i], b.pad[i], n.pad[i]);
+    o.clip[i] = f(p.clip[i], a.clip[i], b.clip[i], n.clip[i]);
+  }
+  return o;
+}
+
+template <class F>
+Clip
+zip(const Clip& p, const Clip& a, const Clip& b, const Clip& n, F f)
+{
+  Clip o;
+  for (int i = 0; i < 4; ++i) {
+    o.edges[i] = f(p.edges[i], a.edges[i], b.edges[i], n.edges[i]);
   }
   return o;
 }
@@ -267,6 +279,13 @@ spline(const Crop& p, const Crop& a, const Crop& b, const Crop& n,
 Rotation
 spline(const Rotation& p, const Rotation& a, const Rotation& b,
        const Rotation& n, const SplineSpan& s)
+{
+  return spline_of(p, a, b, n, s);
+}
+
+Clip
+spline(const Clip& p, const Clip& a, const Clip& b, const Clip& n,
+       const SplineSpan& s)
 {
   return spline_of(p, a, b, n, s);
 }
@@ -397,6 +416,7 @@ lerp(const Crop& a, const Crop& b, double t)
   o.rotate = mix(a.rotate, b.rotate, t);
   for (int i = 0; i < 4; ++i) {
     o.pad[i] = mix(a.pad[i], b.pad[i], t);
+    o.clip[i] = mix(a.clip[i], b.clip[i], t);
   }
   return o;
 }
@@ -405,6 +425,16 @@ Rotation
 lerp(const Rotation& a, const Rotation& b, double t)
 {
   return {mix(a.degrees, b.degrees, t)};
+}
+
+Clip
+lerp(const Clip& a, const Clip& b, double t)
+{
+  Clip o;
+  for (int i = 0; i < 4; ++i) {
+    o.edges[i] = mix(a.edges[i], b.edges[i], t);
+  }
+  return o;
 }
 
 Json
@@ -442,8 +472,17 @@ to_json(const KeyedCrop& k)
     key_json(v, key);
     turns.push_back(std::move(v));
   }
+  Json edges = Json::array();
+  for (const auto& key : k.edge.keys) {
+    const auto& e = key.value.edges;
+    Json v = {{"clip_t", e[0]}, {"clip_r", e[1]}, {"clip_b", e[2]},
+              {"clip_l", e[3]}};
+    key_json(v, key);
+    edges.push_back(std::move(v));
+  }
   return {{"keys", std::move(keys)},
           {"rotate_keys", std::move(turns)},
+          {"clip_keys", std::move(edges)},
           {"pad_r", k.pad[0]}, {"pad_g", k.pad[1]},
           {"pad_b", k.pad[2]}, {"pad_a", k.pad[3]},
           {"rate_num", k.rate.num},
@@ -483,8 +522,33 @@ keyed_crop_from_json(const Json& j)
     }
   }
   k.turn.rate = k.rate;
+  // The clip: its own track; else -- a still's flat crop -- the
+  // placement keys' own clips.
+  const Json clips = jget(j, "clip_keys", Json());
+  if (clips.is_array() && clips.empty()) {
+    // None: an empty track, as written.
+  } else if (clips.is_array()) {
+    Json t = {{"keys", clips}, {"rate_num", k.rate.num},
+              {"rate_den", k.rate.den}};
+    k.edge = track_from_json<Clip>(t, [](const Json& v) {
+      Clip c;
+      const char* names[] = {"clip_t", "clip_r", "clip_b", "clip_l"};
+      for (int i = 0; i < 4; ++i) {
+        c.edges[i] = std::clamp(jget(v, names[i], 0.0), 0.0, 1.0);
+      }
+      return c;
+    });
+  } else {
+    for (const auto& key : k.place.keys) {
+      k.edge.keys.push_back({key.frame, {key.value.clip}, key.interp});
+    }
+  }
+  if (!k.edge.empty()) {
+    k.edge.rate = k.rate;
+  }
   for (auto& key : k.place.keys) {
     key.value.rotate = 0;
+    key.value.clip = {0, 0, 0, 0};
   }
   // One background for the whole clip: the track's, else its first key's.
   const Crop first = k.place.empty() ? crop_from_json(j)

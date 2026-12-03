@@ -19,7 +19,29 @@ Crop::identity() const
   const bool own_canvas = (canvas.width == 0 && canvas.height == 0) ||
                           canvas == content;
   return scale_x == 1 && scale_y == 1 && offset_x == 0 && offset_y == 0 &&
-         rotate == 0 && own_canvas;
+         rotate == 0 && !clipped() && own_canvas;
+}
+
+std::array<double, 4>
+held_clip(std::array<double, 4> c, double w, double h)
+{
+  for (auto& v : c) {
+    v = std::isfinite(v) ? std::clamp(v, 0.0, 1.0) : 0.0;
+  }
+  // The most two opposite edges may take: all but a pixel.
+  auto most = [](double size) {
+    return size >= 1 ? std::max(0.0, 1 - 1 / size) : 0.999;
+  };
+  auto hold = [](double& a, double& b, double cap) {
+    const double sum = a + b;
+    if (sum > cap && sum > 0) {
+      a *= cap / sum;
+      b *= cap / sum;
+    }
+  };
+  hold(c[0], c[2], most(h));
+  hold(c[1], c[3], most(w));
+  return c;
 }
 
 Json
@@ -28,7 +50,7 @@ to_json(const Crop& c)
   if (c.identity()) {
     return Json::object();
   }
-  return {
+  Json j = {
     {"content_w", c.content.width}, {"content_h", c.content.height},
     {"canvas_w", c.canvas.width},   {"canvas_h", c.canvas.height},
     {"scale_x", c.scale_x},         {"scale_y", c.scale_y},
@@ -37,6 +59,13 @@ to_json(const Crop& c)
     {"pad_r", c.pad[0]}, {"pad_g", c.pad[1]}, {"pad_b", c.pad[2]},
     {"pad_a", c.pad[3]},
   };
+  if (c.clipped()) {
+    j["clip_t"] = c.clip[0];
+    j["clip_r"] = c.clip[1];
+    j["clip_b"] = c.clip[2];
+    j["clip_l"] = c.clip[3];
+  }
+  return j;
 }
 
 Crop
@@ -63,6 +92,11 @@ crop_from_json(const Json& j)
   for (int i = 0; i < 4; ++i) {
     c.pad[i] = std::clamp(jget(j, keys[i], c.pad[i]), 0.0, 1.0);
   }
+  const char* edges[] = {"clip_t", "clip_r", "clip_b", "clip_l"};
+  for (int i = 0; i < 4; ++i) {
+    c.clip[i] = jget(j, edges[i], 0.0);
+  }
+  c.clip = held_clip(c.clip, c.content.width, c.content.height);
   return c;
 }
 
@@ -99,6 +133,15 @@ crop_placement(const Crop& c, double w, double h)
   const double cy = p.canvas_h / 2 - c.offset_y * p.canvas_h;
   m.tx = cx - (m.a * w / 2 + m.c * h / 2);
   m.ty = cy - (m.b * w / 2 + m.d * h / 2);
+  // The clip: what is kept, y up -- the bottom edge's share from y 0.
+  if (c.clipped() && w > 0 && h > 0) {
+    const auto k = held_clip(c.clip, w, h);
+    p.clipped = true;
+    p.clip_x = k[3] * w;
+    p.clip_y = k[2] * h;
+    p.clip_w = std::max(1.0, w * (1 - k[1] - k[3]));
+    p.clip_h = std::max(1.0, h * (1 - k[0] - k[2]));
+  }
   return p;
 }
 

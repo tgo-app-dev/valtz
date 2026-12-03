@@ -486,6 +486,25 @@ Controller::split_plan_(const project::Recipe& r, const engine::ModelRef& ref,
       }
     }
   }
+  // A COMPRESSED COPY on a rank (catalog `tensor_parallel.packs`): true,
+  // any vpipe cuts it; false, none does; a split family's name (MAGI-2's
+  // "magi2-packs", vpipe's tensor-parallel-magi2-packs/1), only where
+  // both Macs' vpipe lists it -- and then only the same copy on both:
+  // each MAGI-2 rank routes on its own split projection and router, so a
+  // compressed one beside an original would pick other experts. This
+  // Mac's here, the member's below.
+  const Json packs_j = jget(widths, "packs", Json(true));
+  const std::string packs_needs =
+      packs_j.is_string() ? packs_j.get<std::string>() : std::string();
+  const bool packs = packs_j.is_boolean() ? packs_j.get<bool>() : true;
+  const bool compressed_here =
+      m != nullptr && _store->info(*m).compressed_bits > 0;
+  if (compressed_here &&
+      (!packs || (!packs_needs.empty() &&
+                  std::ranges::find(families, packs_needs) ==
+                      families.end()))) {
+    return no(msg::kSplitPack, {{"model", model_name}});
+  }
   // What a rank cannot run yet (vpipe refuses each by name): a DiT, VAE
   // or text encoder of Custom's own -- a community DiT is int8 ConvRot or
   // FP8, and a rank cuts only dense and affine weights.
@@ -604,6 +623,26 @@ Controller::split_plan_(const project::Recipe& r, const engine::ModelRef& ref,
   }
   if (flash && !in_list(jget(self, "split_families", Json()), "h3-flash")) {
     return no(msg::kSplitFlash);
+  }
+  // (a member before compressed_in_use says nothing: its own vpipe
+  // refuses the rank instead -- and lists no packs family)
+  if (m != nullptr && (!packs || !packs_needs.empty())) {
+    const bool compressed_there =
+        in_list(jget(self, "compressed_in_use", Json()), m->id);
+    if (compressed_there &&
+        (!packs ||
+         !in_list(jget(self, "split_families", Json()), packs_needs))) {
+      return no(msg::kSplitPackThere, {{"model", model_name}});
+    }
+    if (compressed_here &&
+        !in_list(jget(self, "split_families", Json()), packs_needs)) {
+      return no(msg::kSplitPackThere, {{"model", model_name}});
+    }
+    if (compressed_here != compressed_there) {
+      return no(msg::kSplitPackMismatch,
+                {{"model", model_name},
+                 {"member", jget<std::string>(self, "name", c.pair_member)}});
+    }
   }
   // Each Mac its share of the heads, by its GPU (or as set), the
   // feed-forward rows alike.
@@ -773,6 +812,16 @@ Controller::split_plan_(const project::Recipe& r, const engine::ModelRef& ref,
       in_list(jget(self, "split_families", Json()), "h3-long-prompts")) {
     plan.local["prompt_bands"] = true;
     plan.peer["prompt_bands"] = true;
+  }
+  // A MAGI-2 rank checks the other runs its checkpoint (the generation's
+  // first exchange its identity: a compressed copy beside an original, or
+  // another model of its shape, fails by name) where both Macs' vpipe
+  // reads `checkpoint_id` -- it adds an exchange, so both or neither.
+  if (family_needs == "magi2" &&
+      std::ranges::find(families, "magi2-checkpoint-id") != families.end() &&
+      in_list(jget(self, "split_families", Json()), "magi2-checkpoint-id")) {
+    plan.local["checkpoint_id"] = true;
+    plan.peer["checkpoint_id"] = true;
   }
   // A PICTURE's rank bands where both Macs' vpipe reads the floor for its
   // family ("<family>-bands": FLUX.3's and Qwen-Image's /2, the others'
@@ -1075,6 +1124,7 @@ Controller::serve_train_rank_(const fleet::Offer& o, const std::string& from,
   spec.id = o.id;
   spec.op = std::string(engine::kOpTrainLora);
   spec.model.id = m->id;
+  fit_parts_(*m);
   spec.model.dir = info.path();
   spec.output_dir = state;
   spec.params = {{"train_follower", true},

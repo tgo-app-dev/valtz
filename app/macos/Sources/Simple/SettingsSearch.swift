@@ -137,12 +137,11 @@ struct SettingsRow: Identifiable, Sendable {
                             + Modality.allCases.flatMap {
                                 m.modelOptions(for: $0).map(\.name)
                             }),
-            // While the ratio row is hidden, its ratios find the row
-            // that brings it back.
-            SettingsRow(id: orientation, panel: .generate,
-                        terms: [String(localized: "Orientation")]
-                            + Orientation.allCases.map(\.label)
-                            + (m.showsAspectRatio ? [] : ratios)),
+            // The Aspect Ratio row: the orientation and its ratio.
+            SettingsRow(id: aspect, panel: .generate,
+                        terms: [String(localized: "Aspect ratio"),
+                                String(localized: "Orientation")]
+                            + Orientation.allCases.map(\.label) + ratios),
             SettingsRow(id: size, panel: .generate,
                         terms: [String(localized: "Size"),
                                 String(localized: "Custom"),
@@ -161,12 +160,6 @@ struct SettingsRow: Identifiable, Sendable {
                         terms: [String(localized: "Seed"),
                                 String(localized: "Random")]),
         ]
-        // Shown only when there is a choice to make.
-        if m.showsAspectRatio {
-            rows.append(SettingsRow(
-                id: aspect, panel: .generate,
-                terms: [String(localized: "Aspect ratio")] + ratios))
-        }
         // A clip's length, while the card makes clips.
         if m.activeModality == .video {
             rows.append(SettingsRow(

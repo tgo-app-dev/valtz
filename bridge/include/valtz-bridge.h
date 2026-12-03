@@ -166,11 +166,29 @@ public:
   std::string agents(const std::string& request_json) const;
   std::string agent_settings() const;
   std::string set_agent_settings(const std::string& request_json);
+  // VALTZ AS A SERVER (Controller::serve_settings, DESIGN §9e; Settings ›
+  // Valtz Server): serve_settings -> {"settings", "state"};
+  // set_serve_settings (any settings' keys but "token") -> the same, an
+  // error carrying them when it could not listen; serve_state;
+  // serve_new_token -> {"token"}; serve_front_project ({"project"}: the
+  // window in front's, "" none).
+  std::string serve_settings() const;
+  std::string set_serve_settings(const std::string& request_json);
+  std::string serve_state() const;
+  std::string serve_new_token();
+  std::string serve_front_project(const std::string& request_json);
   std::string set_agent_key(const std::string& request_json);
   // {"seq", "max"?} -> {"ok", "rows", "next", "first"}: the Log view's
   // rows after `seq` (Controller::log_since); clear_log empties it.
   std::string log_since(const std::string& request_json) const;
   void clear_log();
+  // {"category", "text"}: a line of the app's in the Log (the intro's
+  // steps), as the core's own are written -- never credentials or a
+  // project's content.
+  void note_log(const std::string& request_json);
+  // THE INTRO's SETUP (Controller::onboarding_plan): {"uses": ["image",
+  // "video", "voice", "music", "agent"]} -> its plan.
+  std::string onboarding_plan(const std::string& request_json) const;
   // Whether the GPU is held back now: {"verdict", "clock_mhz",
   // "ceiling_mhz", "gpu_active_pct", "temp_c", "os_thermal_state"}.
   // Blocks for `window_ms` -- call it off the main thread.
@@ -334,6 +352,11 @@ public:
   //  assets_json lists a prompt's "text" and "uses".
   std::string capture_prompt(const std::string& request_json);
   std::string set_prompt_text(const std::string& request_json);
+  // {"project"} -> {"ok", "asset"}: a new EMPTY prompt ("Prompt 1");
+  // {"project", "asset"} -> {"ok", "asset"}: that prompt's COPY, its
+  // words its own to change (Controller::new_prompt, duplicate_prompt).
+  std::string new_prompt(const std::string& request_json);
+  std::string duplicate_prompt(const std::string& request_json);
   // {"project", "model"?, "references": [ids], "continue"?,
   //  "latents_only"?: [ids]} -> {"ok", "tags": {asset: "<Picture 1>"}}:
   //  what a clip's references are called -- "" a RefMod of latents only

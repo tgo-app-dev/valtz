@@ -25,15 +25,14 @@ struct InspectorView: View {
     /// VIEW ONLY, Information alone (the tab asked for kept for after).
     private var section: InspectorTab {
         if model.viewOnly { return .info }
-        return model.promptImmersive && model.inspectorTab != .layers
-            ? .assets : model.inspectorTab
+        return model.promptImmersive ? .assets : model.inspectorTab
     }
 
     /// The sections offered: the Prompt Editor's two, view only
     /// Information, else the three.
     private var sections: [InspectorTab] {
         model.viewOnly ? [.info]
-            : model.promptImmersive ? [.layers, .assets]
+            : model.promptImmersive ? [.assets]
             : InspectorTab.allCases
     }
 
@@ -41,10 +40,26 @@ struct InspectorView: View {
     /// work holding the project): what is shown is read, not set.
     private var readOnly: Bool { model.viewOnly || model.agentHolds }
 
+    /// Information's folded sections: how it was made, its prompt.
+    @AppStorage("view.info.methodFolded") private var methodFolded = false
+    @AppStorage("view.info.promptFolded") private var promptFolded = false
+
     var body: some View {
         VStack(spacing: 0) {
+            // The Agent's screen: Assets alone -- dragged into its input,
+            // a transcript reopened as a chat.
+            if model.screen == .agent {
+                Label(InspectorTab.assets.label,
+                      systemImage: InspectorTab.assets.symbol)
+                    .font(.system(size: 11, weight: .semibold))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 16)
+                    .padding(.top, 12)
+                    .padding(.bottom, 4)
+                content(.assets, stacked: false)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             // View only: Information alone, no sections to stack or pick.
-            if model.viewOnly {
+            } else if model.viewOnly {
                 Label(InspectorTab.info.label,
                       systemImage: InspectorTab.info.symbol)
                     .font(.system(size: 11, weight: .semibold))
@@ -72,6 +87,7 @@ struct InspectorView: View {
                     }
                     .pickerStyle(.segmented)
                     .labelsHidden()
+                    .tourTarget("inspector.picker")
                     // Made again when its sections change (the Prompt
                     // Editor's two, the stage's three): the segmented
                     // control keeps the widths it had, and the new labels
@@ -122,8 +138,9 @@ struct InspectorView: View {
     private func content(_ t: InspectorTab, stacked: Bool) -> some View {
         switch t {
         case .info: information
-        case .layers: LayersSection(model: model, notes: !stacked)
-        case .assets: AssetsSection(model: model, notes: !stacked)
+        case .assets:
+            AssetsSection(model: model, notes: !stacked)
+                .tourTarget("inspector.assets")
         }
     }
 
@@ -139,6 +156,7 @@ struct InspectorView: View {
                         model.toggleInspectorFold(t)
                     }
                 }
+                .tourTarget("inspector.header.\(t.rawValue)")
                 .overlay(alignment: .top) {
                     if let pair = resizePair(at: t) {
                         PanelDivider(model: model, above: pair.above,
@@ -258,74 +276,43 @@ struct InspectorView: View {
         }
     }
 
-    /// A composition's kind and frame, its rate and length; the project's
-    /// with New Project…, another with Use as Project.
+    /// A composition's information, read (CompositionInfoSection: a
+    /// pencil on what may change); the project's with New Project… while
+    /// it holds nothing yet, another with Use as Project.
     @ViewBuilder
     private func composition(_ a: AssetDTO) -> some View {
-        section(a.isProject ? "Project" : "Composition") {
-            row("Type") {
-                Text(a.kind == "audio" ? "Sound"
-                     : a.isTimeline ? "Timeline" : "Still")
-            }
-            if a.kind != "audio", let f = a.ownFrame {
-                row("Frame") { Text(verbatim: "\(f.w) × \(f.h)") }
-            }
-            if let r = a.compositionRate, a.kind != "audio" {
-                row("Rate") {
-                    Text(verbatim: String(format: "%g", r.fps) + " fps")
-                }
-            }
-            if let n = a.length, let r = a.compositionRate {
-                row("Length") {
-                    Text(verbatim: String(format: "%.2f",
-                                          Double(n) / r.fps) + " s")
-                }
-            }
-            row("Layers") { Text(verbatim: String(a.layerStack.count)) }
-            if !(a.transitions ?? []).isEmpty {
-                row("Transitions") {
-                    Text(verbatim: String((a.transitions ?? []).count))
-                }
-            }
-        }
-        // The project's: what exporting it writes, and its timeline's rate.
-        if a.isProject && !readOnly {
-            section("Output") {
-                OutputFields(
-                    kind: a.kind == "audio" ? .sound
-                        : a.isTimeline ? .timeline : .still,
-                    output: Binding(get: { model.projectOutput },
-                                    set: { model.setProjectOutput($0) }),
-                    rateLocked: a.layerStack.contains { !$0.isEmpty })
-                Text("What exporting the project writes. Each asset keeps its own; clips at another rate are resampled to the project's.")
-                    .font(.system(size: 10))
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                Text("Clips made here — generated, upscaled, rendered — are kept in the intermediate format.")
-                    .font(.system(size: 10))
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
+        CompositionInfoSection(model: model, asset: a, readOnly: readOnly)
         if !readOnly {
-            HStack {
-                if a.isProject {
-                    NewProjectButton(model: model)
-                } else {
-                    Button("Use as Project") { model.useAsProject(a) }
-                        .help("Make this composition the project's")
+            if a.isProject {
+                if projectIsBare(a) {
+                    NewProjectButton(model: model).controlSize(.small)
                 }
+            } else {
+                Button("Use as Project") { model.useAsProject(a) }
+                    .help("Make this composition the project's")
+                    .controlSize(.small)
             }
-            .controlSize(.small)
         }
+    }
+
+    /// The project holds nothing yet: its composition shows nothing, and
+    /// no other picture, clip or sound is among the assets -- a new
+    /// project is offered only then.
+    private func projectIsBare(_ a: AssetDTO) -> Bool {
+        let shows = a.layerStack.contains { $0.source != nil || $0.isMarkup }
+        let others = model.assets.contains {
+            $0.id != a.id && $0.kind != "text"
+        }
+        return !shows && !others
     }
 
     private func details(_ a: AssetDTO) -> some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text(verbatim: a.name)
-                .font(.system(size: 12, weight: .semibold))
-                .textSelection(.enabled)
-                .fixedSize(horizontal: false, vertical: true)
+            InfoNameField(model: model, asset: a, readOnly: readOnly)
+            // Made here: when, how long, then what it is -- one group.
+            if !a.isComposition, let r = a.recipe {
+                madeWhen(r, timing: a.timing) { mediaRows(a) }
+            }
 
             // Markup objects selected on it: where they lie, typed.
             if !readOnly, model.markupAsset?.id == a.id,
@@ -335,30 +322,13 @@ struct InspectorView: View {
 
             if a.isComposition {
                 composition(a)
-                if a.kind != "audio" && !readOnly {
-                    CanvasSection(model: model, asset: a)
-                }
-            } else if let info = a.info, a.kind == "audio" {
-                section("Sound") {
-                    if let s = info.seconds {
-                        row("Duration") {
-                            Text(verbatim: String(format: "%.2f", s) + " s")
-                        }
-                    }
-                    row("Format") { Text(verbatim: info.codecName.isEmpty
-                                         ? a.url?.pathExtension.uppercased()
-                                             ?? "" : info.codecName) }
-                }
             } else if let info = a.info {
-                let f = info.frame
-                section("Image") {
-                    row("Dimensions") { Text(verbatim: "\(f.w) × \(f.h)") }
-                    row("Color") { Text(verbatim: f.color.label) }
-                    row("Depth") { Text("\(f.bits)-bit") }
-                    row("Format") { Text(verbatim: info.codecName) }
-                }
-                if (a.kind == "image" || a.kind == "video") && !readOnly {
-                    CanvasSection(model: model, asset: a)
+                // Imported: what it is, under its kind.
+                if a.recipe == nil {
+                    section(a.kind == "audio" ? "Sound"
+                            : a.kind == "video" ? "Clip" : "Picture") {
+                        mediaRows(a)
+                    }
                 }
                 let exif = ExifRow.rows(info.exif ?? [:])
                 if !exif.isEmpty {
@@ -425,8 +395,21 @@ struct InspectorView: View {
                 model.asset(id: s)
             }
             VStack(alignment: .leading, spacing: 6) {
-                Text(verbatim: l.title)
-                    .font(.system(size: 11, weight: .semibold))
+                let kind = AppModel.timelineKind(l, src)
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    InfoBadge(text: kind.word, tint: kind)
+                    Text(verbatim: l.title)
+                        .font(.system(size: 11, weight: .semibold))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                // The one the panels and the timeline work on -- else
+                // layer 0, shown unselected.
+                if model.stageStack?.id == a.id, model.isSelectedLayer(l.id) {
+                    InfoBadge(text: "Selected", accent: true)
+                }
+                if let r = src?.recipe {
+                    madeWhen(r, timing: src?.timing)
+                }
                 Grid(alignment: .leadingFirstTextBaseline,
                      horizontalSpacing: 8, verticalSpacing: 4) {
                     row("Shows") {
@@ -437,7 +420,6 @@ struct InspectorView: View {
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     if let src {
-                        row("Type") { Text(verbatim: Self.kindLabel(src)) }
                         if let f = src.isComposition ? src.ownFrame
                             : src.info.map({ FrameSizeDTO(w: $0.frame.w,
                                                           h: $0.frame.h) }),
@@ -527,133 +509,105 @@ struct InspectorView: View {
         }
     }
 
-    /// What an asset a layer shows is, in a word.
-    private static func kindLabel(_ a: AssetDTO) -> String {
-        if a.isMarkupAsset { return String(localized: "Markup") }
-        if a.isComposition {
-            return a.kind == "audio" ? String(localized: "Composition · sound")
-                : a.isTimeline ? String(localized: "Composition")
-                : String(localized: "Still composition")
-        }
-        return switch a.kind {
-        case "video": String(localized: "Clip")
-        case "audio": String(localized: "Sound")
-        case "text": String(localized: "Text")
-        default: String(localized: "Picture")
-        }
-    }
-
     @ViewBuilder
     private func recipe(_ r: RecipeDTO, timing: TimingDTO?,
                         score: String? = nil) -> some View {
         let song = r.op == "generate-audio"
-        section("How it was made") {
-            row("Operation") {
-                switch r.op {
-                case "edit-image": Text("Edit")
-                case "generate-video": Text("Video")
-                case "generate-audio": Text("Song")
-                case "generate-speech": Text("Speech")
-                case "modify": Text("Modified copy")
-                case "capture": Text("Capture")
-                case "instance": Text("Placed from an asset")
-                case "project": Text("Project")
-                case "summarize-video": Text("Video summary")
-                case "transcribe-audio": Text("Transcript")
-                case "track-beats": Text("Beats")
-                default: Text("Generation")
-                }
-            }
-            // What it was made from, by name: an original, what was
-            // captured or placed, the clip or sound told in words.
-            if ["modify", "capture", "instance", "summarize-video",
-                "transcribe-audio", "track-beats"].contains(r.op),
-               let from = r.inputs?.first(where: {
-                   $0.role == "base" || $0.role == "own" ||
-                       $0.role == "source" })?.asset,
-               let a = model.asset(id: from) {
-                row("From") {
-                    Text(verbatim: a.name)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                }
-            }
-            if !r.model.isEmpty {
-                row("Model") {
-                    Text(verbatim: model.catalog.first { $0.id == r.model }?.name
-                         ?? r.model)
-                }
-            }
-            // A clip's run-time adapter (the Turbo LoRA), its length and
-            // the picture it opened on.
-            if let lora = r.params?.lora {
-                row("Adapter") {
-                    Text(verbatim: model.catalog.first { $0.id == lora }?.name
-                         ?? lora)
-                }
-            }
-            // LoRAs of one's own, by their files' names, slot by slot.
-            if let files = r.params?.loraFiles, !files.isEmpty {
-                row("LoRAs") {
-                    Text(verbatim: files.map {
-                        URL(fileURLWithPath: $0).deletingPathExtension()
-                            .lastPathComponent
-                    }.joined(separator: ", "))
-                    .lineLimit(3)
-                    .truncationMode(.middle)
-                }
-            }
-            if let frames = r.params?.frames {
-                row("Frames") { Text(verbatim: "\(frames)") }
-            }
-            if let first = r.inputs?.first(where: { $0.role == "first" })?
-                .asset {
-                row("First frame") {
-                    Text(verbatim: model.asset(id: first)?.name
-                         ?? first)
-                }
-            }
-            // A song's plan, and the most it was let run.
-            if song, let p = r.params?.cot.flatMap(SongPlan.init) {
-                row("Score") { Text(verbatim: p.label) }
-            }
-            if song, let m = r.params?.maxSeconds, m > 0 {
-                row("Length") {
-                    let t = AppModel.songTime(m)
-                    Text("Up to \(t)")
-                }
-            }
-            if let steps = r.params?.steps {
-                row("Steps") { Text(verbatim: "\(steps)") }
-            }
-            if let seed = r.params?.seed {
-                row("Seed") { Text(verbatim: seed).textSelection(.enabled) }
-            }
-            let refs = r.inputs?.filter { $0.role == "reference" }.count ?? 0
-            if refs > 0 {
-                row("References") { Text(verbatim: "\(refs)") }
-            }
-            if let d = r.createdDate {
-                row("Created") {
-                    Text(d, format: .dateTime.day().month().year()
-                        .hour().minute())
-                }
-            }
-            // How long it took, from Start (out of the queue) to the
-            // result, and each phase of it.
-            if let s = timing?.seconds {
-                row("Generation time") {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(verbatim: Self.duration(s)).monospacedDigit()
-                        let sound = song || r.op == "generate-speech"
-                        let phases = Self.phases(timing?.phases ?? [:],
-                                                 kind: sound ? .audio : .image)
-                        if !phases.isEmpty {
-                            Text(verbatim: phases)
-                                .font(.system(size: 10))
-                                .foregroundStyle(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
+        VStack(alignment: .leading, spacing: 6) {
+            foldHeader("How it was made", folded: $methodFolded)
+            if !methodFolded {
+                Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 8,
+                     verticalSpacing: 4) {
+                    row("Operation") {
+                        switch r.op {
+                        case "edit-image": Text("Edit")
+                        case "generate-video": Text("Video")
+                        case "generate-audio": Text("Song")
+                        case "generate-speech": Text("Speech")
+                        case "modify": Text("Modified copy")
+                        case "capture": Text("Capture")
+                        case "instance": Text("Placed from an asset")
+                        case "project": Text("Project")
+                        case "summarize-video": Text("Video summary")
+                        case "transcribe-audio": Text("Transcript")
+                        case "track-beats": Text("Beats")
+                        default: Text("Generation")
                         }
+                    }
+                    // What it was made from, by name: an original, what was
+                    // captured or placed, the clip or sound told in words.
+                    if ["modify", "capture", "instance", "summarize-video",
+                        "transcribe-audio", "track-beats"].contains(r.op),
+                       let from = r.inputs?.first(where: {
+                           $0.role == "base" || $0.role == "own" ||
+                               $0.role == "source" })?.asset,
+                       let a = model.asset(id: from) {
+                        row("From") {
+                            Text(verbatim: a.name)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        }
+                    }
+                    if !r.model.isEmpty {
+                        row("Model") {
+                            Text(verbatim: model.catalog
+                                    .first { $0.id == r.model }?.name
+                                 ?? r.model)
+                        }
+                    }
+                    // A clip's run-time adapter (the Turbo LoRA), its
+                    // length and the picture it opened on.
+                    if let lora = r.params?.lora {
+                        row("Adapter") {
+                            Text(verbatim: model.catalog
+                                    .first { $0.id == lora }?.name
+                                 ?? lora)
+                        }
+                    }
+                    // LoRAs of one's own, by their files' names, slot by slot.
+                    if let files = r.params?.loraFiles, !files.isEmpty {
+                        row("LoRAs") {
+                            Text(verbatim: files.map {
+                                URL(fileURLWithPath: $0).deletingPathExtension()
+                                    .lastPathComponent
+                            }.joined(separator: ", "))
+                            .lineLimit(3)
+                            .truncationMode(.middle)
+                        }
+                    }
+                    if let frames = r.params?.frames {
+                        row("Frames") { Text(verbatim: "\(frames)") }
+                    }
+                    if let first = r.inputs?
+                        .first(where: { $0.role == "first" })?
+                        .asset {
+                        row("First frame") {
+                            Text(verbatim: model.asset(id: first)?.name
+                                 ?? first)
+                        }
+                    }
+                    // A song's plan, and the most it was let run.
+                    if song, let p = r.params?.cot.flatMap(SongPlan.init) {
+                        row("Score") { Text(verbatim: p.label) }
+                    }
+                    if song, let m = r.params?.maxSeconds, m > 0 {
+                        row("Length") {
+                            let t = AppModel.songTime(m)
+                            Text("Up to \(t)")
+                        }
+                    }
+                    if let steps = r.params?.steps {
+                        row("Steps") { Text(verbatim: "\(steps)") }
+                    }
+                    if let seed = r.params?.seed {
+                        row("Seed") {
+                            Text(verbatim: seed).textSelection(.enabled)
+                        }
+                    }
+                    let refs = r.inputs?
+                        .filter { $0.role == "reference" }.count ?? 0
+                    if refs > 0 {
+                        row("References") { Text(verbatim: "\(refs)") }
                     }
                 }
             }
@@ -666,7 +620,7 @@ struct InspectorView: View {
            let text = pa.text {
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
-                    Text("Prompt").foregroundStyle(.secondary)
+                    foldHeader("Prompt", folded: $promptFolded)
                     Spacer()
                     if !readOnly {
                         Button("Use in Prompt") { model.usePrompt(pa) }
@@ -674,13 +628,16 @@ struct InspectorView: View {
                             .help("Put this prompt in the box: its references bind to the row's media by position")
                     }
                 }
-                Text(verbatim: text)
-                    .textSelection(.enabled)
-                    .fixedSize(horizontal: false, vertical: true)
+                if !promptFolded {
+                    Text(verbatim: text)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
             // An enhanced prompt: the words before the suggestion was
             // applied (its upstream), to change and enhance again.
-            if let up = model.promptUpstream(of: pa), let words = up.text {
+            if !promptFolded, let up = model.promptUpstream(of: pa),
+               let words = up.text {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack {
                         Text("Before Enhancing").foregroundStyle(.secondary)
@@ -698,10 +655,12 @@ struct InspectorView: View {
             }
         } else if let prompt = r.params?.prompt, !prompt.isEmpty {
             VStack(alignment: .leading, spacing: 4) {
-                Text("Prompt").foregroundStyle(.secondary)
-                Text(verbatim: prompt)
-                    .textSelection(.enabled)
-                    .fixedSize(horizontal: false, vertical: true)
+                foldHeader("Prompt", folded: $promptFolded)
+                if !promptFolded {
+                    Text(verbatim: prompt)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
         }
         // The score the song followed (ABC): kept with it, to read, copy,
@@ -727,6 +686,111 @@ struct InspectorView: View {
                 .frame(maxHeight: 160)
             }
         }
+    }
+
+    /// A flat asset's rows: a sound's length and format; a picture's or
+    /// a clip's size (a clip's rate), a clip's length, colour, depth and
+    /// format -- read, its size not changed here (a composition showing
+    /// it is).
+    @ViewBuilder
+    private func mediaRows(_ a: AssetDTO) -> some View {
+        if let info = a.info, a.kind == "audio" {
+            if let s = info.seconds {
+                row("Duration") {
+                    Text(verbatim: String(format: "%.2f", s) + " s")
+                }
+            }
+            row("Format") { Text(verbatim: info.codecName.isEmpty
+                                 ? a.url?.pathExtension.uppercased()
+                                     ?? "" : info.codecName) }
+        } else if let info = a.info {
+            let f = info.frame
+            let clip = a.kind == "video"
+            row("Dimensions") {
+                Text(verbatim: "\(f.w) × \(f.h)"
+                     + (clip ? info.frameRate.map {
+                         " @ " + OutputFields.rateLabel(
+                             [Int64($0.num), Int64($0.den)])
+                             + " fps" } ?? "" : ""))
+                    .monospacedDigit()
+            }
+            if clip, let n = info.frames, n > 0 {
+                row("Length") {
+                    let fps = info.frameRate?.fps ?? 24
+                    let secs = (Double(n) / max(1, fps))
+                        .formatted(.number.precision(.fractionLength(2)))
+                    Text("\(String(n)) frames · \(secs) s")
+                        .monospacedDigit()
+                }
+            }
+            row("Color") { Text(verbatim: f.color.label) }
+            row("Depth") { Text("\(f.bits)-bit") }
+            row("Format") { Text(verbatim: info.codecName) }
+        }
+    }
+
+    /// When it was made and how long that took, phase by phase: at the
+    /// top of what is shown of it.
+    @ViewBuilder
+    private func madeWhen<Extra: View>(
+        _ r: RecipeDTO, timing: TimingDTO?,
+        @ViewBuilder extra: () -> Extra = { EmptyView() }
+    ) -> some View {
+        let date = r.createdDate
+        let secs = timing?.seconds
+        if date != nil || secs != nil || Extra.self != EmptyView.self {
+            Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 8,
+                 verticalSpacing: 4) {
+                if let date {
+                    row("Created") {
+                        Text(date, format: .dateTime.day().month().year()
+                            .hour().minute())
+                    }
+                }
+                // From Start (out of the queue) to the result, and each
+                // phase of it.
+                if let secs {
+                    row("Generation time") {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(verbatim: Self.duration(secs))
+                                .monospacedDigit()
+                            let sound = r.op == "generate-audio"
+                                || r.op == "generate-speech"
+                            let phases = Self.phases(
+                                timing?.phases ?? [:],
+                                kind: sound ? .audio : .image)
+                            if !phases.isEmpty {
+                                Text(verbatim: phases)
+                                    .font(.system(size: 10))
+                                    .foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false,
+                                               vertical: true)
+                            }
+                        }
+                    }
+                }
+                extra()
+            }
+        }
+    }
+
+    /// A section's title that folds it (kept between launches).
+    private func foldHeader(_ title: LocalizedStringKey,
+                            folded: Binding<Bool>) -> some View {
+        Button {
+            withAnimation(AppModel.motion) { folded.wrappedValue.toggle() }
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 8, weight: .bold))
+                    .foregroundStyle(.secondary)
+                    .rotationEffect(.degrees(folded.wrappedValue ? 0 : 90))
+                Text(title).font(.system(size: 11, weight: .semibold))
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(folded.wrappedValue ? "Show" : "Hide")
     }
 
     /// "15.1 sec", "1 min, 22 sec".
@@ -1133,219 +1197,6 @@ private struct PanelHeader: View {
     }
 }
 
-/// The picture on the stage's LAYER STACK (core project::Layer), top
-/// first: a row each, with its eye (shown or hidden), its picture, and
-/// its name (double-click to rename). The selected layer is what the
-/// Adjust and Crop panels change and where the next generation's picture
-/// goes. A layer dragged into the prompt carries that layer alone, as it
-/// shows; the stage's picture -- every layer shown -- carries the whole.
-/// ⌘-click selects a second layer: the two can be MERGED into one. A
-/// layer can be made the MASK of the one beneath it (its brightness
-/// times its alpha): the mask's row is set in, with an arrow down to the
-/// layer it masks, which carries a mask badge; released, it is a layer
-/// again.
-struct LayersSection: View {
-    @Bindable var model: AppModel
-    /// Its notes at the foot (the stacked inspector leaves them out).
-    var notes = true
-
-    var body: some View {
-        if let pic = model.stageStack {
-            let stack = pic.layerStack
-            // None selected (⌘D on a timeline): nothing to move, mask or
-            // remove -- layer 0 is not taken for it.
-            let none = model.layerNoneSelected
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 2) {
-                    tool("plus", "Add a blank layer on top") {
-                        model.addLayer()
-                    }
-                    tool("arrow.up", "Move the selected layer up",
-                         disabled: none || !canMove(stack, up: true)) {
-                        model.moveLayer(model.activeLayer, by: 1)
-                    }
-                    tool("arrow.down", "Move the selected layer down",
-                         disabled: none || !canMove(stack, up: false)) {
-                        model.moveLayer(model.activeLayer, by: -1)
-                    }
-                    tool("square.stack.3d.down.right",
-                         model.mergeProblem.map { LocalizedStringKey($0) }
-                            ?? "Merge the two selected layers into one",
-                         disabled: model.mergeProblem != nil) {
-                        model.mergeSelectedLayers()
-                    }
-                    tool("folder.badge.plus",
-                         "Put the selected layers in a folder (⌘-click to select several)") {
-                        model.groupSelectedLayers()
-                    }
-                    let active = stack.first { $0.id == model.activeLayer }
-                    let isMask = active?.mask == true
-                    tool(isMask ? "theatermasks.fill" : "theatermasks",
-                         isMask ? "Release the mask: a layer again"
-                                : "Use as the mask of the layer below: it shows where this layer is bright",
-                         disabled: none
-                            || model.isBottomLayer(model.activeLayer)) {
-                        model.setLayerMask(model.activeLayer, !isMask)
-                    }
-                    Spacer()
-                    // Finding one only selects it: on while a
-                    // generation runs.
-                    Button {
-                        model.layerFind = ""
-                        model.layerFindOpen = true
-                    } label: {
-                        Image(systemName: "magnifyingglass")
-                            .frame(width: 22, height: 20)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.borderless)
-                    .help("Find a layer by name")
-                    .popover(isPresented: $model.layerFindOpen,
-                             arrowEdge: .bottom) {
-                        LayerFindPanel(model: model)
-                    }
-                    Menu {
-                        Button("Capture All Layers") {
-                            model.captureStage(selectedOnly: false)
-                        }
-                        Button("Capture Selected Layers") {
-                            model.captureStage(selectedOnly: true)
-                        }
-                        .disabled(model.selectedLayers.isEmpty)
-                    } label: {
-                        Image(systemName: "camera.viewfinder")
-                            .frame(width: 22, height: 20)
-                    }
-                    .menuStyle(.borderlessButton)
-                    .menuIndicator(.hidden)
-                    .fixedSize()
-                    .disabled(model.isGenerating || model.agentHolds)
-                    .help("Capture the layers as an asset: their looks and what they show, frozen. Dragged back onto the stage, they are editable again.")
-                    tool("minus", "Remove the selected layer",
-                         disabled: none
-                            || !model.canRemoveLayer(model.activeLayer)) {
-                        model.removeLayer(model.activeLayer)
-                    }
-                }
-                .padding(.horizontal, 12)
-                // A still's pages: the one shown, to the others, one more.
-                if model.stagePicture != nil {
-                    PageBar(model: model)
-                        .padding(.horizontal, 12)
-                }
-                ScrollViewReader { proxy in
-                    ScrollView {
-                        // Lazy: only the rows in sight are made (a stack
-                        // of 16 000 made every row at each change).
-                        LazyVStack(spacing: 2) {
-                            ForEach(items(stack)) { item in
-                                switch item.kind {
-                                case .folder(let f, let members):
-                                    LayerFolderRow(model: model, folder: f,
-                                                   members: members)
-                                case .layer(let i, let l):
-                                    LayerRow(model: model, layer: l,
-                                             masked: i + 1 < stack.count
-                                                && stack[i + 1].mask,
-                                             depth: l.folder == nil ? 0 : 1)
-                                }
-                            }
-                        }
-                        .padding(.horizontal, 8)
-                    }
-                    .onGeometryChange(for: CGRect.self) {
-                        $0.frame(in: .global)
-                    } action: { model.layerListFrame = $0 }
-                    // A layer gone to from the find: in sight, mid-list
-                    // (its folder opened first: on the next pass).
-                    .onChange(of: model.layerScrollCount) {
-                        guard let id = model.layerScrollTarget else { return }
-                        Task { @MainActor in
-                            withAnimation(AppModel.motion) {
-                                proxy.scrollTo(id, anchor: .center)
-                            }
-                        }
-                    }
-                }
-                if notes {
-                Group {
-                    if pic.kind == "video" {
-                        Text("Drop an asset on the stage to put it on a new layer at the playhead, or on a layer's row to show it there. Trim sets where the selected layer starts and what of it shows; its adjustments, crop and turn are keyed from its start. A layer showing a composition decomposes from its menu.")
-                    } else if pic.isPaged {
-                        Text("Each page shows the layers on it; a new layer, or an asset dropped on the stage, goes on the page shown — a layer's menu sets its pages. Adjustments, crop and turn are keyed by page, as a clip's by frame. Export writes a file a page.")
-                    } else {
-                        Text("New pictures and markup are made on the selected layer; an asset dropped on the stage goes on a new layer. ⌘-click a second layer to merge the two. A layer showing a composition decomposes from its menu. Drag a layer into the prompt to edit it alone; drag the picture on the stage, with every layer shown, to edit the whole.")
-                    }
-                }
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, 14)
-                    .padding(.bottom, 12)
-                }
-            }
-        } else {
-            ContentUnavailableView(
-                "No layers", systemImage: "square.3.layers.3d",
-                description: Text("A picture or a clip on the stage has layers."))
-                .controlSize(.small)
-        }
-    }
-
-    /// The rows, top first: a folder's header over its layers (none while
-    /// it is folded), the others as they come.
-    private func items(_ stack: [LayerDTO]) -> [LayerListItem] {
-        var out: [LayerListItem] = []
-        var open: String?
-        // Each folder's layers, gathered once.
-        var byFolder: [String: [LayerDTO]] = [:]
-        for l in stack {
-            if let f = l.folder { byFolder[f, default: []].append(l) }
-        }
-        for (i, l) in stack.enumerated().reversed() {
-            if let f = l.folder, f != open {
-                open = f
-                let folder = model.stageLayerFolders.first { $0.id == f }
-                    ?? LayerFolderDTO(id: f, name: f)
-                out.append(LayerListItem(
-                    id: "folder:" + f,
-                    kind: .folder(folder, byFolder[f] ?? [])))
-            } else if l.folder == nil {
-                open = nil
-            }
-            if let f = l.folder, model.isFolderFolded(f) { continue }
-            out.append(LayerListItem(id: l.id, kind: .layer(i, l)))
-        }
-        return out
-    }
-
-    /// Above the bottom layer, with room to go.
-    /// Up or down the stack, as the core moves it (move_layer): on a
-    /// frame of its own -- every composition made so, a timeline of
-    /// markups too -- and in a sound's, every layer moves, layer 0 too; a
-    /// stack from before keeps its bottom one (the frame) where it is.
-    private func canMove(_ stack: [LayerDTO], up: Bool) -> Bool {
-        guard let i = stack.firstIndex(where: { $0.id == model.activeLayer })
-        else { return false }
-        let fixed = !(model.stageFramed || model.stageStack?.kind == "audio")
-        if fixed && i == 0 { return false }
-        return up ? i < stack.count - 1 : i > (fixed ? 1 : 0)
-    }
-
-    private func tool(_ symbol: String, _ help: LocalizedStringKey,
-                      disabled: Bool = false,
-                      action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: symbol)
-                .frame(width: 22, height: 20)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.borderless)
-        // An agent at work holds the project: its layers are looked at.
-        .disabled(disabled || model.isGenerating || model.agentHolds)
-        .help(help)
-    }
-}
-
 /// A list's filter field: a magnifier, the words, × to clear them.
 /// Escape clears them too -- emptied, it is `escaped`'s (a popover shut).
 struct FilterField: View {
@@ -1383,668 +1234,6 @@ struct FilterField: View {
             .fill(Color.primary.opacity(0.06)))
         .contentShape(Rectangle())
         .onTapGesture { focused.wrappedValue = true }
-    }
-}
-
-/// The Layers section's find (its magnifier): the layers whose name --
-/// or what they show, or their folder's name -- has the words typed, top
-/// first, every layer before a word is. Return goes to the one marked
-/// (↑ ↓ move the mark), a click to any: its folder opened, it selected,
-/// the list scrolled to it (AppModel.goToLayer).
-private struct LayerFindPanel: View {
-    @Bindable var model: AppModel
-    @FocusState private var focused: Bool
-    /// How many matches it lists.
-    static let listed = 200
-
-    var body: some View {
-        let found = model.layerFindMatches
-        let mark = model.layerFindMark
-        VStack(alignment: .leading, spacing: 6) {
-            FilterField(text: $model.layerFind, prompt: "Layer name",
-                        focused: $focused) {
-                model.layerFindOpen = false
-            }
-            // Read as the key comes: the closures a TextField was given
-            // first may be the ones it calls (Return went to the first
-            // match whatever the mark).
-            .onSubmit {
-                let now = model.layerFindMatches
-                let m = model.layerFindMark
-                if now.indices.contains(m) { model.goToLayer(now[m].id) }
-            }
-            .onKeyPress(.downArrow) {
-                model.layerFindMark = min(model.layerFindMark + 1,
-                                          max(min(model.layerFindMatches
-                                                      .count, Self.listed)
-                                              - 1, 0))
-                return .handled
-            }
-            .onKeyPress(.upArrow) {
-                model.layerFindMark = max(model.layerFindMark - 1, 0)
-                return .handled
-            }
-            if found.isEmpty {
-                Text("No layer matches")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .padding(.vertical, 4)
-            } else {
-                ScrollViewReader { proxy in
-                    ScrollView {
-                        VStack(spacing: 1) {
-                            // The first few hundred: the popover is sized
-                            // to its rows, and sized to every layer of a
-                            // stack of 16 000 it held the window 6 s.
-                            ForEach(Array(found.prefix(Self.listed)
-                                .enumerated()), id: \.element.id) { i, l in
-                                row(l, marked: i == mark)
-                                    .id(l.id)
-                                    .onTapGesture { model.goToLayer(l.id) }
-                            }
-                            if found.count > Self.listed {
-                                Text("\(found.count - Self.listed) more: type more of the name")
-                                    .font(.callout)
-                                    .foregroundStyle(.secondary)
-                                    .frame(maxWidth: .infinity,
-                                           alignment: .leading)
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 3)
-                            }
-                        }
-                    }
-                    .frame(maxHeight: 260)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .onChange(of: model.layerFindMark) { _, m in
-                        if found.indices.contains(m) {
-                            proxy.scrollTo(found[m].id)
-                        }
-                    }
-                }
-            }
-        }
-        .padding(10)
-        .frame(width: 260)
-        .onAppear { focused = true }
-        .onChange(of: model.layerFind) { model.layerFindMark = 0 }
-    }
-
-    /// A layer found: its name, then what it shows and its folder.
-    private func row(_ l: LayerDTO, marked: Bool) -> some View {
-        let shows = model.source(of: l)?.name
-        let folder = l.folder.map(model.layerFolderName)
-        let more = [shows == l.title ? nil : shows, folder]
-            .compactMap { $0 }.filter { !$0.isEmpty }
-        return HStack(spacing: 6) {
-            Text(verbatim: l.title)
-                .lineLimit(1)
-                .truncationMode(.middle)
-            Spacer(minLength: 4)
-            if !more.isEmpty {
-                Text(verbatim: more.joined(separator: " · "))
-                    .font(.system(size: 10))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-            }
-        }
-        .padding(.horizontal, 6)
-        .padding(.vertical, 3)
-        .background(RoundedRectangle(cornerRadius: 5)
-            .fill(marked ? Color.accentColor.opacity(0.18) : .clear))
-        .contentShape(Rectangle())
-    }
-}
-
-/// A row of the Layers section: a folder's header, or a layer.
-private struct LayerListItem: Identifiable {
-    enum Kind {
-        case folder(LayerFolderDTO, [LayerDTO])
-        case layer(Int, LayerDTO)
-    }
-    let id: String
-    let kind: Kind
-}
-
-/// A folder of layers (DESIGN §6a): its fold, its eye -- every layer of
-/// it shown or hidden -- its name (double-click to rename) and how many
-/// it holds. A layer's row dropped on it goes in, on top; its menu
-/// renames it or ungroups it, the layers staying where they are.
-private struct LayerFolderRow: View {
-    @Bindable var model: AppModel
-    let folder: LayerFolderDTO
-    /// Its layers, bottom first.
-    let members: [LayerDTO]
-    @State private var renaming = false
-    @State private var name = ""
-    @State private var dropTarget = false
-    @FocusState private var nameFocused: Bool
-
-    var body: some View {
-        let shown = members.contains { $0.visible }
-        let folded = model.isFolderFolded(folder.id)
-        HStack(spacing: 6) {
-            Button {
-                model.toggleFolderFolded(folder.id)
-            } label: {
-                Image(systemName: "chevron.right")
-                    .font(.caption.weight(.semibold))
-                    .rotationEffect(.degrees(folded ? 0 : 90))
-                    .frame(width: 12, height: 18)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.borderless)
-            .foregroundStyle(.secondary)
-            .help(folded ? "Show its layers" : "Fold its layers away")
-            Button {
-                model.setFolderVisible(folder.id, !shown)
-            } label: {
-                Image(systemName: shown ? "eye" : "eye.slash")
-                    .foregroundStyle(shown ? .primary : .secondary)
-                    .frame(width: 18)
-            }
-            .buttonStyle(.borderless)
-            .help(shown ? "Hide its layers" : "Show its layers")
-            Image(systemName: "folder")
-                .foregroundStyle(.secondary)
-                .frame(width: 20)
-            if renaming {
-                TextField("Name", text: $name)
-                    .textFieldStyle(.roundedBorder)
-                    .focused($nameFocused)
-                    .onSubmit(commitName)
-                    // Escape: the name as it was (the focus then going
-                    // commits nothing: no longer renaming).
-                    .onExitCommand { renaming = false }
-                    .onChange(of: nameFocused) { _, f in
-                        if !f { commitName() }
-                    }
-            } else {
-                Text(verbatim: folder.name)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .onTapGesture(count: 2) { startRenaming() }
-            }
-            Spacer(minLength: 0)
-            Text(verbatim: String(members.count))
-                .font(.caption.monospacedDigit())
-                .foregroundStyle(.tertiary)
-        }
-        .padding(.horizontal, 6)
-        .padding(.vertical, 4)
-        .background(RoundedRectangle(cornerRadius: 6)
-            .fill(Color.primary.opacity(0.05)))
-        .overlay {
-            if dropTarget {
-                RoundedRectangle(cornerRadius: 6)
-                    .strokeBorder(Color.accentColor, lineWidth: 2)
-            }
-        }
-        .contentShape(Rectangle())
-        .contextMenu {
-            Group {
-                Button("Rename Folder") { startRenaming() }
-                Button("Ungroup") { model.ungroupLayers(folder.id) }
-            }
-            .disabled(model.agentHolds)
-        }
-        .dropDestination(for: String.self) { items, _ in
-            put(items.compactMap { model.draggedLayer(text: $0) }.first)
-        } isTargeted: { dropTarget = $0 }
-        .dropDestination(for: URL.self) { urls, _ in
-            put(model.draggedLayer(url: urls.first))
-        } isTargeted: { dropTarget = $0 }
-        .help("A folder of layers: drag a layer's row onto it to put it in")
-    }
-
-    /// A layer dropped on it: in it, on top.
-    private func put(_ id: String?) -> Bool {
-        guard let id else { return false }
-        model.placeLayers([id], above: members.last?.id, folder: folder.id)
-        return true
-    }
-
-    private func startRenaming() {
-        name = folder.name
-        renaming = true
-        nameFocused = true
-    }
-
-    private func commitName() {
-        guard renaming else { return }
-        renaming = false
-        let n = name.trimmingCharacters(in: .whitespaces)
-        if !n.isEmpty, n != folder.name {
-            model.renameLayerFolder(folder.id, n)
-        }
-    }
-}
-
-/// A still's PAGES (DESIGN §6a): the page the stage shows -- the arrows
-/// go to the one before and after -- Add Page (after it: what runs across
-/// it continues there) and Remove Page (with the layers only it had). A
-/// still of one page has Add Page alone.
-private struct PageBar: View {
-    @Bindable var model: AppModel
-
-    var body: some View {
-        let n = model.stagePages
-        let page = model.stagePage
-        HStack(spacing: 2) {
-            if n > 1 {
-                Button {
-                    model.goToPage(page - 1)
-                } label: {
-                    Image(systemName: "chevron.backward")
-                        .frame(width: 20, height: 20)
-                        .contentShape(Rectangle())
-                }
-                .disabled(page == 0)
-                .help("Previous page")
-                Text("Page \(String(page + 1)) of \(String(n))")
-                    .font(.callout.monospacedDigit())
-                    .foregroundStyle(.secondary)
-                    .frame(minWidth: 84)
-                Button {
-                    model.goToPage(page + 1)
-                } label: {
-                    Image(systemName: "chevron.forward")
-                        .frame(width: 20, height: 20)
-                        .contentShape(Rectangle())
-                }
-                .disabled(page + 1 >= n)
-                .help("Next page")
-            } else {
-                Text("One page")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-            }
-            Spacer()
-            Button {
-                model.addPage()
-            } label: {
-                Label("Add Page", systemImage: "plus.rectangle.on.rectangle")
-                    .labelStyle(.iconOnly)
-                    .frame(width: 22, height: 20)
-                    .contentShape(Rectangle())
-            }
-            .help(n > 1 ? "Add a page after this one: layers running across it continue there"
-                        : "Add a page: the picture becomes a page, and layers on it continue on the next")
-            // An agent at work: its pages are looked through, not changed.
-            .disabled(model.agentHolds)
-            if n > 1 {
-                Button {
-                    model.removePage()
-                } label: {
-                    Label("Remove Page", systemImage: "minus.rectangle")
-                        .labelStyle(.iconOnly)
-                        .frame(width: 22, height: 20)
-                        .contentShape(Rectangle())
-                }
-                .help("Remove this page, and the layers only it has")
-                .disabled(model.agentHolds)
-            }
-        }
-        .buttonStyle(.borderless)
-        .disabled(model.isGenerating)
-    }
-}
-
-/// One layer: eye, picture, name. A click selects it; a double-click on
-/// the name renames it; a drag carries it, alone, as it shows.
-/// A layer's look at a glance: an adjustment, a placement (crop, scale,
-/// offset) and a turn, each a small mark while it changes the layer -- in
-/// the accent when it is keyed (changes over the clip).
-private struct LookMarks: View {
-    let look: AppModel.LayerLook
-
-    var body: some View {
-        HStack(spacing: 3) {
-            if look.adjust {
-                mark("slider.horizontal.3", "Adjusted")
-            }
-            if look.place {
-                mark("crop", "Cropped or moved")
-            }
-            if look.turn {
-                mark("rotate.right", "Rotated")
-            }
-            if look.keyed {
-                mark("diamond.fill", "Keyed: changes over the clip")
-                    .foregroundStyle(Color.accentColor)
-            }
-        }
-        .font(.system(size: 9))
-        .foregroundStyle(.secondary)
-    }
-
-    private func mark(_ symbol: String, _ help: LocalizedStringKey)
-        -> some View {
-        Image(systemName: symbol)
-            .help(help)
-            .accessibilityLabel(Text(help))
-    }
-}
-
-private struct LayerRow: View {
-    @Bindable var model: AppModel
-    let layer: LayerDTO
-    /// The layer above it is its mask.
-    var masked = false
-    /// Set in under its folder.
-    var depth = 0
-    @State private var image: CGImage?
-    @State private var renaming = false
-    @State private var name = ""
-    @State private var dropTarget = false
-    @FocusState private var nameFocused: Bool
-
-    /// What it is beside its name: a mask, or what it shows when that is
-    /// not a plain picture -- a markup, a composition, a sound.
-    private var shows: LocalizedStringKey? {
-        if layer.mask { return "Mask" }
-        if layer.isMarkup { return "Markup" }
-        guard let src = model.source(of: layer) else { return nil }
-        if src.kind == "audio" { return "Sound" }
-        // A composition of sound takes a clip's sound alone.
-        if model.stageIsAudio && src.kind == "video" { return "Clip's sound" }
-        if src.isTimeline { return "Composition" }
-        if src.isComposition { return "Still" }
-        if src.kind == "video" { return "Clip" }
-        return nil
-    }
-
-    var body: some View {
-        let selected = model.isSelectedLayer(layer.id)
-        let inSelection = model.selectedLayers.contains(layer.id)
-        // A still's page shows some layers: the others are set back.
-        let here = model.isLayerOnPage(layer)
-        HStack(spacing: 8) {
-            if layer.mask {
-                // Set in, pointing down to the layer it masks.
-                Image(systemName: "arrow.turn.left.down")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .frame(width: 10)
-                    .help("Masks the layer below")
-            }
-            Button {
-                model.setLayerVisible(layer.id, !layer.visible)
-            } label: {
-                Image(systemName: layer.visible ? "eye" : "eye.slash")
-                    .foregroundStyle(layer.visible ? .primary : .secondary)
-                    .frame(width: 18)
-            }
-            .buttonStyle(.borderless)
-            .disabled(model.agentHolds)
-            .help(layer.visible ? "Hide this layer" : "Show this layer")
-            // Locked, nothing changes it until it is unlocked; faintly
-            // open while it is not.
-            Button {
-                model.setLayerLocked(layer.id, !layer.locked)
-            } label: {
-                Image(systemName: layer.locked ? "lock.fill" : "lock.open")
-                    .foregroundStyle(layer.locked ? .primary : .tertiary)
-                    .frame(width: 14)
-            }
-            .buttonStyle(.borderless)
-            .disabled(model.agentHolds)
-            .help(layer.locked ? "Unlock this layer, to change it"
-                               : "Lock this layer: nothing changes it until it is unlocked")
-            .accessibilityLabel(layer.locked ? Text("Unlock Layer")
-                                             : Text("Lock Layer"))
-            ZStack {
-                RoundedRectangle(cornerRadius: 3)
-                    .fill(Color.primary.opacity(0.06))
-                if let image {
-                    Image(decorative: image, scale: 1)
-                        .resizable()
-                        .aspectRatio(contentMode: .fit)
-                } else if layer.isEmpty {
-                    Image(systemName: "square.dashed")
-                        .foregroundStyle(.tertiary)
-                }
-            }
-            .frame(width: 34, height: 34)
-            .clipShape(RoundedRectangle(cornerRadius: 3))
-            .overlay(alignment: .bottomTrailing) {
-                if masked {
-                    Image(systemName: "theatermasks.fill")
-                        .font(.system(size: 9))
-                        .padding(2)
-                        .background(.background, in: Circle())
-                        .offset(x: 4, y: 4)
-                        .help("Masked by the layer above")
-                }
-            }
-            if renaming {
-                TextField("Name", text: $name)
-                    .textFieldStyle(.roundedBorder)
-                    .focused($nameFocused)
-                    .onSubmit(commitName)
-                    // Escape: the name as it was (the focus then going
-                    // commits nothing: no longer renaming).
-                    .onExitCommand { renaming = false }
-                    .onChange(of: nameFocused) { _, f in
-                        if !f { commitName() }
-                    }
-            } else {
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(verbatim: layer.title)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                        .foregroundStyle(layer.visible ? .primary
-                                                       : .secondary)
-                    if let kind = shows {
-                        Text(kind)
-                            .font(.system(size: 9))
-                            .foregroundStyle(.secondary)
-                    }
-                    if let pages = model.pageSpanText(layer) {
-                        Text(verbatim: pages)
-                            .font(.system(size: 9))
-                            .foregroundStyle(.secondary)
-                    }
-                }
-            }
-            Spacer(minLength: 0)
-            LookMarks(look: model.layerLook(layer.id))
-        }
-        .opacity(here ? 1 : 0.45)
-        .padding(.horizontal, 6)
-        .padding(.vertical, 4)
-        .padding(.leading, (layer.mask ? 10 : 0) + CGFloat(depth) * 16)
-        .onGeometryChange(for: CGRect?.self) {
-            selected ? $0.frame(in: .global) : nil
-        } action: { if let f = $0 { model.activeLayerRowFrame = f } }
-        .background(RoundedRectangle(cornerRadius: 6)
-            .fill(selected ? Color.accentColor.opacity(0.18)
-                  : inSelection ? Color.accentColor.opacity(0.09)
-                  : .clear))
-        .contentShape(Rectangle())
-        // A click selects it at once (⌘ or ⇧: in or out of the selection,
-        // to merge two); a double-click names it. One gesture: a
-        // double-click's on the name beside the row's single held every
-        // click there back 350 ms.
-        .onClick {
-            let mods = NSEvent.modifierFlags
-            if mods.contains(.command) || mods.contains(.shift) {
-                model.toggleLayerSelection(layer.id)
-            } else if layer.id == model.activeLayer
-                        || !model.refusedForColorTarget() {
-                model.selectLayer(layer.id)
-            }
-        } double: {
-            let mods = NSEvent.modifierFlags
-            guard !mods.contains(.command), !mods.contains(.shift),
-                  !model.agentHolds else {
-                return
-            }
-            name = layer.name.isEmpty ? layer.title : layer.name
-            renaming = true
-            nameFocused = true
-        }
-        .contextMenu {
-            // An agent at work holds the project: nothing here changes it.
-            Group {
-            Button(layer.locked ? "Unlock Layer" : "Lock Layer") {
-                model.setLayerLocked(layer.id, !layer.locked)
-            }
-            // The timeline's track view: a track of its own from here up.
-            if model.timelineAsset != nil {
-                Toggle("Track Separator", isOn: Binding(
-                    get: { layer.trackSeparator },
-                    set: { model.setLayerSeparator(layer.id, $0) }))
-                    .help("In the timeline's track view, this layer starts a track of its own: it is not laid in the track below it, though the layers above it may join its track.")
-            }
-            // A copy right above it: a markup's drawing and objects its
-            // own, anything else shown by both (unlocked: one to change).
-            Button("Duplicate Layer") { model.duplicateLayer(layer.id) }
-                .disabled(layer.isEmpty)
-            Divider()
-            Button(model.selectedLayers.count > 1
-                   && model.selectedLayers.contains(layer.id)
-                   ? "Group Selected Layers" : "Put in a New Folder") {
-                if !model.selectedLayers.contains(layer.id) {
-                    model.selectLayer(layer.id)
-                }
-                model.groupSelectedLayers()
-            }
-            if let f = layer.folder {
-                Button("Take Out of Its Folder") {
-                    let stack = model.stageStack?.layerStack ?? []
-                    // Above the folder's topmost layer, in no folder.
-                    let top = stack.last { $0.folder == f }?.id
-                    model.placeLayers([layer.id], above: top, folder: "")
-                }
-            }
-            Divider()
-            if !model.isBottomLayer(layer.id) {
-                Button(layer.mask ? "Release Mask"
-                                  : "Use as Mask of Layer Below") {
-                    model.setLayerMask(layer.id, !layer.mask)
-                }
-                .disabled(layer.locked)
-            }
-            // A layer showing a composition: its layers in its place.
-            if model.showsComposition(layer) {
-                Button("Decompose") { model.decomposeLayer(layer.id) }
-                    .help("Replace this layer by the composition's own layers, placed where it shows them")
-                    .disabled(layer.locked)
-            }
-            if model.selectedLayers.count == 2,
-               model.selectedLayers.contains(layer.id) {
-                Button("Merge Selected Layers") {
-                    model.mergeSelectedLayers()
-                }
-                .disabled(model.mergeProblem != nil)
-            }
-            // A still's pages: which of them it is on.
-            if model.pagedOnStage {
-                Divider()
-                let page = String(model.stagePage + 1)
-                Group {
-                    Button("Only on Page \(page)") {
-                        model.setLayerPages(layer.id, .thisPage)
-                    }
-                    Button("From Page \(page) On") {
-                        model.setLayerPages(layer.id, .fromHere)
-                    }
-                    Button("On Every Page") {
-                        model.setLayerPages(layer.id, .every)
-                    }
-                }
-                .disabled(layer.locked)
-            }
-            }
-            .disabled(model.agentHolds)
-        }
-        // A picture or a clip dropped on it -- a file, or an asset of the
-        // list (which arrives as a URL too): what it shows.
-        .dropDestination(for: URL.self) { urls, _ in
-            // Another layer's row: it goes right above this one, in its
-            // folder (or out of any).
-            if let d = model.draggedLayer(url: urls.first) {
-                if d != layer.id {
-                    model.placeLayers([d], above: layer.id,
-                                      folder: layer.folder ?? "")
-                }
-                return true
-            }
-            guard model.isPlacedLayer(layer.id), let url = urls.first else {
-                return false
-            }
-            if let id = AppModel.draggedAssets([url]).first {
-                model.setLayerSource(layer.id, asset: id)
-                return true
-            }
-            guard url.isFileURL else { return false }
-            model.setLayerSource(layer.id, from: url)
-            return true
-        } isTargeted: { dropTarget = $0 }
-        .dropDestination(for: String.self) { items, _ in
-            guard let d = items.compactMap({ model.draggedLayer(text: $0) })
-                .first else { return false }
-            if d != layer.id {
-                model.placeLayers([d], above: layer.id,
-                                  folder: layer.folder ?? "")
-            }
-            return true
-        } isTargeted: { dropTarget = $0 }
-        .overlay {
-            if dropTarget {
-                RoundedRectangle(cornerRadius: 6)
-                    .strokeBorder(Color.accentColor, lineWidth: 2)
-            }
-        }
-        // A still's layer carries its picture (into the prompt, alone);
-        // a clip's its id. Either goes into a folder dropped on one.
-        .onDrag {
-            let url = model.layerFile(layer.id)
-            model.layerDrag = (layer.id, url)
-            if let url { return NSItemProvider(object: url as NSURL) }
-            return NSItemProvider(
-                object: (AppModel.layerPrefix + layer.id) as NSString)
-        }
-        .task(id: "\(layer.id)-\(layer.source ?? "")-\(layer.own)-\(layer.markup?.raster ?? "")-\(layer.markup?.objects.hashValue ?? 0)") {
-            image = await thumbnail()
-        }
-    }
-
-    private func commitName() {
-        guard renaming else { return }
-        renaming = false
-        let n = name.trimmingCharacters(in: .whitespaces)
-        if n != layer.title { model.renameLayer(layer.id, n) }
-    }
-
-    /// Its picture's thumbnail: the picture's own, the one it shows, or
-    /// -- markup -- the layer alone, drawn by the core.
-    private func thumbnail() async -> CGImage? {
-        guard let core = model.core, let project = model.projectId,
-              let pic = model.stageStack?.id else { return nil }
-        if layer.isMarkup {
-            let out = AppModel.shareRoot.appendingPathComponent(
-                "layer-\(pic)-\(layer.id).png")
-            let id = layer.id
-            return await Task.detached(priority: .utility) {
-                try? FileManager.default.createDirectory(
-                    at: AppModel.shareRoot,
-                    withIntermediateDirectories: true)
-                guard core.flatten(project: project, asset: pic,
-                                   to: out.path, only: id).ok else {
-                    return nil
-                }
-                return AppModel.thumbnailImage(out, maxPixels: 96)
-            }.value
-        }
-        guard let id = layer.own ? pic : layer.source else { return nil }
-        return await Task.detached(priority: .utility) {
-            // What the layer shows: the file itself, not its look.
-            core.thumbnail(project: project, asset: id, maxPixels: 96,
-                           plain: true)
-                .flatMap { AppModel.loadImage($0) }
-        }.value
     }
 }
 

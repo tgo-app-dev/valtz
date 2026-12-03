@@ -55,6 +55,124 @@ extension AppModel {
             .sorted { $0.created > $1.created }
     }
 
+    /// One item of the panel's top level: an asset, or a folder.
+    enum AssetItem: Identifiable {
+        case asset(AssetDTO)
+        case folder(FolderDTO)
+        var id: String {
+            switch self {
+            case .asset(let a): a.id
+            case .folder(let f): f.id
+            }
+        }
+        var isFolder: Bool {
+            if case .folder = self { return true }
+            return false
+        }
+    }
+
+    /// The top level as the panel shows it: `assets` (those in no
+    /// folder) and `folders`, in the sort's order -- folders on top or
+    /// among them. A folder's time is its newest asset's.
+    func assetItems(_ assets: [AssetDTO], folders: [FolderDTO])
+        -> [AssetItem] {
+        var newest: [String: Int64] = [:]
+        for a in listedAssets {
+            if let f = a.folder, !f.isEmpty {
+                newest[f] = max(newest[f] ?? 0, Int64(a.created))
+            }
+        }
+        let items = assets.filter { ($0.folder ?? "").isEmpty }
+            .map(AssetItem.asset) + folders.map(AssetItem.folder)
+        return ordered(items) { item in
+            switch item {
+            case .asset(let a):
+                return (Int64(a.created), a.name, Self.kindRank(a))
+            case .folder(let f):
+                return (newest[f.id] ?? 0, f.name, -1)
+            }
+        }
+    }
+
+    /// A folder's assets -- or the filter's matches, wherever they are --
+    /// in the sort's order.
+    func sortedAssets(_ assets: [AssetDTO]) -> [AssetDTO] {
+        ordered(assets.map(AssetItem.asset)) { item in
+            guard case .asset(let a) = item else { return (0, "", 0) }
+            return (Int64(a.created), a.name, Self.kindRank(a))
+        }.compactMap {
+            if case .asset(let a) = $0 { return a }
+            return nil
+        }
+    }
+
+    /// `items` by the sort: each one's time, name and kind's rank. Folders
+    /// on top: before the rest, in that order.
+    private func ordered(_ items: [AssetItem],
+                         by key: (AssetItem) -> (Int64, String, Int))
+        -> [AssetItem] {
+        let s = assetSort
+        func less(_ a: (Int64, String, Int), _ b: (Int64, String, Int))
+            -> Bool {
+            let byName = a.1.localizedStandardCompare(b.1)
+            switch s.key {
+            case .made:
+                return a.0 != b.0 ? a.0 < b.0 : byName == .orderedAscending
+            case .name:
+                return byName != .orderedSame ? byName == .orderedAscending
+                    : a.0 < b.0
+            case .kind:
+                return a.2 != b.2 ? a.2 < b.2
+                    : byName != .orderedSame ? byName == .orderedAscending
+                    : a.0 < b.0
+            }
+        }
+        let sorted = items.sorted { x, y in
+            s.ascending ? less(key(x), key(y)) : less(key(y), key(x))
+        }
+        var out = sorted
+        if s.foldersFirst {
+            out = out.filter(\.isFolder) + out.filter { !$0.isFolder }
+        }
+        return out
+    }
+
+    /// The order a kind sorts in: compositions, pictures, clips, sounds,
+    /// words, the rest.
+    private static func kindRank(_ a: AssetDTO) -> Int {
+        if a.isComposition { return 0 }
+        switch a.kind {
+        case "image": return 1
+        case "video": return 2
+        case "audio": return 3
+        case "text": return 4
+        default: return 5
+        }
+    }
+
+    /// The panel's whole order as it is shown now: the top level, each
+    /// folder's assets after it.
+    func shownAssetOrder() -> [String] {
+        let all = listedAssets
+        var out: [String] = []
+        for item in assetItems(all, folders: assetFolders) {
+            out.append(item.id)
+            if case .folder(let f) = item {
+                out += sortedAssets(all.filter { $0.folder == f.id })
+                    .map(\.id)
+            }
+        }
+        return out
+    }
+
+    /// The sort chosen. The list is always kept in it: an order arranged
+    /// by hand -- a row let go on another -- was dropped (2026-12-01): a
+    /// drag in the panel reads as a move into a folder as much as a
+    /// place in the order.
+    func setAssetSort(_ new: AssetSort) {
+        withAnimation(AppModel.motion) { assetSort = new }
+    }
+
     /// An asset the list's filter keeps: its name, or its folder's, has
     /// every word typed.
     func passesAssetFilter(_ a: AssetDTO, words: [String]) -> Bool {
@@ -430,9 +548,12 @@ extension AppModel {
     /// project's frame and rate, else 832 x 480 at 24), a still
     /// composition (the project's frame, else 1024 x 1024) or audio -- a
     /// composition of sound alone, which records -- named in turn
-    /// ("Audio 2"), never the project's by itself; made active.
-    func newBlankAsset(_ kind: BlankKind) {
-        guard let core, let projectId else { return }
+    /// ("Audio 2"), never the project's by itself; made active
+    /// (`activate`: the Atlas's leave the active one as it is).
+    @discardableResult
+    func newBlankAsset(_ kind: BlankKind,
+                       activate: Bool = true) -> String? {
+        guard let core, let projectId else { return nil }
         let base = switch kind {
         case .timeline: String(localized: "Composition")
         case .still: String(localized: "Still Composition")
@@ -471,10 +592,11 @@ extension AppModel {
         let r = core.assetOp(project: projectId, "new-composition", req)
         guard r.ok, let id = r["asset"] as? String else {
             flash(r.message, level: .error)
-            return
+            return nil
         }
         reloadAssets()
-        if let a = asset(id: id) { setActive(a) }
+        if activate, let a = asset(id: id) { setActive(a) }
+        return id
     }
 
     /// A new folder, "New Folder" (numbered past the ones there), its id.
@@ -783,7 +905,6 @@ extension AppModel {
         if target != nil, let u = asset(id: held) {
             if stageAssetId != held { putOnStage(u) }
             layersChanged()
-            revealInspector(.layers)
             selectLayer(landed)
         } else if let u = asset(id: held) {
             putOnStage(u)
@@ -989,6 +1110,24 @@ struct AssetsSection: View {
                     .buttonStyle(.borderless)
                     .help("Remove every generation nothing uses any more")
                 }
+                sortMenu
+                // As a list, or as thumbnails: bigger pictures.
+                Picker("View", selection: Binding(
+                    get: { model.assetsGrid },
+                    set: { g in withAnimation(AppModel.motion) {
+                        model.assetsGrid = g } })) {
+                    Image(systemName: "list.bullet")
+                        .help("As a list")
+                        .tag(false)
+                    Image(systemName: "square.grid.2x2")
+                        .help("As thumbnails")
+                        .tag(true)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .fixedSize()
+                .controlSize(.small)
+                .help("Show the assets as a list or as thumbnails")
             }
             // An agent at work holds the project: its assets are looked
             // through, not added to, filed or removed.
@@ -1022,48 +1161,30 @@ struct AssetsSection: View {
                     .controlSize(.small)
                     .frame(maxHeight: .infinity)
             } else {
-                ScrollView {
-                    LazyVStack(spacing: 2) {
-                        ForEach(views) { v in
-                            AssetRow(model: model, asset: v, stale: false,
-                                     used: true)
-                        }
-                        if !views.isEmpty {
-                            Divider().padding(.vertical, 4)
-                        }
-                        // Exports queued or running: a row each until the
-                        // file is written (no asset yet: not filtered for).
-                        if !filtering {
-                            ForEach(model.tasks.filter {
-                                $0.kind == "export" }) { t in
-                                ExportTaskRow(model: model, task: t)
-                            }
-                        }
-                        // A folder is ONE item of the list -- its header
-                        // and its rows, set in -- so a row's place never
-                        // depends on which ForEach the lazy stack matched
-                        // it to (an asset moved into a folder kept the
-                        // top level's place), and folding slides the rows
-                        // up under the header.
-                        ForEach(folders) { f in
-                            folderBlock(f, items: shown.filter {
-                                $0.folder == f.id }, stale: stale, used: used,
-                                        open: filtering
-                                            || !model.closedFolders
-                                                .contains(f.id))
-                        }
-                        ForEach(shown.filter { ($0.folder ?? "").isEmpty }) { a in
-                            AssetRow(model: model, asset: a,
-                                     stale: stale.contains(a.id),
-                                     used: used.contains(a.id))
+                ScrollViewReader { proxy in
+                Group {
+                    if model.assetsGrid {
+                        grid(views: views, shown: shown, folders: folders,
+                             stale: stale, used: used, filtering: filtering)
+                    } else {
+                        list(views: views, shown: shown, folders: folders,
+                             stale: stale, used: used, filtering: filtering)
+                    }
+                }
+                // The title bar's search's current asset: in sight -- in
+                // the thumbnails, its folder opened first.
+                .onChange(of: model.assetScrollCount) {
+                    guard let id = model.assetScrollTarget else { return }
+                    if model.assetsGrid, let a = model.asset(id: id) {
+                        let f = a.folder ?? ""
+                        model.assetsGridFolder = f.isEmpty ? nil : f
+                    }
+                    Task { @MainActor in
+                        withAnimation(AppModel.motion) {
+                            proxy.scrollTo(id, anchor: .center)
                         }
                     }
-                    .padding(.horizontal, 8)
-                    .padding(.bottom, 8)
-                    // A click on the list's open space: the viewed asset
-                    // off the stage.
-                    .background(Color.clear.contentShape(Rectangle())
-                        .onTapGesture { model.endViewing() })
+                }
                 }
                 // Viewing takes the list's focus: Escape there puts the
                 // active asset back (as a click away from the list and
@@ -1110,6 +1231,54 @@ struct AssetsSection: View {
                                      targeted: .constant(false)))
     }
 
+    /// How the panel is ordered: by when each was imported or made, its
+    /// name or its kind, either way; folders on top or among the assets.
+    private var sortMenu: some View {
+        let s = model.assetSort
+        func set(_ change: (inout AssetSort) -> Void) {
+            var n = s
+            change(&n)
+            model.setAssetSort(n)
+        }
+        func check(_ on: Bool, _ title: LocalizedStringKey,
+                   _ action: @escaping () -> Void) -> some View {
+            Toggle(isOn: Binding(get: { on }, set: { _ in action() })) {
+                Text(title)
+            }
+        }
+        return Menu {
+            Section("Sort By") {
+                check(s.key == .made, "Date Imported or Made") {
+                    set { $0.key = .made }
+                }
+                check(s.key == .name, "Name") { set { $0.key = .name } }
+                check(s.key == .kind, "Kind") { set { $0.key = .kind } }
+            }
+            Section {
+                check(s.ascending, s.key == .made ? "Oldest First"
+                      : s.key == .name ? "A to Z" : "Ascending") {
+                    set { $0.ascending = true }
+                }
+                check(!s.ascending, s.key == .made ? "Newest First"
+                      : s.key == .name ? "Z to A" : "Descending") {
+                    set { $0.ascending = false }
+                }
+            }
+            Section {
+                check(s.foldersFirst, "Folders on Top") {
+                    set { $0.foldersFirst.toggle() }
+                }
+            }
+        } label: {
+            Image(systemName: "arrow.up.arrow.down")
+                .frame(width: 22, height: 20)
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("Sort the assets: by when they were imported or made, by name or by kind; folders on top or among them")
+    }
+
     /// A folder: its header, and -- open -- its assets set in under it.
     /// Folded, they slide up under the header as the block closes.
     private func folderBlock(_ f: FolderDTO, items: [AssetDTO],
@@ -1125,6 +1294,7 @@ struct AssetsSection: View {
                         AssetRow(model: model, asset: a,
                                  stale: stale.contains(a.id),
                                  used: used.contains(a.id))
+                            .id(a.id)
                     }
                 }
                 .padding(.leading, 18)
@@ -1190,6 +1360,223 @@ struct AssetsSection: View {
         .help("Its assets stay in the project when the folder is deleted")
     }
 
+    /// The LIST: the project's compositions pinned on top, exports being
+    /// written, each folder's block, the assets at the top level.
+    private func list(views: [AssetDTO], shown: [AssetDTO],
+                      folders: [FolderDTO], stale: Set<String>,
+                      used: Set<String>, filtering: Bool) -> some View {
+        ScrollView {
+            LazyVStack(spacing: 2) {
+                ForEach(views) { v in
+                    AssetRow(model: model, asset: v, stale: false,
+                             used: true)
+                }
+                if !views.isEmpty {
+                    Divider().padding(.vertical, 4)
+                }
+                // Exports queued or running: a row each until the
+                // file is written (no asset yet: not filtered for).
+                if !filtering {
+                    ForEach(model.tasks.filter {
+                        $0.kind == "export" }) { t in
+                        ExportTaskRow(model: model, task: t)
+                    }
+                }
+                // A folder is ONE item of the list -- its header
+                // and its rows, set in -- so a row's place never
+                // depends on which ForEach the lazy stack matched
+                // it to (an asset moved into a folder kept the
+                // top level's place), and folding slides the rows
+                // up under the header.
+                // In the sort's order: folders on top or among the
+                // assets.
+                ForEach(model.assetItems(shown, folders: folders)) { item in
+                    switch item {
+                    case .folder(let f):
+                        folderBlock(f, items: model.sortedAssets(
+                            shown.filter { $0.folder == f.id }),
+                                    stale: stale, used: used,
+                                    open: filtering
+                                        || !model.closedFolders
+                                            .contains(f.id))
+                    case .asset(let a):
+                        AssetRow(model: model, asset: a,
+                                 stale: stale.contains(a.id),
+                                 used: used.contains(a.id))
+                            .id(a.id)
+                    }
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.bottom, 8)
+            // A click on the list's open space: the viewed asset
+            // off the stage.
+            .background(Color.clear.contentShape(Rectangle())
+                .onTapGesture { model.endViewing() })
+        }
+    }
+
+    /// The THUMBNAILS: as many tiles a row as the panel's width holds --
+    /// two at its least -- the top level's folders tiles of their own,
+    /// one opened into its own grid under a path bar back to the top.
+    /// Filtered, every match at once, wherever it is filed.
+    private func grid(views: [AssetDTO], shown: [AssetDTO],
+                      folders: [FolderDTO], stale: Set<String>,
+                      used: Set<String>, filtering: Bool) -> some View {
+        // A folder deleted while open: the top again.
+        let open = model.assetsGridFolder.flatMap { id in
+            model.assetFolders.first { $0.id == id } }
+        let items: [AppModel.AssetItem] = filtering
+            ? model.sortedAssets(shown).map(AppModel.AssetItem.asset)
+            : open.map { o in
+                model.sortedAssets(shown.filter { $0.folder == o.id })
+                    .map(AppModel.AssetItem.asset)
+            } ?? model.assetItems(shown, folders: folders)
+        let columns = [GridItem(.adaptive(minimum: Self.tileWidth),
+                                spacing: 8, alignment: .top)]
+        return VStack(spacing: 6) {
+            if let open, !filtering {
+                pathBar(open)
+                    .padding(.horizontal, 12)
+            }
+            ScrollView {
+                LazyVGrid(columns: columns, spacing: 10) {
+                    if open == nil || filtering {
+                        ForEach(views) { v in
+                            AssetRow(model: model, asset: v, stale: false,
+                                     used: true, tile: true)
+                        }
+                    }
+                    ForEach(items) { item in
+                        switch item {
+                        case .folder(let f):
+                            folderTile(f, count: shown.filter {
+                                $0.folder == f.id }.count)
+                        case .asset(let a):
+                            AssetRow(model: model, asset: a,
+                                     stale: stale.contains(a.id),
+                                     used: used.contains(a.id), tile: true)
+                                .id(a.id)
+                        }
+                    }
+                }
+                .padding(.horizontal, 8)
+                .padding(.bottom, 8)
+                // Exports queued or running: rows under the tiles until
+                // their files are written.
+                if !filtering && open == nil {
+                    LazyVStack(spacing: 2) {
+                        ForEach(model.tasks.filter {
+                            $0.kind == "export" }) { t in
+                            ExportTaskRow(model: model, task: t)
+                        }
+                    }
+                    .padding(.horizontal, 8)
+                }
+            }
+            .background(Color.clear.contentShape(Rectangle())
+                .onTapGesture { model.endViewing() })
+        }
+    }
+
+    /// The least width of a tile: two in a row at the panel's least width
+    /// (InspectorColumn.width less its margins), more as it is widened.
+    static let tileWidth: CGFloat = 120
+
+    /// Where the thumbnails are: Assets › the folder. Assets takes them
+    /// back to the top -- and, dropped on, a row out of the folder.
+    private func pathBar(_ f: FolderDTO) -> some View {
+        HStack(spacing: 4) {
+            Button {
+                withAnimation(AppModel.motion) {
+                    model.assetsGridFolder = nil
+                }
+            } label: {
+                Label("Assets", systemImage: "square.grid.2x2")
+                    .labelStyle(.titleAndIcon)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 2)
+                    .background(RoundedRectangle(cornerRadius: 5)
+                        .fill(dropFolder == "" ? Color.accentColor
+                            .opacity(0.18) : .clear))
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .help("Back to the top of the assets")
+            .onDrop(of: DroppedMedia.dropTypes,
+                    delegate: AssetsDrop(model: model, folder: "",
+                                         targeted: Binding(
+                        get: { dropFolder == "" },
+                        set: { dropFolder = $0 ? "" : nil })))
+            Image(systemName: "chevron.right")
+                .font(.system(size: 9, weight: .semibold))
+                .foregroundStyle(.tertiary)
+            Image(systemName: "folder")
+                .foregroundStyle(.secondary)
+            Text(verbatim: f.name)
+                .fontWeight(.semibold)
+                .lineLimit(1)
+                .truncationMode(.middle)
+            Spacer(minLength: 0)
+        }
+        .font(.callout)
+    }
+
+    /// A folder among the thumbnails: a click opens it. Rows dropped on
+    /// it go in; dragged into the prompt, its media.
+    private func folderTile(_ f: FolderDTO, count: Int) -> some View {
+        VStack(spacing: 3) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 4)
+                    .fill(Color.primary.opacity(0.04))
+                Image(systemName: "folder.fill")
+                    .font(.system(size: 44))
+                    .foregroundStyle(Color.accentColor.opacity(0.75))
+            }
+            .aspectRatio(1, contentMode: .fit)
+            if renaming == f.id {
+                NameField(name: f.name) { name in
+                    renaming = nil
+                    if !name.isEmpty && name != f.name {
+                        model.renameFolder(f.id, name)
+                    }
+                }
+            } else {
+                Text(verbatim: f.name)
+                    .font(.callout)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+            Text(count == 1 ? String(localized: "1 asset")
+                            : String(localized: "\(String(count)) assets"))
+                .font(.system(size: 10))
+                .foregroundStyle(.secondary)
+        }
+        .padding(4)
+        .background(RoundedRectangle(cornerRadius: 6)
+            .fill(dropFolder == f.id ? Color.accentColor.opacity(0.18)
+                                     : .clear))
+        .contentShape(Rectangle())
+        .onTapGesture {
+            guard renaming != f.id else { return }
+            withAnimation(AppModel.motion) { model.assetsGridFolder = f.id }
+        }
+        .onDrop(of: DroppedMedia.dropTypes,
+                delegate: AssetsDrop(model: model, folder: f.id,
+                                     targeted: Binding(
+                    get: { dropFolder == f.id },
+                    set: { dropFolder = $0 ? f.id : nil })))
+        .onDrag {
+            NSItemProvider(object: (AppModel.folderPrefix + f.id) as NSString)
+        }
+        .contextMenu {
+            Button("Open Folder") { model.assetsGridFolder = f.id }
+            Button("Rename Folder") { renaming = f.id }
+            Button("Delete Folder") { model.deleteFolder(f.id) }
+        }
+        .help("Its assets stay in the project when the folder is deleted")
+    }
+
     private func importFiles() {
         let panel = NSOpenPanel()
         panel.allowsMultipleSelection = true
@@ -1248,7 +1635,10 @@ private struct AssetsDrop: DropDelegate {
         targeted = false
         let pb = pasteboard
         let rows = DroppedMedia.rows(pb)
-        for id in rows { model.moveAsset(id, to: folder) }
+        for id in rows
+        where (model.asset(id: id)?.folder ?? "") != folder {
+            model.moveAsset(id, to: folder)
+        }
         let intake = DroppedMedia.take(pb)
         AppModel.dropLog.notice("taken on the list: \(rows.count) row(s), \(intake.files.count) file(s), \(intake.text.count) text(s), makes \(intake.makes)")
         if !rows.isEmpty && intake.files.isEmpty && !intake.makes {
@@ -1295,145 +1685,40 @@ private struct AssetRow: View {
     let used: Bool
     @State private var image: CGImage?
     @State private var hovering = false
+    @Environment(\.colorScheme) private var colorScheme
     /// When it was last clicked: a second click within the double-click
     /// interval is a double-click's.
     @State private var lastClick: CFTimeInterval = 0
     /// A text's click, waiting out the double-click interval.
     @State private var pendingClick: Task<Void, Never>?
 
+    /// Shown in the thumbnails: a bigger picture, its name under it.
+    var tile = false
+
     var body: some View {
         let a = asset
-        HStack(spacing: 8) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 4)
-                    .fill(Color.primary.opacity(0.06))
-                if let image {
-                    Image(decorative: image, scale: 1)
-                        .resizable()
-                        .aspectRatio(contentMode: .fit)
-                        .clipShape(RoundedRectangle(cornerRadius: 4))
-                } else {
-                    Image(systemName: symbol)
-                        .foregroundStyle(.tertiary)
-                }
-            }
-            .frame(width: 36, height: 36)
-            .overlay {
-                // Being made: its latest preview, or a spinner before one.
-                if let t = task {
-                    if let thumb = model.taskThumbs[a.id] {
-                        Image(decorative: thumb, scale: 1)
-                            .resizable()
-                            .aspectRatio(contentMode: .fit)
-                            .clipShape(RoundedRectangle(cornerRadius: 4))
-                    } else if t.running {
-                        ProgressView().controlSize(.small)
-                    }
-                }
-            }
-            .overlay(alignment: .bottomTrailing) {
-                if a.kind == "video" {
-                    Image(systemName: "video.fill")
-                        .font(.system(size: 7))
-                        .foregroundStyle(.white)
-                        .padding(2)
-                        .background(Circle().fill(.black.opacity(0.55)))
-                        .padding(1)
-                }
-            }
-            VStack(alignment: .leading, spacing: 1) {
-                HStack(spacing: 4) {
-                    if renaming {
-                        NameField(name: a.name) { name in
-                            model.renamingAsset = nil
-                            if !name.isEmpty && name != a.name {
-                                model.renameAsset(a.id, name)
-                            }
-                        }
-                    } else {
-                        Text(verbatim: project ? String(localized: "Project")
-                                               : a.name)
-                            .fontWeight(project ? .semibold : .regular)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                    }
-                    if active {
-                        Text("Active")
-                            .font(.system(size: 9, weight: .semibold))
-                            .foregroundStyle(Color.accentColor)
-                            .padding(.horizontal, 4)
-                            .padding(.vertical, 1)
-                            .background(Capsule().fill(
-                                Color.accentColor.opacity(0.15)))
-                            .help("On the stage: every panel works on it")
-                    }
-                    if let missing = a.missing {
-                        // Its file is not there: drawn as nothing where
-                        // it is used, the project read-only.
-                        Text("Missing")
-                            .font(.system(size: 9, weight: .semibold))
-                            .foregroundStyle(.red)
-                            .padding(.horizontal, 4)
-                            .padding(.vertical, 1)
-                            .background(Capsule().fill(
-                                Color.red.opacity(0.15)))
-                            .help("Its file is missing: \(missing)")
-                    }
-                    if stale {
-                        Text("Unused")
-                            .font(.system(size: 9, weight: .semibold))
-                            .foregroundStyle(.orange)
-                            .padding(.horizontal, 4)
-                            .padding(.vertical, 1)
-                            .background(Capsule().fill(
-                                Color.orange.opacity(0.15)))
-                            .help("Nothing uses this generation any more: not the stage, the prompt or another asset. It stays until you remove it.")
-                    }
-                }
-                Text(verbatim: subtitle)
-                    .font(.system(size: 10))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
-            Spacer(minLength: 0)
-            sides
-            if let base {
-                BaseThumb(model: model, entry: base)
-            }
-            if let t = task {
-                TaskBadge(task: t)
-            }
-            if task != nil {
-                EmptyView()
-            } else if hovering && a.isPrompt {
-                // A prompt goes into the box, its media named by position.
-                Button {
-                    model.usePrompt(a)
-                } label: {
-                    Image(systemName: "text.insert")
-                        .font(.system(size: 13))
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.borderless)
-                .help("Use in the prompt: its references bind to the row's media by position")
-            } else if hovering && a.isComposition
-                        && (!active || model.viewedAsset == a.id) {
-                Button {
-                    model.activateFromList(a)
-                } label: {
-                    Image(systemName: "pencil.circle")
-                        .font(.system(size: 14))
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.borderless)
-                .help("Set active: edit it on the stage")
-            }
+        Group {
+            if tile { tileLayout } else { rowLayout }
         }
-        .padding(.horizontal, 6)
-        .padding(.vertical, 3)
+        .padding(.horizontal, tile ? 4 : 6)
+        .padding(.vertical, tile ? 4 : 3)
         .background(RoundedRectangle(cornerRadius: 6)
             .fill(active ? Color.accentColor.opacity(0.10)
                   : Color.primary.opacity(hovering ? 0.06 : 0)))
+        // Found by the title bar's search: lit, the current one brighter.
+        .background {
+            let found = model.searchLevel(a.id, .assets)
+            if found != .none {
+                RoundedRectangle(cornerRadius: 6)
+                    .fill(Color(nsColor: .findHighlightColor)
+                        .opacity(found == .current ? 0.85 : 0.3))
+            }
+        }
+        // On the current match's bright highlight, its words dark, as
+        // the system's find draws them -- in either appearance.
+        .environment(\.colorScheme,
+                     model.searchLevel(a.id, .assets) == .current
+                        ? .light : colorScheme)
         .opacity(stale ? 0.7 : 1)
         .overlay {
             // Viewed: on the stage now, the active one waiting.
@@ -1474,6 +1759,10 @@ private struct AssetRow: View {
                 clicked()
             }
         }
+        // Let go on it: rows into its folder, files imported there.
+        .onDrop(of: DroppedMedia.dropTypes,
+                delegate: AssetsDrop(model: model, folder: a.folder ?? "",
+                                     targeted: .constant(false)))
         .onDrag {
             NSItemProvider(object: (AppModel.assetPrefix + a.id) as NSString)
         } preview: {
@@ -1669,22 +1958,279 @@ private struct AssetRow: View {
         }
         .help(used ? Text("In use: on the stage, in the prompt, or a part of another asset")
                    : Text(verbatim: a.name))
-        .task(id: "\(a.id)-\(a.modified)-\(a.head)") {
+        .task(id: "\(a.id)-\(a.modified)-\(a.head)-\(tile)") {
             guard let core = model.core, let project = model.projectId
             else { return }
             if a.kind == "audio", let url = a.url {
-                image = await AudioWaveform.image(url, width: 192, height: 96)
+                image = await AudioWaveform.image(
+                    url, width: tile ? 384 : 192, height: tile ? 384 : 96)
                 return
             }
             // A prompt is words, a RefMod latents: its symbol is its
             // picture.
             if a.kind == "text" || a.kind == "refmod" { return }
             let id = a.id
+            let px = tile ? 384 : 96
             image = await Task.detached(priority: .utility) {
-                core.thumbnail(project: project, asset: id, maxPixels: 96)
+                core.thumbnail(project: project, asset: id, maxPixels: px)
                     .flatMap { AppModel.loadImage($0) }
             }.value
         }
+    }
+
+    /// The list's row: a small picture, the name and what it is, its
+    /// badges and buttons after.
+    private var rowLayout: some View {
+        let a = asset
+        return HStack(spacing: 8) {
+            thumbnail(side: 36)
+            VStack(alignment: .leading, spacing: 1) {
+                HStack(spacing: 4) {
+                    nameView
+                    badges
+                }
+                Text(verbatim: subtitle)
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 0)
+            sides
+            if let base {
+                BaseThumb(model: model, entry: base)
+            }
+            if let t = task {
+                TaskBadge(task: t)
+            }
+            hoverButton
+        }
+    }
+
+    /// The thumbnails' tile: the picture as large as the column, its
+    /// name and what it is under it; its compare side, task and base on
+    /// the picture's corners.
+    private var tileLayout: some View {
+        VStack(spacing: 3) {
+            GeometryReader { g in
+                thumbnail(side: g.size.width)
+            }
+            .aspectRatio(1, contentMode: .fit)
+            .overlay { tilePlayback }
+            .overlay(alignment: .topLeading) {
+                if let t = task { TaskBadge(task: t).padding(4) }
+            }
+            .overlay(alignment: .topTrailing) {
+                HStack(spacing: 2) {
+                    sides
+                    hoverButton
+                        .background(Circle().fill(.regularMaterial))
+                }
+                .padding(4)
+            }
+            .overlay(alignment: .bottomLeading) {
+                if let base {
+                    BaseThumb(model: model, entry: base).padding(4)
+                }
+            }
+            nameView
+                .font(.callout)
+                .frame(maxWidth: .infinity)
+            HStack(spacing: 4) {
+                badges
+            }
+            Text(verbatim: subtitle)
+                .font(.system(size: 10))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+        }
+        .multilineTextAlignment(.center)
+        .background(TileProbe(player: model.tilePlayer, asset: asset.id))
+    }
+
+    /// A clip or a sound plays on its tile: its play / pause in the
+    /// middle while the pointer is over the tile, a clip's picture over
+    /// the thumbnail and how far it is along the foot (TilePlayer).
+    private var tilePlayable: Bool {
+        let a = asset
+        return (a.kind == "video" || a.kind == "audio") && !a.isComposition
+            && a.url != nil && a.missing == nil && task == nil
+    }
+
+    @ViewBuilder
+    private var tilePlayback: some View {
+        let tp = model.tilePlayer
+        let mine = tp.asset == asset.id
+        if tilePlayable {
+            ZStack {
+                if mine, asset.kind == "video", let p = tp.player {
+                    TileVideo(player: p)
+                        .clipShape(RoundedRectangle(cornerRadius: 4))
+                }
+                if mine {
+                    GeometryReader { g in
+                        Capsule()
+                            .fill(Color.accentColor)
+                            .frame(width: max(2, g.size.width * tp.progress),
+                                   height: 2)
+                            .frame(maxHeight: .infinity,
+                                   alignment: .bottom)
+                    }
+                    .padding(.horizontal, 3)
+                    .padding(.bottom, 2)
+                    .allowsHitTesting(false)
+                }
+                if hovering {
+                    let on = mine && tp.playing
+                    Button {
+                        if let url = asset.url {
+                            tp.toggle(asset.id, url: url)
+                        }
+                    } label: {
+                        Image(systemName: on ? "pause.fill" : "play.fill")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: 34, height: 34)
+                            .background(Circle().fill(.black.opacity(0.5)))
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .help(on ? Text("Pause") : Text("Play"))
+                }
+            }
+        }
+    }
+
+    /// Its picture -- a waveform for a sound, a symbol for words -- in a
+    /// square of `side` points; being made, its task's latest preview.
+    private func thumbnail(side: CGFloat) -> some View {
+        let a = asset
+        return ZStack {
+                RoundedRectangle(cornerRadius: 4)
+                    .fill(Color.primary.opacity(0.06))
+                if let image {
+                    Image(decorative: image, scale: 1)
+                        .resizable()
+                        .aspectRatio(contentMode: .fit)
+                        .clipShape(RoundedRectangle(cornerRadius: 4))
+                } else {
+                    Image(systemName: symbol)
+                        .font(.system(size: max(13, side / 4)))
+                        .foregroundStyle(.tertiary)
+                }
+            }
+            .frame(width: side, height: side)
+            .overlay {
+                // Being made: its latest preview, or a spinner before one.
+                if let t = task {
+                    if let thumb = model.taskThumbs[a.id] {
+                        Image(decorative: thumb, scale: 1)
+                            .resizable()
+                            .aspectRatio(contentMode: .fit)
+                            .clipShape(RoundedRectangle(cornerRadius: 4))
+                    } else if t.running {
+                        ProgressView().controlSize(.small)
+                    }
+                }
+            }
+            .overlay(alignment: .bottomTrailing) {
+                if a.kind == "video" {
+                    Image(systemName: "video.fill")
+                        .font(.system(size: 7))
+                        .foregroundStyle(.white)
+                        .padding(2)
+                        .background(Circle().fill(.black.opacity(0.55)))
+                        .padding(1)
+                }
+            }
+    }
+
+    /// Its name, or the field it is typed in.
+    @ViewBuilder
+    private var nameView: some View {
+        let a = asset
+        if renaming {
+            NameField(name: a.name) { name in
+                model.renamingAsset = nil
+                if !name.isEmpty && name != a.name {
+                    model.renameAsset(a.id, name)
+                }
+            }
+        } else {
+            Text(verbatim: project ? String(localized: "Project") : a.name)
+                .fontWeight(project ? .semibold : .regular)
+                .lineLimit(1)
+                .truncationMode(.middle)
+        }
+    }
+
+    /// Active, Missing, Unused.
+    @ViewBuilder
+    private var badges: some View {
+        let a = asset
+            if active {
+                Text("Active")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(Color.accentColor)
+                    .padding(.horizontal, 4)
+                    .padding(.vertical, 1)
+                    .background(Capsule().fill(
+                        Color.accentColor.opacity(0.15)))
+                    .help("On the stage: every panel works on it")
+            }
+            if let missing = a.missing {
+                // Its file is not there: drawn as nothing where
+                // it is used, the project read-only.
+                Text("Missing")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(.red)
+                    .padding(.horizontal, 4)
+                    .padding(.vertical, 1)
+                    .background(Capsule().fill(
+                        Color.red.opacity(0.15)))
+                    .help("Its file is missing: \(missing)")
+            }
+            if stale {
+                Text("Unused")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(.orange)
+                    .padding(.horizontal, 4)
+                    .padding(.vertical, 1)
+                    .background(Capsule().fill(
+                        Color.orange.opacity(0.15)))
+                    .help("Nothing uses this generation any more: not the stage, the prompt or another asset. It stays until you remove it.")
+            }
+    }
+
+    /// Hovered: a prompt put in the box, a composition set active.
+    @ViewBuilder
+    private var hoverButton: some View {
+        let a = asset
+    if task != nil {
+        EmptyView()
+    } else if hovering && a.isPrompt {
+        // A prompt goes into the box, its media named by position.
+        Button {
+            model.usePrompt(a)
+        } label: {
+            Image(systemName: "text.insert")
+                .font(.system(size: 13))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .help("Use in the prompt: its references bind to the row's media by position")
+    } else if hovering && a.isComposition
+                && (!active || model.viewedAsset == a.id) {
+        Button {
+            model.activateFromList(a)
+        } label: {
+            Image(systemName: "pencil.circle")
+                .font(.system(size: 14))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .help("Set active: edit it on the stage")
+    }
     }
 
     /// The task making it, while it is queued or running.
@@ -1725,7 +2271,7 @@ private struct AssetRow: View {
         case "video": "film"
         case "audio": "waveform"
         case "image": "photo"
-        case "text": "text.quote"
+        case "text": asset.bound != nil ? "link" : "text.quote"
         case "refmod": "cube.transparent"
         default: "doc"
         }
@@ -1736,6 +2282,16 @@ private struct AssetRow: View {
     private var promptSubtitle: String {
         let n = asset.uses ?? 0
         let made = String(n)
+        // A BOUND prompt: its references with it (the Atlas's bind).
+        let refs = asset.bound?.count ?? 0
+        if refs > 0 {
+            let with = refs == 1 ? String(localized: "Bound with 1 reference")
+                : String(localized: "Bound with \(String(refs)) references")
+            if let up = model.promptUpstream(of: asset) {
+                return String(localized: "Enhanced from “\(up.name)” · \(with)")
+            }
+            return n > 0 ? String(localized: "\(with) · made \(made)") : with
+        }
         // An enhanced prompt: the words it was made from, by name.
         if let up = model.promptUpstream(of: asset) {
             let name = up.name
@@ -1745,9 +2301,17 @@ private struct AssetRow: View {
         }
         guard n > 0 else {
             // Enhanced, nothing else made from it: kept all the same.
-            return (asset.enhanced ?? 0) > 0
-                ? String(localized: "Prompt · enhanced · kept as it is")
-                : String(localized: "Prompt · nothing made from it yet")
+            guard (asset.enhanced ?? 0) > 0 else {
+                return String(localized: "Prompt · nothing made from it yet")
+            }
+            // Bound with references (a prompt of its own made from it),
+            // or enhanced.
+            let bound = model.assets.contains {
+                $0.op == "bind-prompt" && $0.promptInput == asset.id
+            }
+            return bound
+                ? String(localized: "Prompt · bound · kept as it is")
+                : String(localized: "Prompt · enhanced · kept as it is")
         }
         return String(localized: "Prompt · made \(made) · kept as it is")
     }
@@ -1773,6 +2337,9 @@ private struct AssetRow: View {
     /// it.
     private func clicked() {
         let a = asset
+        // The Agent's screen shows no stage and no Prompt Editor: a row is
+        // dragged into its input; a transcript double-clicked reopens.
+        if model.screen == .agent { return }
         if a.kind == "text" {
             model.openTextAsset(a)
             return
@@ -1798,6 +2365,10 @@ private struct AssetRow: View {
     /// something is being written in it.
     private func doubleClicked() {
         let a = asset
+        if model.screen == .agent {
+            if a.isAgentTranscript { model.openAgentChat(transcript: a) }
+            return
+        }
         // A RefMod, made: its first click said there is nothing to view.
         if task == nil, a.kind == "refmod" { return }
         // Another kind than text: the Prompt Editor goes.
@@ -2072,4 +2643,18 @@ private struct BaseThumb: View {
             }.value
         }
     }
+}
+
+/// How the Assets panel orders what it holds (AppModel.assetSort).
+struct AssetSort: Codable, Equatable {
+    enum Key: String, Codable, CaseIterable {
+        /// When it was imported or made.
+        case made
+        case name
+        case kind
+    }
+    var key: Key = .made
+    /// Newest first by default, as the list always was.
+    var ascending = false
+    var foldersFirst = true
 }

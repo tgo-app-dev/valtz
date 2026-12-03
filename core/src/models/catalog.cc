@@ -1,6 +1,7 @@
 #include "valtz/models/catalog.h"
 
 #include <algorithm>
+#include <functional>
 #include <array>
 #include <format>
 #include <fstream>
@@ -160,6 +161,24 @@ read_entry(const Json& m, const Contributor& who, ModelEntry& e,
     e.name = e.id;
   }
   e.subdir = jget<std::string>(m, "subdir", "");
+  for (const auto& o : jget(m, "only", Json::array())) {
+    if (o.is_string()) { e.only.push_back(o.get<std::string>()); }
+  }
+  for (const auto& i : jget(m, "inside", Json::array())) {
+    if (i.is_object() && !jget<std::string>(i, "model", "").empty()) {
+      e.inside.push_back({jget<std::string>(i, "model", ""),
+                          jget<std::string>(i, "at", "")});
+    }
+  }
+  for (const auto& sh : jget(m, "shares", Json::array())) {
+    if (sh.is_object() && !jget<std::string>(sh, "path", "").empty() &&
+        !jget<std::string>(sh, "model", "").empty()) {
+      e.shares.push_back({jget<std::string>(sh, "path", ""),
+                          jget<std::string>(sh, "model", ""),
+                          jget<std::string>(sh, "at", "")});
+    }
+  }
+  e.frame = jget(m, "frame", Json::object());
   e.file = jget<std::string>(m, "file", "");
   e.fetch_variant = jget<std::string>(m, "fetch_variant", "");
   for (const auto& b : jget(m, "beside", Json::array())) {
@@ -241,6 +260,7 @@ read_entry(const Json& m, const Contributor& who, ModelEntry& e,
       part.target = jget<std::string>(p, "target", "");
       part.options = jget(p, "options", Json::object());
       part.options_4bit = jget(p, "options_4bit", Json::object());
+      part.stacks = jget(p, "stacks", false);
       if (part.target.empty() || !part.options.is_object() ||
           !part.options_4bit.is_object()) {
         good = false;
@@ -248,6 +268,17 @@ read_entry(const Json& m, const Contributor& who, ModelEntry& e,
       }
       e.compress.push_back(std::move(part));
     }
+    const Json bits = jget(c, "bits", Json::array({8, 4}));
+    for (const auto& b : bits.is_array() ? bits : Json::array()) {
+      const int v = b.is_number_integer() ? b.get<int>() : 0;
+      if (v != 8 && v != 4) {
+        good = false;
+        break;
+      }
+      e.compress_bits.push_back(v);
+    }
+    good = good && !e.compress_bits.empty();
+    std::ranges::sort(e.compress_bits, std::greater<>());
     if (!good) {
       w.why = "bad-entry";
       w.detail = std::format("{} has a bad compress block", e.id);
@@ -738,6 +769,26 @@ max_edge(const ModelEntry& e)
                           "max_edge", 0));
 }
 
+std::vector<std::filesystem::path>
+places_in(const ModelEntry& e, const std::filesystem::path& root)
+{
+  std::filesystem::path place = root / e.hf_path;
+  if (!e.subdir.empty()) {
+    place /= e.subdir;
+  }
+  if (!e.file.empty()) {
+    return {(place / e.file).lexically_normal()};
+  }
+  if (e.only.empty()) {
+    return {place.lexically_normal()};
+  }
+  std::vector<std::filesystem::path> out;
+  for (const auto& o : e.only) {
+    out.push_back((place / o).lexically_normal());
+  }
+  return out;
+}
+
 bool
 needs_met(const Catalog& cat, const ModelEntry& e,
           const std::function<bool(const ModelEntry&)>& here)
@@ -812,6 +863,13 @@ to_json(Json& j, const ModelEntry& e)
           {"sounds", jget(rf, "max_sounds", 3)},
           {"total", jget(rf, "max_total", 12)}};
     }
+  }
+  // A clip model's LARGE on its short side (catalog `large_short_side`:
+  // MAGI-2's 1088, 1920 x 1088 at 16:9; else the app's 768P).
+  if (const int side = jget(jget(e.engine, "vpipe", Json::object()),
+                            "large_short_side", 0);
+      side > 0) {
+    j["large_short_side"] = side;
   }
   // The longest side it makes (FLUX.3: 4096): the app offers its 4K size.
   if (const int edge = max_edge(e); edge > 0) {

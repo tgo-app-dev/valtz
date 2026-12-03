@@ -22,6 +22,52 @@ final class LogState {
     @ObservationIgnored private var next: UInt64 = 0
     @ObservationIgnored private var pulling = false
 
+    /// The title bar's search (LogTitleControls): what is looked for in
+    /// the rows as shown, any case; every match highlighted, one CURRENT
+    /// -- scrolled to, ‹ › and Return / ⇧Return moving among them.
+    var query = "" {
+        didSet {
+            guard query != oldValue else { return }
+            current = nil
+            matches = 0
+        }
+    }
+    /// How many matches the text holds, as its view found them.
+    private(set) var matches = 0
+    /// The current one, by place among them (nil: none yet).
+    private(set) var current: Int?
+    /// A step asked for: the view scrolls to the current match again.
+    private(set) var jump = 0
+
+    /// The text view's count, the current match carried to its place
+    /// after rows came or went (nil: none was current). A new search's
+    /// current is the newest match: the log sits at its end.
+    func found(_ count: Int, current now: Int?) {
+        matches = count
+        if count == 0 {
+            current = nil
+        } else if let now {
+            current = min(now, count - 1)
+        } else if current == nil {
+            current = count - 1
+            jump += 1
+        }
+    }
+
+    /// The next match (down the log), past the last back to the first.
+    func nextMatch() {
+        guard matches > 0 else { return }
+        current = ((current ?? -1) + 1) % matches
+        jump += 1
+    }
+
+    /// The previous one (up the log), before the first to the last.
+    func previousMatch() {
+        guard matches > 0 else { return }
+        current = ((current ?? 0) - 1 + matches) % matches
+        jump += 1
+    }
+
     static let fontRange: ClosedRange<Double> = 8...24
     private static let fontKey = "log.fontSize"
     private static var keeps: Bool {
@@ -66,9 +112,10 @@ final class LogState {
     }
 }
 
-/// The Log screen: a bar -- how many rows, smaller and larger text,
-/// clear -- over the rows, selectable and copyable, following the newest
-/// while it is scrolled to the end.
+/// The Log screen: a bar -- how many rows -- over the rows, selectable
+/// and copyable, following the newest while it is scrolled to the end.
+/// Its smaller and larger text, Clear and its search -- every match lit,
+/// ‹ › among them -- are the title bar's (LogTitleControls).
 struct LogView: View {
     @Bindable var model: AppModel
 
@@ -83,26 +130,22 @@ struct LogView: View {
                     .foregroundStyle(.secondary)
                     .help("Rows kept: the newest 16,384")
                 Spacer()
-                Button {
-                    log.zoom(by: -1)
-                } label: { Image(systemName: "textformat.size.smaller") }
-                    .help("Smaller text")
-                    .disabled(log.fontSize <= LogState.fontRange.lowerBound)
-                Button {
-                    log.zoom(by: 1)
-                } label: { Image(systemName: "textformat.size.larger") }
-                    .help("Larger text")
-                    .disabled(log.fontSize >= LogState.fontRange.upperBound)
-                Button("Clear") { log.clear(model.core) }
-                    .help("Clear the log")
+                // Its text size, Clear and the search: the title bar's
+                // (LogTitleControls).
             }
-            .buttonStyle(.borderless)
-            .controlSize(.small)
             .padding(.horizontal, 14)
             .frame(height: 34)
-            .background(.bar)
+            // Its own row's ground alone: a ShapeStyle background fills
+            // the safe area too -- under the title bar, a second colour
+            // there beside the navigation bar's.
+            .background(.bar, ignoresSafeAreaEdges: [])
             .overlay(alignment: .bottom) { Divider() }
-            LogTextView(rows: log.rows, fontSize: log.fontSize)
+            LogTextView(rows: log.rows, fontSize: log.fontSize,
+                        query: log.query, current: log.current,
+                        jump: log.jump) { count, now in
+                // After the view's update: never state changed inside it.
+                DispatchQueue.main.async { log.found(count, current: now) }
+            }
         }
         // Read only while it is on screen.
         .task {
@@ -119,6 +162,11 @@ struct LogView: View {
 private struct LogTextView: NSViewRepresentable {
     let rows: [LogRow]
     let fontSize: Double
+    let query: String
+    let current: Int?
+    let jump: Int
+    /// The matches found -- how many, the current one's place now.
+    let report: (Int, Int?) -> Void
 
     final class Coordinator {
         /// What the text holds: each row's seq and length, in order, from
@@ -126,6 +174,18 @@ private struct LogTextView: NSViewRepresentable {
         var shown: [(seq: UInt64, length: Int)] = []
         var head = 0
         var fontSize: Double = 0
+        /// Characters cut off the top since the text was last set: a
+        /// match's place in the log for as long as it is shown.
+        var cut = 0
+        /// The matches, in the text as it is; what was searched for, and
+        /// whether the text changed since.
+        var ranges: [NSRange] = []
+        var searched: String?
+        var dirty = true
+        var lit: Int?
+        var jumped = 0
+        /// `cut` when the matches were last found.
+        var cutBefore = 0
         let time: DateFormatter = {
             let f = DateFormatter()
             f.dateFormat = "HH:mm:ss.SSS"
@@ -162,6 +222,11 @@ private struct LogTextView: NSViewRepresentable {
             c.shown = []
             c.head = 0
             c.fontSize = fontSize
+            // The text set again from the first row kept: places counted
+            // from it, a match's place unchanged.
+            c.cutBefore -= c.cut
+            c.cut = 0
+            c.dirty = true
         }
         // Rows that left the ring: off the top.
         if let first = rows.first?.seq {
@@ -173,6 +238,8 @@ private struct LogTextView: NSViewRepresentable {
             if cut > 0 {
                 storage.deleteCharacters(in: NSRange(location: 0,
                                                      length: cut))
+                c.cut += cut
+                c.dirty = true
             }
             if c.head > 4096 {
                 c.shown.removeFirst(c.head)
@@ -190,10 +257,86 @@ private struct LogTextView: NSViewRepresentable {
                 out.append(line)
             }
             storage.append(out)
+            c.dirty = true
         }
         storage.endEditing()
-        if atEnd && !fresh.isEmpty {
+        let searching = !query.isEmpty
+        if atEnd && !fresh.isEmpty && (!searching || current == nil) {
             text.scrollToEndOfDocument(nil)
+        }
+        search(text, storage, c)
+    }
+
+    /// The matches found again where the text or the query changed --
+    /// the current one carried to its place -- every one lit, the current
+    /// brighter, and scrolled to when a step asks.
+    private func search(_ text: NSTextView, _ storage: NSTextStorage,
+                        _ c: Coordinator) {
+        guard let layout = text.layoutManager else { return }
+        let whole = NSRange(location: 0, length: storage.length)
+        if query != c.searched || c.dirty {
+            let sameQuery = c.searched == query
+            // The current match's place in the log, kept across a cut.
+            let was = current.flatMap { i in
+                c.ranges.indices.contains(i) ? c.ranges[i].location : nil
+            }
+            c.ranges = []
+            if !query.isEmpty {
+                let ns = storage.string as NSString
+                var from = 0
+                while from < ns.length {
+                    let r = ns.range(of: query,
+                                     options: [.caseInsensitive,
+                                               .diacriticInsensitive],
+                                     range: NSRange(location: from,
+                                                    length: ns.length - from))
+                    if r.location == NSNotFound { break }
+                    c.ranges.append(r)
+                    from = r.location + max(1, r.length)
+                }
+            }
+            var now: Int?
+            if let was, sameQuery {
+                let at = was + c.cutBefore - c.cut
+                now = c.ranges.firstIndex { $0.location >= at }
+            }
+            c.searched = query
+            c.dirty = false
+            c.cutBefore = c.cut
+            c.lit = nil
+            report(c.ranges.count, query.isEmpty ? nil : now)
+            layout.removeTemporaryAttribute(.backgroundColor,
+                                            forCharacterRange: whole)
+            layout.removeTemporaryAttribute(.foregroundColor,
+                                            forCharacterRange: whole)
+            let all = NSColor.findHighlightColor.withAlphaComponent(0.35)
+            for r in c.ranges {
+                layout.addTemporaryAttribute(.backgroundColor, value: all,
+                                             forCharacterRange: r)
+            }
+        }
+        // The current one brighter; the one before back to the others'.
+        if c.lit != current {
+            let all = NSColor.findHighlightColor.withAlphaComponent(0.35)
+            if let l = c.lit, c.ranges.indices.contains(l) {
+                layout.addTemporaryAttribute(.backgroundColor, value: all,
+                                             forCharacterRange: c.ranges[l])
+                layout.removeTemporaryAttribute(
+                    .foregroundColor, forCharacterRange: c.ranges[l])
+            }
+            // Dark words on the find colour's yellow, in a dark window too.
+            if let i = current, c.ranges.indices.contains(i) {
+                layout.addTemporaryAttributes(
+                    [.backgroundColor: NSColor.findHighlightColor,
+                     .foregroundColor: NSColor.black],
+                    forCharacterRange: c.ranges[i])
+            }
+            c.lit = current
+        }
+        if jump != c.jumped, let i = current, c.ranges.indices.contains(i) {
+            c.jumped = jump
+            text.scrollRangeToVisible(c.ranges[i])
+            text.showFindIndicator(for: c.ranges[i])
         }
     }
 

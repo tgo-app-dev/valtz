@@ -36,6 +36,11 @@ struct OutputFields: View {
     /// The colour spaces offered: a still's display spaces, a timeline's
     /// video ones (HDR among them).
     private var colors: [(id: String, label: LocalizedStringKey)] {
+        Self.colors(for: kind)
+    }
+
+    static func colors(for kind: ProjectKind)
+        -> [(id: String, label: LocalizedStringKey)] {
         switch kind {
         case .still:
             [("rec709", "Rec. 709"), ("srgb", "sRGB"),
@@ -60,6 +65,36 @@ struct OutputFields: View {
         ("prores422hq", "ProRes 422 HQ"), ("prores422", "ProRes 422"),
         ("hevc", "HEVC 10-bit"),
     ]
+
+    /// A colour space's name, as the pop-ups have it.
+    static func colorLabel(_ id: String) -> LocalizedStringKey {
+        switch id {
+        case "rec709": "Rec. 709"
+        case "srgb": "sRGB"
+        case "display-p3": "Display P3"
+        case "rec2020": "Rec. 2020"
+        case "rec2100-pq": "Rec. 2100 PQ (HDR)"
+        case "rec2100-hlg": "Rec. 2100 HLG (HDR)"
+        default: LocalizedStringKey(id)
+        }
+    }
+
+    /// "23.976", "24": a rate as offered, else its value.
+    static func rateLabel(_ fps: [Int64]) -> String {
+        if let r = rates.first(where: { $0.fps == fps }) { return r.label }
+        guard fps.count == 2, fps[1] > 0 else { return "?" }
+        return String(format: "%g", Double(fps[0]) / Double(fps[1]))
+    }
+
+    /// "48 kHz".
+    static func sampleRateLabel(_ r: Int) -> String {
+        String(format: "%g kHz", Double(r) / 1000)
+    }
+
+    /// "ProRes 422 HQ", else its id.
+    static func intermediateLabel(_ id: String) -> String {
+        intermediates.first { $0.id == id }?.label ?? id
+    }
 
     var body: some View {
         Grid(alignment: .leading, horizontalSpacing: 8, verticalSpacing: 6) {
@@ -99,7 +134,7 @@ struct OutputFields: View {
                     .disabled(rateLocked)
                     .help(rateLocked
                           ? "The timeline's own rate: it changes only while the timeline is empty"
-                          : "The project timeline's rate: a clip at another is resampled to it")
+                          : "The project timeline's rate: a clip at another is resampled to it; changed, what it holds keeps its place in time")
                 }
             }
             if kind != .still {
@@ -165,10 +200,14 @@ extension AppModel {
     /// The output changed (Information › Project): a command.
     func setProjectOutput(_ o: OutputSettingsDTO) {
         guard let core, let projectId, o != projectOutput else { return }
+        let retimed = o.fps != projectOutput.fps
         let r = core.assetOp(project: projectId, "set-output",
                              ["output": o.json])
         if !r.ok { flash(r.message, level: .error) }
         reloadAssets()
+        reloadOutput()
+        // A frame rate changed retimes the project's timeline.
+        if retimed, clipOnStage { refreshStackPlan() }
     }
 
     /// The project set up: its composition -- a still, a timeline at the

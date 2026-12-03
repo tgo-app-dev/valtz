@@ -586,8 +586,11 @@ final class PromptTextView: NSTextView {
     /// to the thumbnail of what the row has there; in red, alone, while
     /// the row has nothing there. Drawn as the appearance is when it is
     /// drawn (the accent is near black, near white in the dark).
+    /// `tint`: its colour where neither bound (the accent) nor missing
+    /// (red) says it -- an Atlas prompt's tags, linked to no row.
     static func refTagChip(kind: String, index: Int, bound: Bool,
-                           thumb: CGImage?, label: String? = nil)
+                           thumb: CGImage?, label: String? = nil,
+                           tint: NSColor? = nil)
         -> NSImage {
         let h: CGFloat = 22
         let label = label
@@ -603,7 +606,8 @@ final class PromptTextView: NSTextView {
         let thumbW = bound ? min(max(h * aspect, h * 0.8), h * 1.6) : 0
         let size = NSSize(width: labelW + thumbW, height: h)
         return NSImage(size: size, flipped: false) { r in
-            let fill: NSColor = bound ? .controlAccentColor : .systemRed
+            let fill: NSColor = tint
+                ?? (bound ? .controlAccentColor : .systemRed)
             // Light text on a dark accent, dark on a light one.
             let rgb = fill.usingColorSpace(.sRGB)
             let lum = rgb.map {
@@ -1437,7 +1441,8 @@ struct PromptEditor: NSViewRepresentable {
         /// The "@" sequence ending at `end`: "@", then up to eight
         /// letters and digits, the "@" at the text's start or after a
         /// space, a line, a mention or an opening bracket -- not inside a
-        /// word (an address).
+        /// word (an address) -- or right after a CJK character: words
+        /// there run on with no space between them.
         static func atToken(_ ns: NSString, before end: Int)
             -> (range: NSRange, token: String)? {
             guard end <= ns.length else { return nil }
@@ -1459,11 +1464,34 @@ struct PromptEditor: NSViewRepresentable {
                 let blank = UnicodeScalar(p).map {
                     CharacterSet.whitespacesAndNewlines.contains($0)
                 } ?? false
-                guard blank || opens.contains(p) else { return nil }
+                guard blank || opens.contains(p)
+                        || isCJK(ns, before: at) else { return nil }
             }
             return (NSRange(location: at, length: end - at),
                     ns.substring(with: NSRange(location: i,
                                                length: end - i)))
+        }
+
+        /// The character before `end` is Chinese, Japanese or Korean --
+        /// an ideograph (its extensions past the first plane too), kana,
+        /// hangul, their punctuation or full-width forms.
+        static func isCJK(_ ns: NSString, before end: Int) -> Bool {
+            guard end > 0 else { return false }
+            let c = ns.character(at: end - 1)
+            switch c {
+            case 0x1100...0x11FF, 0x2E80...0x2FDF, 0x3000...0x30FF,
+                 0x3100...0x31FF, 0x3400...0x4DBF, 0x4E00...0x9FFF,
+                 0xA960...0xA97F, 0xAC00...0xD7AF, 0xF900...0xFAFF,
+                 0xFE30...0xFE4F, 0xFF00...0xFFEF:
+                return true
+            case 0xDC00...0xDFFF:
+                // A pair's second half: planes 2 and 3 are ideographs.
+                guard end > 1 else { return false }
+                let h = ns.character(at: end - 2)
+                return (0xD840...0xD8BF).contains(h)
+            default:
+                return false
+            }
         }
 
         /// The row's items a tag can name, as the chosen model calls

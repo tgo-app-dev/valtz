@@ -27,6 +27,7 @@ struct TitleBarContent: ToolbarContent {
                 Label("Navigation", systemImage: "line.3.horizontal")
             }
             .background(TitleBarHitProbe())
+            .tourTarget("title.nav")
             .help(model.navOpen ? "Hide navigation" : "Show navigation")
             .shortcutHint("⌃⌘N")
             .disabled(model.windowGivenOver)
@@ -69,11 +70,21 @@ struct TitleBarContent: ToolbarContent {
             }
             .sharedBackgroundVisibility(.hidden)
         }
-        if model.screen == .editor {
+        if model.screen == .log {
+            ToolbarItem(id: "valtz.log.controls",
+                        placement: .primaryAction) {
+                LogTitleControls(log: model.logState, core: model.core,
+                                 find: model.findRequest)
+                    .background(TitleBarHitProbe())
+            }
+            .sharedBackgroundVisibility(.hidden)
+        }
+        if model.screen == .editor || model.screen == .agent
+            || model.screen == .atlas {
             // Keyed by how many groups fit: the toolbar folds an item too
             // wide for it into its own ">>" and never brings it back as it
             // narrows -- a new item, laid out fresh, does.
-            ToolbarItem(id: "valtz.controls.\(model.titleBarFit.count)",
+            ToolbarItem(id: "valtz.controls.\(model.screen.rawValue).\(model.titleBarFit.count)",
                         placement: .primaryAction) {
                 TitleBarControls(model: model, scheme: scheme)
                     .disabled(model.windowGivenOver)
@@ -330,8 +341,35 @@ struct TitleBarControls: View {
         switch f {
         case .startOver: StartOverButton(model: model)
         case .zoom:
-            ZoomGroup(model: model)
+            if model.screen == .atlas {
+                AtlasZoomGroup(model: model)
+                    .disabled(model.windowGivenOver)
+            } else {
+                ZoomGroup(model: model)
+                    .disabled(model.windowGivenOver)
+            }
+        case .arrange:
+            TitleBarButton(
+                symbol: "square.grid.3x3.square", title: "Arrange",
+                help: "Arrange: every node back on the graph's grid, none over another") {
+                model.atlasArrange()
+            }
+            .disabled(model.windowGivenOver || model.atlasPlaced.isEmpty)
+            .titleBarCapsule()
+        case .add:
+            AtlasAddButton(model: model)
                 .disabled(model.windowGivenOver)
+        case .export:
+            TitleBarButton(
+                symbol: "square.and.arrow.up", title: "Export",
+                help: model.canExportAtlasSelection
+                    ? "Export the selected asset to a file"
+                    : "Select an asset to export it") {
+                model.exportAtlasSelection()
+            }
+            .disabled(!model.canExportAtlasSelection
+                      || model.windowGivenOver)
+            .titleBarCapsule()
         case .compare:
             TitleBarButton(
                 symbol: "square.split.2x1", title: "Compare",
@@ -376,9 +414,13 @@ struct TitleBarControls: View {
                     }
                 }
                 .shortcutHint("⌥⌘I")
-                // Its Save… (Export…): ⌘E.
-                ShareButton(model: model)
-                    .shortcutHint("⌘E")
+                .tourTarget("title.inspector")
+                // Its Save… (Export…): ⌘E -- the stage's, which the
+                // Agent's screen does not show.
+                if model.screen != .agent {
+                    ShareButton(model: model)
+                        .shortcutHint("⌘E")
+                }
             }
             .disabled(model.windowGivenOver)
             .titleBarCapsule()
@@ -393,12 +435,26 @@ struct TitleBarControls: View {
 /// A group of the title bar's controls.
 enum TitleBarFold: Hashable, CaseIterable, Sendable {
     case zoom, startOver, compare, light, markup, inspector, search
+    /// The Atlas's: its + (a new prompt, timeline, still, audio) and
+    /// the selected asset's Export.
+    case add, export, arrange
 }
 
 extension AppModel {
     /// The title bar's groups this window holds now, left to right.
     var titleBarGroups: [TitleBarFold] {
         var g: [TitleBarFold] = []
+        // The Atlas: its graph's zoom, its +, light or dark, Export and
+        // the search through its nodes.
+        if screen == .atlas {
+            if isAnonymous { g.append(.startOver) }
+            return g + [.zoom, .arrange, .add, .light, .export, .search]
+        }
+        // The Agent's screen: no stage to zoom, compare or mark up.
+        if screen == .agent {
+            if isAnonymous { g.append(.startOver) }
+            return g + [.light, .inspector, .search]
+        }
         if isAnonymous && !viewOnly { g.append(.startOver) }
         g += [.zoom, .compare, .light]
         if !viewOnly { g.append(.markup) }
@@ -419,7 +475,8 @@ extension AppModel {
         let room = titleBarWidth - 136 - titleFieldWidth - 26
         let est: [TitleBarFold: CGFloat] = [
             .zoom: 130, .startOver: 36, .compare: 36, .light: 36,
-            .markup: 36, .inspector: 66, .search: 220,
+            .markup: 36, .inspector: 66, .search: 260, .add: 36,
+            .export: 36, .arrange: 36,
         ]
         func width(_ gs: [TitleBarFold]) -> CGFloat {
             gs.reduce(0) { $0 + (titleGroupWidths[$1] ?? est[$1] ?? 36) }
@@ -427,8 +484,9 @@ extension AppModel {
         }
         if width(all) <= room { return all }
         var keep = all
-        for f in [TitleBarFold.search, .inspector, .markup, .light, .compare,
-                  .startOver] where keep.contains(f) {
+        for f in [TitleBarFold.search, .inspector, .export, .markup, .light,
+                  .arrange, .add, .compare, .startOver]
+            where keep.contains(f) {
             keep.removeAll { $0 == f }
             if width(keep) + spacing + more <= room { break }
         }
@@ -474,6 +532,29 @@ struct TitleBarOverflow: View {
                 row(scheme == .light ? "lightbulb.max.fill" : "lightbulb",
                     scheme == .light ? "Proof on Dark" : "Proof on Light") {
                     model.setAppearance(dark: scheme == .light, animated: true)
+                }
+            }
+            if folded.contains(.add) {
+                ForEach(AppModel.AtlasNewKind.allCases, id: \.self) { k in
+                    row(k.symbol, LocalizedStringKey(k.menuTitle),
+                        off: model.agentHolds) {
+                        close()
+                        model.atlasNew(k)
+                    }
+                }
+            }
+            if folded.contains(.arrange) {
+                row("square.grid.3x3.square", "Arrange",
+                    off: model.atlasPlaced.isEmpty) {
+                    close()
+                    model.atlasArrange()
+                }
+            }
+            if folded.contains(.export) {
+                row("square.and.arrow.up", "Export…",
+                    off: !model.canExportAtlasSelection) {
+                    close()
+                    model.exportAtlasSelection()
                 }
             }
             if folded.contains(.markup) {
@@ -581,20 +662,75 @@ struct WindowWidthReader: NSViewRepresentable {
 /// The search field, a glass capsule like the groups beside it. It is
 /// ours rather than `.searchable`'s: the system field brings its own
 /// flexible gap, which left the groups stranded mid-bar. ⌘F focuses it;
-/// Escape clears it.
+/// Escape clears it. Its MAGNIFIER chooses what it looks through -- the
+/// editor's settings and controls, the layers' names (the timeline), the
+/// assets' names (Assets) -- and while it finds two or more, ‹ › in the
+/// box before its × go through them (Return, ⇧Return too), the current
+/// one lit brighter and brought into sight.
 struct TitleBarSearchField: View {
     @Bindable var model: AppModel
     @FocusState private var focused: Bool
 
+    /// What it may look through here: the layers on the editor alone.
+    private var targets: [SearchTarget] {
+        switch model.screen {
+        case .editor: [.ui, .layers, .assets]
+        case .atlas: [.atlas]
+        default: [.ui, .assets]
+        }
+    }
+
     var body: some View {
         HStack(spacing: 6) {
-            Image(systemName: "magnifyingglass")
+            Menu {
+                ForEach(targets) { t in
+                    Toggle(t.label, isOn: Binding(
+                        get: { model.searchTarget == t },
+                        set: { if $0 { model.setSearchTarget(t) } }))
+                }
+            } label: {
+                HStack(spacing: 1) {
+                    Image(systemName: "magnifyingglass")
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 7, weight: .bold))
+                }
                 .foregroundStyle(.secondary)
-            TextField("Search", text: $model.searchText)
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .help("What to search: settings and controls, layer names or asset names")
+            TextField(model.searchTarget.prompt, text: $model.searchText)
                 .textFieldStyle(.plain)
                 .focused($focused)
                 .onExitCommand { model.searchText = "" }
+                .onKeyPress(.return, phases: .down) { press in
+                    model.stepSearch(press.modifiers.contains(.shift)
+                                     ? -1 : 1)
+                    return .handled
+                }
             if !model.searchText.isEmpty {
+                Text(count)
+                    .font(.system(size: 11).monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .fixedSize()
+                if model.searchMatches.count > 1 {
+                    Button { model.stepSearch(-1) } label: {
+                        Image(systemName: "chevron.left.circle.fill")
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .help("The previous match (⇧Return)")
+                    .accessibilityLabel(Text("Previous Match"))
+                    Button { model.stepSearch(1) } label: {
+                        Image(systemName: "chevron.right.circle.fill")
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .help("The next match (Return)")
+                    .accessibilityLabel(Text("Next Match"))
+                }
                 Button {
                     model.searchText = ""
                 } label: {
@@ -607,11 +743,30 @@ struct TitleBarSearchField: View {
         }
         .font(.system(size: 13))
         .padding(.horizontal, 12)
-        .frame(width: 220, height: 36)
+        .frame(width: 260, height: 36)
         .glassEffect(.regular, in: Capsule())
         .contentShape(Capsule())
         .onTapGesture { focused = true }
         .onChange(of: model.findRequest) { focused = true }
+        // The layers are the editor's: elsewhere the search goes back to
+        // the settings.
+        .onChange(of: model.screen) { _, s in
+            if s == .atlas {
+                model.setSearchTarget(.atlas)
+            } else if model.searchTarget == .atlas
+                        || (s != .editor && model.searchTarget == .layers) {
+                model.setSearchTarget(.ui)
+            }
+        }
+        .onAppear {
+            if model.screen == .atlas { model.setSearchTarget(.atlas) }
+        }
+    }
+
+    private var count: String {
+        let n = model.searchMatches.count
+        guard n > 0 else { return String(localized: "No matches") }
+        return String(localized: "\(model.searchIndex + 1) of \(n)")
     }
 }
 
@@ -703,19 +858,35 @@ struct TitleBarButton: View {
     /// The text bold and underlined: the compare side showing the
     /// current state.
     var emphasized = false
+    /// Its title said beside the symbol: a button whose symbol alone
+    /// does not tell what it does (Grab Frame, Continue).
+    var labeled = false
     let action: () -> Void
     @State private var hovering = false
     @Environment(\.isEnabled) private var enabled
 
     var body: some View {
         Button(action: action) {
-            label
-                .frame(width: 28, height: 28)
-                .background {
-                    Circle().fill(Color.primary.opacity(
-                        on ? 0.14 : hovering && enabled ? 0.06 : 0))
+            Group {
+                if labeled {
+                    HStack(spacing: 5) {
+                        label
+                        Text(title).font(.system(size: 13))
+                            .lineLimit(1)
+                            .fixedSize()
+                    }
+                    .padding(.leading, 8)
+                    .padding(.trailing, 10)
+                    .frame(height: 28)
+                } else {
+                    label.frame(width: 28, height: 28)
                 }
-                .contentShape(Circle())
+            }
+            .background {
+                Capsule().fill(Color.primary.opacity(
+                    on ? 0.14 : hovering && enabled ? 0.06 : 0))
+            }
+            .contentShape(Capsule())
         }
         .buttonStyle(.plain)
         .foregroundStyle(enabled ? .primary : .tertiary)
@@ -1368,4 +1539,116 @@ struct MenuAnchorView: NSViewRepresentable {
     }
 
     func updateNSView(_ v: NSView, context: Context) { anchor.view = v }
+}
+
+/// The Log's controls on the title bar, a glass capsule each as the
+/// editor's groups: its text smaller and larger, Clear, its search --
+/// what is looked for, how many matches and which is current, ‹ › among
+/// them inside it.
+struct LogTitleControls: View {
+    @Bindable var log: LogState
+    let core: CoreService?
+    /// Edit › Find (⌘F): the search field takes the keyboard.
+    var find = 0
+
+    var body: some View {
+        HStack(spacing: 8) {
+            HStack(spacing: 0) {
+                TitleBarButton(symbol: "textformat.size.smaller",
+                               title: "Smaller Text", help: "Smaller text") {
+                    log.zoom(by: -1)
+                }
+                .disabled(log.fontSize <= LogState.fontRange.lowerBound)
+                TitleBarButton(symbol: "textformat.size.larger",
+                               title: "Larger Text", help: "Larger text") {
+                    log.zoom(by: 1)
+                }
+                .disabled(log.fontSize >= LogState.fontRange.upperBound)
+            }
+            .titleBarCapsule()
+            HStack(spacing: 0) {
+                TitleBarButton(symbol: "trash", title: "Clear",
+                               help: "Clear the log") {
+                    log.clear(core)
+                }
+            }
+            .titleBarCapsule()
+            LogSearchField(log: log, find: find)
+        }
+    }
+}
+
+/// The Log searched, at the title bar's right as the editor's search is:
+/// its count -- "3 of 12" -- as it finds them and, with two or more, ‹ ›
+/// in the box before its × (Return the next match, ⇧Return the one
+/// before); Escape clears.
+private struct LogSearchField: View {
+    @Bindable var log: LogState
+    let find: Int
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass")
+                .foregroundStyle(.secondary)
+            TextField("Search the Log", text: $log.query)
+                .textFieldStyle(.plain)
+                .focused($focused)
+                .onExitCommand { log.query = "" }
+                .onKeyPress(.return, phases: .down) { press in
+                    if press.modifiers.contains(.shift) {
+                        log.previousMatch()
+                    } else {
+                        log.nextMatch()
+                    }
+                    return .handled
+                }
+            if !log.query.isEmpty {
+                Text(count)
+                    .font(.system(size: 11).monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .fixedSize()
+                if log.matches > 1 {
+                    Button { log.previousMatch() } label: {
+                        Image(systemName: "chevron.left.circle.fill")
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .help("The previous match (⇧Return)")
+                    .accessibilityLabel(Text("Previous Match"))
+                    Button { log.nextMatch() } label: {
+                        Image(systemName: "chevron.right.circle.fill")
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .help("The next match (Return)")
+                    .accessibilityLabel(Text("Next Match"))
+                }
+                Button {
+                    log.query = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .help("Clear the search")
+            }
+        }
+        .font(.system(size: 13))
+        .padding(.horizontal, 12)
+        .frame(width: 260, height: 36)
+        .glassEffect(.regular, in: Capsule())
+        .contentShape(Capsule())
+        .onTapGesture { focused = true }
+        .onChange(of: find) { focused = true }
+        .help("Search the log's lines")
+        .animation(.smooth(duration: 0.15), value: log.matches > 1)
+    }
+
+    private var count: String {
+        guard log.matches > 0 else { return String(localized: "No matches") }
+        let at = (log.current ?? 0) + 1
+        return String(localized: "\(at) of \(log.matches)")
+    }
 }

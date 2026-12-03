@@ -376,6 +376,23 @@ public:
       _split_families.emplace_back("magi2");
     }
 #endif
+    // ...and a rank of its COMPRESSED copy (vpipe's
+    // tensor-parallel-magi2-packs/1: projections widened and cut, the
+    // experts each part's run).
+#ifdef VPIPE_FEATURE_TENSOR_PARALLEL_MAGI2_PACKS
+    if (_splits_dit &&
+        vpipe::host_has_feature(VPIPE_FEATURE_TENSOR_PARALLEL_MAGI2_PACKS)) {
+      _split_families.emplace_back("magi2-packs");
+    }
+#endif
+    // ...and a MAGI-2 rank that checks every rank runs one checkpoint
+    // (`checkpoint_id`, vpipe's tensor-parallel-checkpoint-id/1).
+#ifdef VPIPE_FEATURE_TENSOR_PARALLEL_CHECKPOINT_ID
+    if (_splits_dit &&
+        vpipe::host_has_feature(VPIPE_FEATURE_TENSOR_PARALLEL_CHECKPOINT_ID)) {
+      _split_families.emplace_back("magi2-checkpoint-id");
+    }
+#endif
     // ...and an H3 rank that binds pi-H3's adapter, its overwrites cut to
     // the share, over the pruned DiT (bf16, or int8 ConvRot on the Per
     // Token tier).
@@ -2063,6 +2080,16 @@ private:
       if (const int frames = jget(b.meta, "frames", 0); frames > 1) {
         ev.data = {{"frames", frames}, {"fps", jget(b.meta, "fps", 24.0)}};
       }
+      // A clip refined in its own denoise (MAGI-2's): vpipe labels each
+      // preview with the preview's steps and the refine's together (20
+      // + 5 as 25). Said as the preview's own, the refine's beside them;
+      // the event's progress stays the whole's.
+      if (g.refine_steps > 0 && g.preview_steps > 0) {
+        ev.steps = g.preview_steps;
+        ev.step = std::min(ev.step, ev.steps);
+        if (!ev.data.is_object()) { ev.data = Json::object(); }
+        ev.data["refine_steps"] = g.refine_steps;
+      }
       // Planar, as the engine produced it, and the engine's own bytes:
       // conversion for display happens at the consumer, where a GPU
       // path can bind the buffer.
@@ -2291,6 +2318,9 @@ private:
         parts.is_array() ? static_cast<int>(parts.size()) : 0);
     if (regen) {
       progress.set_regenerate(spec.op == kOpGenerateVideo);
+    }
+    if (g.refine_steps > 0) {
+      progress.set_refine(g.preview_steps, g.refine_steps);
     }
     std::uint64_t progress_seen = 0;
     std::optional<vp::JobPhase> phase;

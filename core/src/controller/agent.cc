@@ -312,10 +312,24 @@ public:
     : _c(c), _key(std::move(key)), _dir(std::move(dir)), _lease(lease)
   {}
 
+  // A model of its own, not the agent's -- the inference provider's,
+  // always this Mac's (no member serves it: a member runs its own agent's
+  // model) -- and params laid on the helper's for every turn.
+  void
+  use(const models::ModelEntry* m, Json extra, int reply_tokens)
+  {
+    _model = m;
+    _extra = std::move(extra);
+    _local_only = m != nullptr;
+    if (reply_tokens > 0) {
+      _reply_tokens = reply_tokens;
+    }
+  }
+
   Json
   describe() const override
   {
-    const auto* m = _c.agent_model();
+    const auto* m = model_();
     std::lock_guard lk(_mu);
     return {{"kind", _where.empty() ? "local" : "fleet"},
             {"model", m ? m->name : std::string()},
@@ -325,7 +339,7 @@ public:
   bool
   sees() const override
   {
-    const auto* m = _c.agent_model();
+    const auto* m = model_();
     return m != nullptr && _c.sees_(*m);
   }
 
@@ -342,7 +356,7 @@ public:
     }
     std::lock_guard lk(_mu);
     if (_local_context < 0) {
-      const auto* m = _c.agent_model();
+      const auto* m = model_();
       _local_context = m ? _c.helper_context_(*m) : 0;
     }
     return _local_context;
@@ -354,11 +368,13 @@ public:
        const std::function<void(std::string_view)>& on_text,
        const std::atomic<bool>& cancel) override
   {
-    const auto* m = _c.agent_model();
+    const auto* m = model_();
     const bool here = m != nullptr && _c._engine &&
                       _c._engine->supports(engine::kOpAgentTurn);
-    auto members = _c.fleet_candidates_(std::string(engine::kOpAgentTurn),
-                                        {}, here);
+    auto members = _local_only
+                       ? std::vector<Json>{}
+                       : _c.fleet_candidates_(
+                             std::string(engine::kOpAgentTurn), {}, here);
     {
       // The member holding the conversation first.
       std::lock_guard lk(_mu);
@@ -370,8 +386,8 @@ public:
       }
     }
     const bool fleet_only =
-        _c.offload_policy_(engine::kOpAgentTurn, "") ==
-        fleet::kOffloadAlways;
+        !_local_only && _c.offload_policy_(engine::kOpAgentTurn, "") ==
+                            fleet::kOffloadAlways;
     if (fleet_only && members.empty()) {
       return make_error(Code::Unsupported, msg::kFleetOnlyNoMember);
     }
@@ -388,8 +404,20 @@ public:
     spec.op = std::string(engine::kOpAgentTurn);
     spec.params = m ? _c.helper_params_(*m) : Json::object();
     spec.params["disable_thinking"] = true;
+    // The provider's own: its sampling laid over the model's, the rest
+    // as given.
+    for (const auto& [k, v] : _extra.items()) {
+      if (k == "sampling" && v.is_object() &&
+          spec.params["sampling"].is_object()) {
+        for (const auto& [sk, sv] : v.items()) {
+          spec.params["sampling"][sk] = sv;
+        }
+      } else {
+        spec.params[k] = v;
+      }
+    }
     spec.params["conversation"] = agent::conversation_beat(
-        messages, tools, _key, _dir / "context", kReplyTokens);
+        messages, tools, _key, _dir / "context", _reply_tokens);
     for (const auto& msg : messages) {
       for (const auto& p : msg.images) {
         engine::JobInput in;
@@ -548,7 +576,7 @@ public:
       }
     }
     agent::Reply r = agent::reply_from_turn(w->turn, ++_turns);
-    r.limit = kReplyTokens;
+    r.limit = _reply_tokens;
     return r;
   }
 
@@ -578,10 +606,20 @@ public:
   }
 
 private:
+  const models::ModelEntry*
+  model_() const
+  {
+    return _model != nullptr ? _model : _c.agent_model();
+  }
+
   Controller&        _c;
   const std::string  _key;
   const fs::path     _dir;
   const double       _lease;
+  const models::ModelEntry* _model = nullptr;
+  Json               _extra = Json::object();
+  bool               _local_only = false;
+  int                _reply_tokens = kReplyTokens;
   mutable std::mutex _mu;
   std::string        _member;   // the member holding the conversation
   std::string        _where;    // its name; "" this Mac
@@ -591,6 +629,413 @@ private:
   mutable std::int64_t _local_context = -1;
   int                _turns = 0;
 };
+
+// ---- an external agent's session (DESIGN §9e) -----------------------------
+
+namespace {
+
+// Its "model" is the client's: no turn is ever asked of it here.
+class ExternalBackend final : public agent::Backend {
+public:
+  explicit ExternalBackend(std::string client) : _client(std::move(client))
+  {}
+
+  Json
+  describe() const override
+  {
+    return {{"kind", "external"}, {"model", _client}, {"where", "MCP"}};
+  }
+
+  bool sees() const override { return true; }
+
+  Result<agent::Reply>
+  turn(const std::vector<agent::Message>&,
+       const std::vector<agent::ToolSpec>&,
+       const std::function<void(std::string_view)>&,
+       const std::atomic<bool>&) override
+  {
+    return make_error(Code::Unsupported,
+                      "an external agent takes its own turns");
+  }
+
+private:
+  std::string _client;
+};
+
+}  // namespace
+
+Result<std::string>
+Controller::AgentHost::start_external(ProjectId pid, const std::string& client,
+                                      const std::string& skills, bool review,
+                                      const std::string& enhance_by)
+{
+  if (skills != "full" && skills != "chat") {
+    return make_error(Code::InvalidArgument,
+                      std::format("no external agent skills '{}'", skills));
+  }
+  auto* ws = _c.workspace_(pid);
+  if (ws == nullptr) {
+    return make_error(Code::NotFound, msg::kProjectNotOpen);
+  }
+  auto s = std::make_shared<Session>();
+  s->id = JobId::make().str();
+  s->project = pid;
+  s->target = _c.project_composition(pid);
+  s->external = true;
+  s->client = client.empty() ? std::string("An external agent") : client;
+  s->prompt = s->client;
+  s->skills = skills;
+  s->review = review;
+  s->enhance_by = enhance_by == "helper" ? "helper" : "client";
+  s->created_ms = now_ms();
+  s->dir = ws->dir() / "agent" / s->id;
+  std::error_code ec;
+  fs::create_directories(s->dir, ec);
+  s->backend = std::make_unique<ExternalBackend>(s->client);
+  s->compact = false;
+  s->messages.push_back(
+      {.role = "system",
+       .content = std::format("{} connected to Valtz over MCP and works on "
+                              "this project with Valtz's tools.",
+                              s->client)});
+  s->state = "connected";
+  {
+    std::lock_guard lk(_mu);
+    if (_stop) {
+      return make_error(Code::Cancelled, "shutting down");
+    }
+    _sessions[s->id] = s;
+  }
+  VALTZ_LOG_INFO("agent", "external session {} ({}) on project {}", s->id,
+                 s->client, pid.str());
+  post_(*s);
+  _c.post_("mcp.connected", JobId{}, {{"project", pid.str()},
+                                      {"agent", s->id},
+                                      {"client", s->client}});
+  return s->id;
+}
+
+Json
+Controller::AgentHost::external_state(const std::string& id) const
+{
+  auto s = find_(id);
+  if (!s) {
+    return Json::object();
+  }
+  std::lock_guard lk(s->mu);
+  return {{"agent", s->id},
+          {"project", s->project.str()},
+          {"state", s->state},
+          {"review", s->review},
+          {"steps", static_cast<int>(s->steps.size())},
+          {"pending", static_cast<int>(s->pending.size() + s->held.size())}};
+}
+
+Result<Controller::AgentHost::ExternalCall>
+Controller::AgentHost::external_call(const std::string& id,
+                                     const std::string& tool,
+                                     const Json& args,
+                                     const std::atomic<bool>& cancel)
+{
+  auto sp = find_(id);
+  if (!sp || !sp->external) {
+    return make_error(Code::NotFound, msg::kAgentNoSession);
+  }
+  Session& s = *sp;
+  // One call at a time: a client calling several at once waits its turn
+  // -- in order, each a step the person sees.
+  std::unique_lock one(s.call_mu);
+  {
+    std::lock_guard lk(s.mu);
+    if (s.stop_asked || s.state == "stopped") {
+      return make_error(Code::Cancelled,
+                        "the person stopped this session in Valtz: connect "
+                        "again to go on");
+    }
+  }
+  const auto& table = tools_for(s.skills);
+  const auto t = std::ranges::find_if(
+      table, [&](const Tool& x) { return x.name == tool; });
+  if (t == table.end()) {
+    return make_error(Code::NotFound, std::format("there is no tool '{}'",
+                                                  tool));
+  }
+  // The person's own agent at work on the project: an editor's call waits
+  // for nothing -- refused, to be tried again when it is done.
+  if (s.skills == "full" && t->kind != "read") {
+    std::vector<std::shared_ptr<Session>> others;
+    {
+      std::lock_guard lk(_mu);
+      for (const auto& [oid, o] : _sessions) {
+        if (oid != s.id && o->project == s.project && o->skills == "full") {
+          others.push_back(o);
+        }
+      }
+    }
+    for (const auto& o : others) {
+      std::lock_guard olk(o->mu);
+      if (!o->stop_asked && o->state != "stopped" &&
+          o->state != "connected" && o->state != "done" &&
+          o->state != "failed") {
+        return make_error(Code::Busy,
+                          "another agent is working on this project in "
+                          "Valtz: try again once it is done");
+      }
+    }
+  }
+  // Its cancel watched: a wait for pictures, or for the person's word,
+  // ends when the client gives the call up.
+  s.cancel.store(false);
+  std::atomic<bool> over{false};
+  std::thread watch([&] {
+    while (!over.load()) {
+      if (cancel.load()) {
+        s.cancel.store(true);
+        s.cv.notify_all();
+        return;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+  });
+  struct Join {
+    std::atomic<bool>& over;
+    std::thread& t;
+    ~Join()
+    {
+      over.store(true);
+      if (t.joinable()) {
+        t.join();
+      }
+    }
+  } join{over, watch};
+
+  Step step;
+  agent::ToolCall call{.id = std::format("x{}", s.steps.size() + 1),
+                       .name = tool,
+                       .arguments = args.is_object() ? args : Json::object()};
+  {
+    std::lock_guard lk(s.mu);
+    step.n = static_cast<int>(s.steps.size()) + 1;
+    step.call_id = call.id;
+    step.tool = tool;
+    step.title = t->title;
+    step.args = call.arguments;
+    step.state = "proposed";
+    s.steps.push_back(step);
+    s.messages.push_back({.role = "assistant", .calls = {call}});
+  }
+  auto update = [&](const std::function<void(Step&)>& f) {
+    std::lock_guard lk(s.mu);
+    f(s.steps[static_cast<std::size_t>(step.n - 1)]);
+    step = s.steps[static_cast<std::size_t>(step.n - 1)];
+  };
+  ExternalCall out;
+  bool skip = false;
+  std::string note;
+  bool review = false;
+  {
+    std::lock_guard lk(s.mu);
+    review = s.review && t->kind != "read";
+  }
+  if (review) {
+    {
+      std::lock_guard lk(s.mu);
+      s.state = "review";
+      s.decision.reset();
+    }
+    post_(s, step.n);
+    // Said on the screen: the client asks the person's word.
+    _c.post_("mcp.call", JobId{}, {{"project", s.project.str()},
+                                   {"agent", s.id},
+                                   {"client", s.client},
+                                   {"tool", tool},
+                                   {"title", t->title},
+                                   {"asks", true}});
+    std::unique_lock lk(s.mu);
+    while (!s.cv.wait_for(lk, std::chrono::milliseconds(250), [&] {
+      return s.stop_asked || s.cancel.load() ||
+             (s.decision && s.decision->step == step.n);
+    })) {
+    }
+    if (s.stop_asked || s.cancel.load()) {
+      s.steps[static_cast<std::size_t>(step.n - 1)].state = "skipped";
+      s.state = s.stop_asked ? "stopped" : "connected";
+      lk.unlock();
+      post_(s, step.n);
+      return make_error(Code::Cancelled,
+                        s.stop_asked ? "the person stopped this session in "
+                                       "Valtz"
+                                     : "the call was given up");
+    }
+    const Decision d = *s.decision;
+    s.decision.reset();
+    if (d.what == "skip") {
+      skip = true;
+      note = d.note;
+    } else {
+      if (d.what == "approve_all") {
+        s.review = false;
+      }
+      if (d.args.is_object()) {
+        call.arguments = d.args;
+        s.steps[static_cast<std::size_t>(step.n - 1)].args = d.args;
+        step.args = d.args;
+      }
+    }
+  }
+  if (skip) {
+    out.result = {{"skipped", true},
+                  {"note", note.empty()
+                               ? std::string("The person declined this "
+                                             "step in Valtz.")
+                               : "The person declined this step in Valtz: " +
+                                     note}};
+    update([](Step& x) { x.state = "skipped"; });
+  } else {
+    update([](Step& x) { x.state = "running"; });
+    set_state_(s, "acting");
+    post_(s, step.n);
+    // Said on the screen as it starts: the person looking at Valtz sees
+    // a client at work (a look at the project says nothing).
+    if (t->kind != "read") {
+      _c.post_("mcp.call", JobId{}, {{"project", s.project.str()},
+                                     {"agent", s.id},
+                                     {"client", s.client},
+                                     {"tool", tool},
+                                     {"title", t->title}});
+    }
+    Result<Json> r = make_error(Code::Internal, "not run");
+    {
+      // Its writes are the session's own: never refused by its hold.
+      CoreWrites own;
+      r = (this->*(t->run))(s, step, call.arguments, out.shown);
+    }
+    if (r.ok()) {
+      out.result = *r;
+      update([&](Step& x) {
+        for (const auto& [k, v] : out.result.items()) {
+          if (!x.result.is_object() || !x.result.contains(k)) {
+            x.result[k] = v;
+          }
+        }
+        if (step.job) {
+          x.job = step.job;
+        }
+        if (x.state == "running") {
+          x.state = (step.job && s.pending.contains(*step.job)) ||
+                            s.held.contains(x.n)
+                        ? "waiting"
+                        : "done";
+        }
+      });
+    } else {
+      out.failed = true;
+      out.result = {{"error", r.error().message}};
+      update([&](Step& x) {
+        x.state = "failed";
+        x.error = r.error().message;
+      });
+    }
+  }
+  {
+    std::lock_guard lk(s.mu);
+    s.messages.push_back({.role = "tool",
+                          .content = to_text(out.result),
+                          .call_id = call.id,
+                          .name = call.name});
+    // What landed since, and what the person said in the chat: told
+    // with this call, as the internal agent hears them at its next turn.
+    if (!s.landed.empty() && out.result.is_object()) {
+      Json l = Json::array();
+      for (auto& x : s.landed) {
+        l.push_back(std::move(x));
+      }
+      s.landed.clear();
+      out.result["landed_meanwhile"] = std::move(l);
+    }
+    if (!s.said.empty() && out.result.is_object()) {
+      Json said = Json::array();
+      for (auto& m : s.said) {
+        said.push_back(m.content);
+        s.messages.push_back(std::move(m));
+      }
+      s.said.clear();
+      out.result["the_person_says"] = std::move(said);
+    }
+    if (!s.stop_asked) {
+      s.state = "connected";
+    }
+  }
+  post_(s, step.n);
+  save_(s);
+  return out;
+}
+
+void
+Controller::AgentHost::end_external(const std::string& id)
+{
+  auto s = find_(id);
+  if (!s || !s->external) {
+    return;
+  }
+  (void)stop(id);
+  {
+    // A call running ends first (it sees the stop).
+    std::lock_guard one(s->call_mu);
+    std::lock_guard lk(s->mu);
+    s->state = "stopped";
+  }
+  post_(*s);
+  bool any = false;
+  {
+    std::lock_guard lk(s->mu);
+    any = !s->steps.empty();
+  }
+  if (any) {
+    write_transcript_(*s);
+  }
+  save_(*s);
+}
+
+// ---- the inference provider's turn (DESIGN §9e) -----------------------------
+
+Result<agent::Reply>
+Controller::AgentHost::provider_turn(
+    const ProviderTurn& pt, const std::vector<agent::Message>& messages,
+    const std::vector<agent::ToolSpec>& tools,
+    const std::function<void(std::string_view)>& on_text,
+    const std::function<void(const Json&)>& live_speed,
+    const std::atomic<bool>& cancel)
+{
+  std::unique_ptr<agent::Backend> b;
+  if (_c._cfg.agent_backend) {
+    b = _c._cfg.agent_backend();
+  } else {
+    if (pt.model == nullptr) {
+      return make_error(Code::Unsupported, msg::kNoAssistantModel);
+    }
+    auto h = std::make_unique<HelperBackend>(
+        _c, pt.key, _c._paths.support / "serve" / "chat", kDefaultLease);
+    h->use(pt.model, pt.params, pt.reply_tokens);
+    b = std::move(h);
+  }
+  b->set_live_speed(live_speed);
+  auto r = b->turn(messages, tools, on_text, cancel);
+  b->set_live_speed({});
+  return r;
+}
+
+void
+Controller::AgentHost::provider_forget(const std::string& key)
+{
+  if (_c._engine) {
+    _c._engine->drop_context(key);
+  }
+  std::error_code ec;
+  fs::remove(_c._paths.support / "serve" / "chat" / "context" /
+                 (key + ".vctx"),
+             ec);
+}
 
 // ---- the host -----------------------------------------------------------
 
@@ -1117,10 +1562,55 @@ Controller::AgentHost::load_skills_(
   return ok_status();
 }
 
+std::string
+Controller::AgentHost::blind_(const Session& s) const
+{
+  std::string out = "You cannot see pictures";
+  const std::string name = jget<std::string>(
+      s.backend ? s.backend->describe() : Json::object(), "model", "");
+  const models::ModelEntry* m = nullptr;
+  for (const auto& e : _c._catalog.models()) {
+    if (!name.empty() && e.name == name) {
+      m = &e;
+      break;
+    }
+  }
+  const auto* eyes = m != nullptr && !m->eyes.empty()
+                         ? _c._catalog.find(m->eyes)
+                         : nullptr;
+  if (eyes == nullptr) {
+    return out;
+  }
+  if (_c.downloading(eyes->id)) {
+    return out + std::format(" yet: your vision tower, {}, is "
+                             "downloading (download_status) -- you see "
+                             "once it lands",
+                             eyes->name);
+  }
+  if (eyes->gated) {
+    return out + std::format(": your model's vision tower, {} ({:.1f} GB), "
+                             "is not here and is GATED on Hugging Face -- "
+                             "ask the person to download it in Settings > "
+                             "Capabilities (their token, never yours)",
+                             eyes->name, eyes->disk_gb);
+  }
+  return out + std::format(": your model's vision tower, {} ({:.1f} GB), is "
+                           "not here -- download_model \"{}\" yourself (no "
+                           "need to ask; tell the person) and you see once "
+                           "it lands",
+                           eyes->name, eyes->disk_gb, eyes->id);
+}
+
 void
 Controller::AgentHost::show_attached_(Session& s, agent::Message& m)
 {
-  if (m.attached.empty() || !s.backend || !s.backend->sees()) {
+  if (m.attached.empty() || !s.backend) {
+    return;
+  }
+  // Blind: the pictures listed for the tools, and how to see them.
+  if (!s.backend->sees()) {
+    m.content += "\n\n[" + blind_(s) + ". What the person attached is "
+                 "listed for the tools, not shown.]";
     return;
   }
   auto* p = _c.project(s.project);
@@ -1577,7 +2067,10 @@ Controller::AgentHost::start(AgentRequest req)
     }
     for (const auto& o : mine) {
       std::lock_guard olk(o->mu);
-      if (!o->stop_asked && o->state != "stopped") {
+      // An external agent merely connected does not count: it is
+      // refused its calls while this one works (external_call).
+      if (!o->stop_asked && o->state != "stopped" &&
+          !(o->external && o->state == "connected")) {
         return make_error(Code::Busy, msg::kAgentOneEditor);
       }
     }
@@ -1673,8 +2166,10 @@ Controller::AgentHost::post_(Session& s, std::optional<int> step)
   {
     std::lock_guard lk(s.mu);
     d = {{"agent", s.id}, {"project", s.project.str()}, {"state", s.state}};
+    // An external agent merely CONNECTED holds nothing: it is at work
+    // only while a call of its runs (or waits for the person's word).
     working = s.state != "done" && s.state != "failed" &&
-              s.state != "stopped";
+              s.state != "stopped" && s.state != "connected";
   }
   if (step) {
     d["step"] = *step;
@@ -1698,7 +2193,14 @@ Controller::AgentHost::post_(Session& s, std::optional<int> step)
   // At rest -- done, failed, stopped -- its transcript written: the
   // project the person's again first, a session's own write meanwhile
   // never in their command (commands are a thread's).
-  if (stopped_working) {
+  // An external agent's rests between its calls are not ends: its
+  // transcript written as its client goes.
+  bool external_rest = false;
+  {
+    std::lock_guard lk(s.mu);
+    external_rest = s.external && s.state == "connected";
+  }
+  if (stopped_working && !external_rest) {
     write_transcript_(s);
   }
 }
@@ -1742,6 +2244,8 @@ Controller::AgentHost::state_json_(const Session& s, bool messages) const
             {"state", s.state},
             {"review", s.review},
             {"skills", s.skills},
+            {"external", s.external},
+            {"client", s.client},
             {"backend", backend},
             {"prompt", s.prompt},
             {"composition", s.target ? s.target->str() : std::string()},
@@ -1903,11 +2407,15 @@ Controller::AgentHost::wait_pending_(Session& s)
   lk.lock();
   // Shots held behind one being made count: each is asked for as the one
   // before it lands.
-  s.cv.wait(lk, [&] {
-    return (s.pending.empty() && s.held.empty()) || s.stop_asked;
-  });
+  // An external agent's call given up (s.cancel) ends the wait too: its
+  // pictures land all the same, told with its next call.
+  while (!s.cv.wait_for(lk, std::chrono::milliseconds(250), [&] {
+    return (s.pending.empty() && s.held.empty()) || s.stop_asked ||
+           s.cancel.load();
+  })) {
+  }
   s.state = was;
-  return !s.stop_asked;
+  return !s.stop_asked && !s.cancel.load();
 }
 
 void
@@ -2868,6 +3376,36 @@ Controller::AgentHost::on_event(const std::string& kind, JobId job,
   }
   if (kind != "job.finished" && kind != "job.failed" &&
       kind != "job.cancelled") {
+    return;
+  }
+  // A download the agent asked for: the session told -- at its next turn,
+  // or an external agent with its next call.
+  std::optional<Fetch> fetched;
+  {
+    std::lock_guard lk(_mu);
+    if (auto it = _fetches.find(job); it != _fetches.end()) {
+      it->second.state = kind == "job.finished" ? "landed"
+                         : kind == "job.failed" ? "failed"
+                                                : "stopped";
+      it->second.error = jget<std::string>(data, "message", "");
+      fetched = it->second;
+    }
+  }
+  if (fetched) {
+    if (auto s = find_(fetched->session)) {
+      {
+        std::lock_guard lk(s->mu);
+        Json told = {{"downloaded", fetched->name},
+                     {"model", fetched->model},
+                     {"state", fetched->state}};
+        if (!fetched->error.empty()) {
+          told["error"] = fetched->error;
+        }
+        s->landed.push_back(std::move(told));
+      }
+      s->cv.notify_all();
+      post_(*s);
+    }
     return;
   }
   {

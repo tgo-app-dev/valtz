@@ -1341,7 +1341,10 @@ estimate_compressed(const fs::path& dir,
         const std::string name = lower(t.key());
         const bool floaty = dtype.starts_with("F") || dtype == "BF16";
         // A text encoder's head stays as it is too (it predicts no token).
-        const bool quantized = shape.size() == 2 && floaty && n >= 4096 &&
+        // (a part's 3-D stacks too where it packs them: MAGI-2's experts)
+        const bool matrix =
+            shape.size() == 2 || (part.stacks && shape.size() == 3);
+        const bool quantized = matrix && floaty && n >= 4096 &&
                                name.find("embed") == std::string::npos &&
                                name.find("norm") == std::string::npos &&
                                name.find("lm_head") == std::string::npos;

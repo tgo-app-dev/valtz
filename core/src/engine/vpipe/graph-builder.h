@@ -305,6 +305,11 @@ struct BuiltGraph {
   // A regenerated clip's draft, decoded: one [F, 3, H, W] clip, shown in
   // place of the TAE's while the refine runs (DESIGN §4q).
   std::string           draft_sink;
+  // A clip refined in its own denoise (catalog `refine`: MAGI-2 past
+  // 544): the preview's steps and the refine's, one vpipe count between
+  // them -- the refine's share shown as its own phase (JobProgress).
+  int                   preview_steps = 0;
+  int                   refine_steps = 0;
   std::string           text_sink;     // streamed text chunks
   std::string           result_sink;   // the final text result
   std::string           score_sink;    // a song's score (ABC text)

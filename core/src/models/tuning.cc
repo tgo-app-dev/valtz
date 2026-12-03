@@ -1704,7 +1704,11 @@ missing_loras(const ModelEntry& m, const TuningContext& ctx,
     }
     return Json::array();
   }
-  if (taomate || pika) {
+  // HyperFlow H3 Flash: a DiT of its own, no LoRA over it.
+  const bool flash = overrides.is_object() &&
+                     jget(overrides, "hyperflow_flash", false) &&
+                     ctx.flash_installed;
+  if (taomate || pika || flash) {
     return Json::array();
   }
   return pick_turbo(m, ctx, preference).missing;

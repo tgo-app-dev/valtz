@@ -36,6 +36,10 @@ struct CropSpec: Equatable, Sendable {
     var rotate = 0.0
     /// Where the content does not reach: sRGB, straight alpha.
     var pad: [Double] = [0, 0, 0, 1]
+    /// Each EDGE clipped -- top, right, bottom, left -- as a share of the
+    /// content's height or width (core media/crop.h); 0 none.
+    var clip: [Double] = [0, 0, 0, 0]
+    var isClipped: Bool { clip.contains { $0 != 0 } }
 
     /// A whole turn either way (core kMaxTurn): a clip keyed 0 and 360
     /// turns all the way round.
@@ -53,7 +57,7 @@ struct CropSpec: Equatable, Sendable {
 
     var isIdentity: Bool {
         scaleX == 1 && scaleY == 1 && offsetX == 0 && offsetY == 0
-            && rotate == 0
+            && rotate == 0 && !isClipped
             && ((canvasWidth == 0 && canvasHeight == 0)
                 || (canvasWidth == contentWidth
                     && canvasHeight == contentHeight))
@@ -69,7 +73,7 @@ struct CropSpec: Equatable, Sendable {
     /// identity.
     var json: [String: Double] {
         guard !isIdentity else { return [:] }
-        return [
+        var j: [String: Double] = [
             "content_w": Double(contentWidth),
             "content_h": Double(contentHeight),
             "canvas_w": Double(canvasWidth),
@@ -80,6 +84,10 @@ struct CropSpec: Equatable, Sendable {
             "pad_r": pad[0], "pad_g": pad[1], "pad_b": pad[2],
             "pad_a": pad[3],
         ]
+        if isClipped {
+            for (i, k) in CropEdge.allCases.enumerated() { j[k.key] = clip[i] }
+        }
+        return j
     }
 
     init() {}
@@ -97,6 +105,7 @@ struct CropSpec: Equatable, Sendable {
         rotate = p["rotate"] ?? 0
         pad = [p["pad_r"] ?? 0, p["pad_g"] ?? 0, p["pad_b"] ?? 0,
                p["pad_a"] ?? 1]
+        clip = CropEdge.allCases.map { p[$0.key] ?? 0 }
     }
 
     /// The padding as a colour well shows it.
@@ -129,6 +138,15 @@ struct CropPlacement: Equatable {
     var canvas: CGSize
     var transform: CGAffineTransform
     var pad: CGColor
+    /// What is kept of the content -- its clipped edges cut off -- in its
+    /// pixels, y up, before the transform; nil: all of it.
+    var clip: CGRect? = nil
+
+    /// `image` (its extent at the origin) less its clipped edges.
+    nonisolated func clipped(_ image: CIImage) -> CIImage {
+        guard let clip else { return image }
+        return image.cropped(to: clip)
+    }
 }
 
 extension CropPlacement {
@@ -139,7 +157,8 @@ extension CropPlacement {
         guard canvasRect.width >= 1, canvasRect.height >= 1 else {
             return nil
         }
-        let content = CIImage(cgImage: image).transformed(by: transform)
+        let content = clipped(CIImage(cgImage: image))
+            .transformed(by: transform)
         let padImage = CIImage(color: CIColor(cgColor: pad))
             .cropped(to: canvasRect)
         let out = content.composited(over: padImage).cropped(to: canvasRect)
@@ -282,6 +301,89 @@ struct FrameRate: Equatable, Sendable {
     }
 }
 
+/// One of the crop's clipped EDGES (CropSpec.clip, in its order): how much
+/// of the picture's height (top, bottom) or width (right, left) is cut off
+/// there, 0 none.
+enum CropEdge: Int, CaseIterable, Identifiable, Sendable {
+    case top, right, bottom, left
+    var id: Self { self }
+
+    /// Its key as the core reads it (media/crop.h).
+    var key: String {
+        switch self {
+        case .top: "clip_t"
+        case .right: "clip_r"
+        case .bottom: "clip_b"
+        case .left: "clip_l"
+        }
+    }
+
+    /// The edge across from it.
+    var opposite: CropEdge {
+        switch self {
+        case .top: .bottom
+        case .right: .left
+        case .bottom: .top
+        case .left: .right
+        }
+    }
+
+    /// Its share is of the picture's height.
+    var vertical: Bool { self == .top || self == .bottom }
+
+    var label: LocalizedStringKey {
+        switch self {
+        case .top: "Top"
+        case .right: "Right"
+        case .bottom: "Bottom"
+        case .left: "Left"
+        }
+    }
+
+    /// Beside its box: T R B L.
+    var short: LocalizedStringKey {
+        switch self {
+        case .top: "T"
+        case .right: "R"
+        case .bottom: "B"
+        case .left: "L"
+        }
+    }
+
+    var help: LocalizedStringKey {
+        switch self {
+        case .top: "How much of the picture's height is cut off at its top (0 none)"
+        case .right: "How much of the picture's width is cut off at its right (0 none)"
+        case .bottom: "How much of the picture's height is cut off at its bottom (0 none)"
+        case .left: "How much of the picture's width is cut off at its left (0 none)"
+        }
+    }
+
+    var jogHelp: LocalizedStringKey {
+        "Drag the dot right to clip more of this edge, left to clip less (⌥ finer, ⇧ faster)"
+    }
+
+    /// Its wheel: the whole picture in 500 points of drag.
+    static let jogPerPoint = 0.002
+
+    /// A typed share, 0...1; nil for text that is not a number.
+    static func parse(_ text: String) -> Double? {
+        let t = text.trimmingCharacters(in: .whitespaces)
+            .replacingOccurrences(of: ",", with: ".")
+        guard let v = Double(t.hasPrefix("+") ? String(t.dropFirst()) : t),
+              v.isFinite else { return nil }
+        return min(1, max(0, v))
+    }
+
+    /// The most this edge may take of a picture `w` x `h` beside what its
+    /// opposite takes: all but a pixel (core media/crop.h held_clip).
+    func most(_ clip: [Double], width w: Int, height h: Int) -> Double {
+        let size = Double(vertical ? h : w)
+        let all = size >= 1 ? max(0, 1 - 1 / size) : 0.999
+        return max(0, all - clip[opposite.rawValue])
+    }
+}
+
 /// The crop's placement, as the Crop panel's text boxes show it: offsets
 /// and scales relative to the frame (0, 0, 1, 1 as the picture is).
 enum CropField: CaseIterable, Identifiable, Sendable {
@@ -367,6 +469,8 @@ enum CropField: CaseIterable, Identifiable, Sendable {
 ///   the background colour, where the picture does not reach
 ///   the placement's keyframes                         (a clip)
 ///   Offset  X [  ] ◉  Y [  ] ◉     Zoom  X [  ] ◉  🔒  Y [  ] ◉     Reset
+///   the clip's keyframes                              (a clip)
+///   Clip  T [  ] ◉  R [  ] ◉  B [  ] ◉  L [  ] ◉              Reset
 ///   the rotation's keyframes                          (a clip)
 ///   the rotation: slider and degrees                           Reset
 ///
@@ -388,7 +492,7 @@ struct CropPanel: View {
                 HStack(spacing: 8) {
                     Text("Background")
                         .foregroundStyle(.secondary)
-                        .searchMark(model.searchHits.contains(SettingsRow.cropPad))
+                        .searchMark(model.searchLevel(SettingsRow.cropPad))
                     ColorPicker("Background", selection: Binding(
                         get: { model.crop.padColor },
                         set: { model.setCropPad($0) }),
@@ -415,7 +519,7 @@ struct CropPanel: View {
                     zoomGroup
                 }
             }
-            .searchMark(model.searchHits.contains(SettingsRow.cropZoom))
+            .searchMark(model.searchLevel(SettingsRow.cropZoom))
             .padding(.leading, Self.indent)
             .disabled(off)
             if model.canUpscaleLayer || model.upscaleJob != nil {
@@ -425,6 +529,13 @@ struct CropPanel: View {
                 flattenFirstRow
                     .padding(.leading, Self.indent)
             }
+            header(.clip, "Clip edges",
+                   bypass: "Hold to see the picture without its clipped edges",
+                   reset: model.resetCropClip,
+                   isReset: model.cropClipIsReset)
+            clipRow
+                .padding(.leading, Self.indent)
+                .disabled(off)
             header(.turn, "Rotation",
                    bypass: "Hold to see the picture without its rotation",
                    reset: model.resetCropRotate,
@@ -436,7 +547,7 @@ struct CropPanel: View {
                     .accessibilityLabel(Text("Rotate"))
                 RotateField(model: model)
             }
-            .searchMark(model.searchHits.contains(SettingsRow.cropRotate))
+            .searchMark(model.searchLevel(SettingsRow.cropRotate))
             .padding(.leading, Self.indent)
             .disabled(off)
         }
@@ -485,6 +596,38 @@ struct CropPanel: View {
                   : "X and Y zoom apart: click to zoom them together")
             .accessibilityLabel(Text("Zoom X and Y together"))
             value(.scaleY, jog: !model.cropZoomLocked)
+        }
+    }
+
+    /// "T [ ] ◉  R [ ] ◉  B [ ] ◉  L [ ] ◉": each edge's share of the
+    /// picture's height or width cut off, its wheel after it; two rows of
+    /// two short of room.
+    private var clipRow: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 12) {
+                ForEach(CropEdge.allCases) { clipValue($0) }
+                Spacer(minLength: 0)
+            }
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 12) {
+                    clipValue(.top)
+                    clipValue(.right)
+                }
+                HStack(spacing: 12) {
+                    clipValue(.bottom)
+                    clipValue(.left)
+                }
+            }
+        }
+    }
+
+    private func clipValue(_ e: CropEdge) -> some View {
+        HStack(spacing: 4) {
+            CropClipField(model: model, edge: e)
+            JogWheel(perPoint: CropEdge.jogPerPoint, help: e.jogHelp) {
+                model.nudgeCropClip(e, by: $0)
+            }
+            .frame(width: JogWheel.size)
         }
     }
 
@@ -629,6 +772,52 @@ private struct CropValueField: View {
     }
 }
 
+/// One clipped edge as a text box: taken on Return or when it is left,
+/// held to what leaves a pixel of the picture; it follows the frame a
+/// clip shows and its wheel.
+private struct CropClipField: View {
+    @Bindable var model: AppModel
+    let edge: CropEdge
+    @State private var text = ""
+    @State private var shown = ""
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        let value = model.crop.clip[edge.rawValue]
+        HStack(spacing: 4) {
+            Text(edge.short)
+                .foregroundStyle(.secondary)
+                .fixedSize()
+            TextField(edge.label, text: $text)
+                .labelsHidden()
+                .textFieldStyle(.roundedBorder)
+                .multilineTextAlignment(.trailing)
+                .font(.callout.monospacedDigit())
+                .focused($focused)
+                .onSubmit(commit)
+                .frame(width: 52)
+        }
+        .help(edge.help)
+        .onAppear { show(CropField.display(value)) }
+        .onChange(of: value) { _, v in
+            if text == shown { show(CropField.display(v)) }
+        }
+        .onChange(of: focused) { _, f in
+            if !f { commit() }
+        }
+    }
+
+    private func show(_ s: String) {
+        text = s
+        shown = s
+    }
+
+    private func commit() {
+        if let v = CropEdge.parse(text) { model.setCropClip(edge, v) }
+        show(CropField.display(model.crop.clip[edge.rawValue]))
+    }
+}
+
 /// The rotation as a text box, as an adjustment's: taken on Return or
 /// when it is left, held to the slider's range; its x clears it.
 private struct RotateField: View {
@@ -716,7 +905,7 @@ struct TrimPanel: View {
         VStack(spacing: 12) {
             ZStack {
                 clipTime
-                    .searchMark(model.searchHits.contains(SettingsRow.trimNow))
+                    .searchMark(model.searchLevel(SettingsRow.trimNow))
                 HStack {
                     if let n = model.trimmedFrames {
                         Text(verbatim: model.trimLengthText(n))
@@ -821,7 +1010,7 @@ struct TrimPanel: View {
                 model.seekVideo(to: model.trimOffset)
             }
         }
-        .searchMark(model.searchHits.contains(SettingsRow.trimStart))
+        .searchMark(model.searchLevel(SettingsRow.trimStart))
     }
 
     /// { the clip's start, fast rewind, 1× back, a frame back, pause, a
@@ -891,7 +1080,7 @@ struct TrimPanel: View {
                 model.setMark(in: true)
             }
             .disabled(off)
-            .searchMark(model.searchHits.contains(SettingsRow.markIn))
+            .searchMark(model.searchLevel(SettingsRow.markIn))
         }
     }
 
@@ -905,7 +1094,7 @@ struct TrimPanel: View {
                 model.setMark(in: false)
             }
             .disabled(off)
-            .searchMark(model.searchHits.contains(SettingsRow.markOut))
+            .searchMark(model.searchLevel(SettingsRow.markOut))
             TransportButton(symbol: "arrow.right.to.line",
                             help: "Go to the mark-out", on: false) {
                 if let o {

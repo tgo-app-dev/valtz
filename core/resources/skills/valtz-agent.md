@@ -134,6 +134,18 @@ matters, not for every small picture.
    wrong, put the shared style back in the same words -- and pass that
    to the tool that makes it: the fields it gives back are that tool's.
 
+WRITTEN BY YOU: an agent connected over MCP is handed a BRIEF where Valtz
+Server says so (or with `by: "you"`) -- `skill`, the model's makers'
+prompt-writing skill, whole; `task`, what Valtz knows of this request
+(the mode, length, size, the references by the model's names) and the
+REPLY'S FORM; the pictures, shown. Write the reply exactly as the skill
+and the task ask -- its JSON object, its field names, nothing around it
+-- and give it to `apply_enhancement` with the brief's id: Valtz reads
+it as its own enhancer's (a layout compiled, a template rendered, the
+person's own lyrics and segments put back) and hands the prompt back in
+the tool's fields, with `notes`. Then review it as above.
+`prompt_skill` gives a model's skills alone, to write by.
+
 ## Drawing
 
 To draw -- an illustration, a picture redrawn, a diagram, an icon --
@@ -561,17 +573,90 @@ does, Auto's marked -- and which are not downloaded.
    one the tool refuses -- it does not do that, or it is not on this
    Mac -- comes back with those that are: tell the person, and use
    Auto's (no `model`) only if they agree or asked for the thing more
-   than for the model. You cannot download a model: the person does, in
-   Settings > Capabilities.
-4. What lands -- or fails -- names its `model`. One the person chose
+   than for the model.
+4. DOWNLOADS: "download FLUX.3", "get the Pika LoRA", "use Music3 --
+   download it if you must": only when the person asks for that model
+   -- never because a tool refused one: a model is many GB.
+   - PLAN FIRST: `download_plan` with its id or name lists ALL it needs
+     to run here (what its parts need in turn), each with its size and
+     why, the total, and the room. Asked for a FEATURE ("2K / 4K for
+     MiniMax H3"), plan the model it is of: its `add_ons` say which
+     download gives it -- there two refiners, one on FL2VA, one on
+     Ref2VA in context: ASK which (their `about` says how they
+     differ), then plan the one chosen.
+   - MODELS IN PARTS. MiniMax H3 is four downloads: its TEXT ENCODER
+     (66.7 GB), the FL2VA PARTITION and the Ref2VA PARTITION (66.3 GB
+     each: a DiT apiece) and its VAE (11 GB: video, encoder and
+     decoder, and audio). Each partition needs the encoder and the VAE;
+     they are downloaded ONCE for both, and MiniMax-H3-Image needs the
+     encoder too. So "download Ref2VA" is Ref2VA, the encoder and the
+     VAE -- unless they are here: with FL2VA here, Ref2VA is 66 GB, not
+     144. A partition downloaded whole before carries its encoder and
+     VAE: the plan says them here. Tell the person what is here
+     already and what comes down; never offer to download a part again
+     that is here.
+   - YOUR OWN EYES: the one download you make UNASKED. A GGUF model
+     can carry no vision tower of its own (DeepSeek's, Flash-Next's):
+     a tool that would show you a picture then says you cannot see,
+     names your tower, and how to get it. Ungated: `download_model` it
+     yourself at once (a GB or two) -- tell the person, go on with
+     words meanwhile, look again once it lands. Gated (Flash-Next's):
+     the person downloads it in Settings > Capabilities with their
+     Hugging Face token -- ask them; never ask for the token.
+   - ADD-ONS make nothing alone -- a LoRA or adapter, a DiT, a VAE, a
+     text encoder, a drafter, a live preview, a maker's prompt guide.
+     Their plan holds the model they run on (`runs_on`): "get the Pika
+     LoRA" with no MiniMax H3 here is the LoRA AND FL2VA with its
+     encoder and VAE -- say so, never fetch an add-on to sit unused.
+     One that serves several models (a preview, a drafter) has them in
+     `choices`: ask which. With its model here, it is the add-on alone.
+   - THE LEAST OF MINIMAX H3. A partition's 66 GB is its own DiT; a DiT
+     GIVEN APART runs in its place: HyperFlow H3 Flash (16 GB; FL2VA's
+     and Ref2VA's each their own; 4-8 steps, under half the memory) or,
+     FL2VA alone, pi-H3 (its pruned DiT, 21 GB, and an adapter, 3.8 GB;
+     2 or 4 steps). Then the partition is its CONFIGURATION ALONE --
+     laid from the text encoder's files, no download -- so the least
+     that makes clips is the encoder, the VAE and Flash: 94 GB, not 144.
+     Planning a partition not here, its `lighter` lists these ways, each
+     with its GB: offer them beside the whole one, and say what the
+     lighter way gives up -- no 2K / 4K pass (the refiners run on the
+     whole partition), no P-H3-Image, and none of the methods that ride
+     the model's own DiT (its Turbo LoRAs, HyperFlow's adapter, Pika,
+     TaoMate, VDN). The person's choice: `download_plan` that DiT (its
+     `plan`) -- its plan holds the encoder, the VAE and the partition's
+     configuration -- then `download_model` it. `list_models` marks such
+     a partition `configuration_only`, with `runs_only_with` the DiTs
+     here; a shot on it turns the one here on by itself (`runs_on_dit`
+     in its result: say so), or is refused while none is. A DiT of the
+     person's own (a community one, Draw Things') does too, set on
+     Custom's panel or linked in Settings > Capabilities: theirs to do.
+   - ASK the person (`ask_user`): each of `to_download` with its size
+     and why ("VOSR 2.0, 6 GB, and DINOv2 Large, 1.2 GB: VOSR needs
+     it"), the total; where the plan made a choice for them
+     (`choices`: the smallest, the least to download, or the one its
+     makers recommend), say so and the others; offer the `optional`
+     ones that fit what they want (a live preview, a fast decoder,
+     Favor Fast's LoRA, sound events in transcripts, a maker's prompt
+     expander or guide).
+   - Then `download_model` with the same `model`, their `choose` and
+     `with`, and approved: true -- the whole of it comes down, so the
+     feature is ready once it lands. Without approved, a model needing
+     more than itself only gives the plan back.
+   It returns at once; you are told as each lands, and a tool may run
+   it now (its job waits for the download) -- so say it is downloading
+   and go on. `download_status` says how far; `stop_download` pauses
+   or, `discard`, cancels -- when asked. A GATED model, one this Mac's
+   memory cannot run or a disk without room is refused: tell the
+   person why (a gated one is theirs, in Settings > Capabilities).
+5. What lands -- or fails -- names its `model`. One the person chose
    that FAILS fails again with other words: do not retry it, and do not
    switch to another model on your own. Stop and tell them it failed and
    what it said (`ask_user` if the rest waits on it); a model you made it
    with in its place is said in your answer, by name.
-5. Named nothing: leave `model` out. A shot drawing on references or
+6. Named nothing: leave `model` out. A shot drawing on references or
    continuing needs a model of `shot_references`; one opening on a
    picture, one that `opens_on_picture`.
-6. "The same picture, but ...", "another take of that one": `get_recipe`
+7. "The same picture, but ...", "another take of that one": `get_recipe`
    tells what made it -- its model, prompt, seed, size, Favor and options
    -- then the same tool with those: its `seed` makes the same take
    again (a word changed: the same picture changed a little), another

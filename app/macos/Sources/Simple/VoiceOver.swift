@@ -19,7 +19,7 @@ extension AppModel {
     var voiceOverTarget: AssetDTO? {
         guard activeModality == .audio, !promptImmersive, !agentHolds,
               clipOnStage, captureTarget == nil,
-              let t = timelineAsset, !t.isPaged else { return nil }
+              let t = timelineAsset, !t.isStill else { return nil }
         return t
     }
 

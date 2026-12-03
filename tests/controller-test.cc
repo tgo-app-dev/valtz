@@ -28,6 +28,7 @@
 #include "valtz/models/tuning.h"
 #include "valtz/project/migrate.h"
 #include "valtz/project/project-file.h"
+#include "valtz/serve/http.h"
 
 #include <AudioToolbox/AudioToolbox.h>
 #include <CoreGraphics/CoreGraphics.h>
@@ -50,6 +51,16 @@
 
 using namespace valtz;
 namespace fs = std::filesystem;
+
+// A MiniMax H3 partition downloaded WHOLE, as a fake: its DiT, its text
+// encoder and both VAEs in it -- what a Mac with a partition holds, all
+// four of H3's parts (DESIGN §8). `part` "FL2VA" or "Ref2VA". A list of
+// paths under the models folder, for a braced list of them.
+#define H3_WHOLE_FILES(part)                                         \
+  "MiniMaxAI/MiniMax-H3/" part "/transformer/model.safetensors",     \
+  "MiniMaxAI/MiniMax-H3/" part "/text_encoder/model.safetensors",    \
+  "MiniMaxAI/MiniMax-H3/" part "/video_vae/source/model.safetensors", \
+  "MiniMaxAI/MiniMax-H3/" part "/audio_vae/model.safetensors"
 
 TEST(controller, event_bus_coalesces_previews)
 {
@@ -216,6 +227,47 @@ TEST(controller, prompts_are_assets)
 // captured with a name, it is named so; renamed, it is too; either way
 // its name is kept as its words change, where one its words name follows
 // them -- and "" names it from its words again.
+TEST(controller, a_prompt_is_made_empty_and_duplicated)
+{
+  auto root = test::temp_dir("ctl-prompt-new");
+  ControllerConfig cfg;
+  cfg.support_root = root / "support";
+  cfg.model_roots = {root / "models"};
+  cfg.with_engine = false;
+  auto c = Controller::create(cfg);
+  REQUIRE_OK(c);
+  auto pid = (*c)->create_project(root / "P.valtz", "P");
+  REQUIRE_OK(pid);
+  project::Project* p = (*c)->project(*pid);
+  auto name = [&](AssetId id) { return p->asset(id)->name; };
+
+  // Empty, numbered; its words name it once set.
+  auto a = (*c)->new_prompt(*pid);
+  REQUIRE_OK(a);
+  auto b = (*c)->new_prompt(*pid);
+  REQUIRE_OK(b);
+  CHECK(*p->read_text(*a) == "");
+  CHECK(name(*a) != name(*b));
+  CHECK(name(*a).starts_with("Prompt"));
+  REQUIRE_OK((*c)->set_prompt_text(*pid, *a, "a fox in snow"));
+  CHECK(name(*a) == "a fox in snow");
+
+  // A copy: the same words, a prompt of its own, its name numbered --
+  // changed while the original stays as it was.
+  auto d = (*c)->duplicate_prompt(*pid, *a);
+  REQUIRE_OK(d);
+  CHECK(*d != *a);
+  CHECK(*p->read_text(*d) == "a fox in snow");
+  CHECK(name(*d) != name(*a));
+  REQUIRE_OK((*c)->set_prompt_text(*pid, *d, "a fox at dusk"));
+  CHECK(*p->read_text(*a) == "a fox in snow");
+  // One undo each.
+  REQUIRE_OK((*c)->undo(*pid));
+  REQUIRE_OK((*c)->undo(*pid));
+  CHECK(!p->asset(*d).ok());
+  CHECK(p->asset(*a).ok());
+}
+
 TEST(controller, a_prompt_keeps_the_name_it_is_given)
 {
   auto root = test::temp_dir("ctl-prompt-name");
@@ -292,6 +344,74 @@ TEST(controller, a_prompt_keeps_the_name_it_is_given)
 // its upstream, which stays as it was. Applied again, the same prompts;
 // the enhanced one edited before Start changes in place, its upstream
 // kept; enhanced again, a chain; undone whole.
+TEST(controller, custom_values_are_saved_as_a_tune_and_read_back)
+{
+  auto root = test::temp_dir("ctl-tune");
+  ControllerConfig cfg;
+  cfg.support_root = root / "support";
+  cfg.model_roots = {root / "models"};
+  cfg.with_engine = false;
+  auto c = Controller::create(cfg);
+  REQUIRE_OK(c);
+  auto pid = (*c)->create_project(root / "P.valtz", "P");
+  REQUIRE_OK(pid);
+  project::Project* p = (*c)->project(*pid);
+
+  const Json values = {{"steps", 7}, {"sage_attn", true},
+                       {"i8_gemm_tier", "token"}};
+  auto saved = (*c)->tune_op(*pid, {{"action", "save"},
+                                    {"model", "krea2-turbo"},
+                                    {"preference", "speed"},
+                                    {"values", values}});
+  REQUIRE_OK(saved);
+  const auto id = *AssetId::parse(jget<std::string>(*saved, "asset", ""));
+  auto a = p->asset(id);
+  REQUIRE_OK(a);
+  CHECK(a->kind == project::AssetKind::Text);
+  CHECK(std::ranges::find(a->tags, std::string("tune")) != a->tags.end());
+  CHECK(a->name.ends_with(" tune"));
+  // In the Tunes folder.
+  CHECK(!a->folder.empty());
+  // A second is named apart.
+  auto again = (*c)->tune_op(*pid, {{"action", "save"},
+                                    {"model", "krea2-turbo"},
+                                    {"values", values}});
+  REQUIRE_OK(again);
+  CHECK(jget<std::string>(*again, "name", "") != a->name);
+
+  // Listed, each marked by its model.
+  auto mine = (*c)->tune_op(*pid, {{"action", "list"},
+                                   {"model", "krea2-turbo"}});
+  REQUIRE_OK(mine);
+  CHECK((*mine)["tunes"].size() == 2);
+  CHECK(jget<bool>((*mine)["tunes"][0], "matches", false));
+  auto other = (*c)->tune_op(*pid, {{"action", "list"},
+                                    {"model", "qwen-image-2.1"}});
+  REQUIRE_OK(other);
+  CHECK(!jget<bool>((*other)["tunes"][0], "matches", true));
+
+  // Read back for its model; refused for another's.
+  auto read = (*c)->tune_op(*pid, {{"action", "read"},
+                                   {"asset", id.str()},
+                                   {"model", "krea2-turbo"}});
+  REQUIRE_OK(read);
+  CHECK((*read)["values"] == values);
+  CHECK(jget<std::string>(*read, "preference", "") == "speed");
+  auto refused = (*c)->tune_op(*pid, {{"action", "read"},
+                                      {"asset", id.str()},
+                                      {"model", "qwen-image-2.1"}});
+  CHECK(!refused.ok());
+  CHECK(refused.error().message.find("Krea") != std::string::npos);
+  // Another text is not a tune; an unknown model saves nothing.
+  auto note = p->add_text("note", "{}");
+  REQUIRE_OK(note);
+  CHECK(!(*c)->tune_op(*pid, {{"action", "read"},
+                              {"asset", note->id.str()}}).ok());
+  CHECK(!(*c)->tune_op(*pid, {{"action", "save"},
+                              {"model", "no-such-model"},
+                              {"values", values}}).ok());
+}
+
 TEST(controller, an_applied_suggestion_keeps_the_words_before_it)
 {
   auto root = test::temp_dir("ctl-prompt-enhanced");
@@ -1586,6 +1706,50 @@ TEST(controller, offload_policies_send_jobs_and_sharing_withholds)
   CHECK(ctl.jobs().get(*j4b)->state != JobState::Failed);
   host.no_memory = false;
   engine->fail(*j4b, "done");
+  // START'S MENU (run_on): where it runs, whatever the policy says --
+  // fleet first, set above. Here alone: here, though the member is free.
+  auto ask_on = [&](const char* words, const char* on) {
+    GenerateImageRequest req;
+    req.project = *pid;
+    req.prompt = words;
+    req.model = "krea2-turbo";
+    req.width = 64;
+    req.height = 64;
+    req.run_on = on;
+    return ctl.generate_image(req);
+  };
+  REQUIRE(eventually([&] {
+    const Json ms = jget(ctl.fleet_status(), "members", Json::array());
+    return ms.size() == 1 &&
+           !jget(jget(ms[0], "self", Json::object()), "serving", true);
+  }, 15));
+  const std::size_t sent = host.count();
+  auto on_here = ask_on("an owl at dusk", "here");
+  REQUIRE_OK(on_here);
+  CHECK(eventually([&] { return engine->held() == 1; }, 15));
+  CHECK(host.count() == sent);
+  engine->fail(*on_here, "done");
+  // The member alone, by its name -- local first: it would have run here.
+  REQUIRE_OK(set({{"offload", {{"models", {{"krea2-turbo", ""}}}}}}));
+  auto on_member = ask_on("a moth by a lamp", "member:member");
+  REQUIRE_OK(on_member);
+  CHECK(eventually([&] { return host.count() == sent + 1; }, 15));
+  CHECK(engine->held() == 0);
+  // Asked to split, with no Mac paired: refused, not made whole; a member
+  // not there, and a place that is none, refused by name.
+  CHECK(ask_on("a stag", "split").error().key == msg::kRunOnNoSplit.key);
+  CHECK(engine->held() == 0);
+  CHECK(ask_on("a hare", "member:nobody").error().key ==
+        msg::kRunOnNoMember.key);
+  CHECK(ask_on("a wren", "elsewhere").error().key ==
+        msg::kRunOnUnknown.key);
+  REQUIRE(eventually([&] {
+    const Json ms = jget(ctl.fleet_status(), "members", Json::array());
+    return ms.size() == 1 &&
+           !jget(jget(ms[0], "self", Json::object()), "serving", true);
+  }, 15));
+  REQUIRE_OK(set({{"offload", {{"models", {{"krea2-turbo",
+                                            "fleet-first"}}}}}}));
   // Always on the fleet, the member not taking jobs: refused, nothing run
   // here -- and Krea 2 runs nowhere, for the model field.
   const auto* k2 = ctl.catalog().find("krea2-turbo");
@@ -2744,6 +2908,13 @@ TEST(controller, a_download_is_compressed_and_a_link_checked)
         msg::kNotCompressible.key);
   CHECK(ctl.compress_model("z-image-turbo", 8).error().key ==
         msg::kModelNotInstalled.key);
+  // MAGI-2-preview at 8 bits alone (vpipe's packs): 4 refused by name,
+  // whether or not it is here; the row offers 8.
+  CHECK(ctl.compress_model("magi2-preview", 4).error().key ==
+        msg::kCompressBitsFor.key);
+  CHECK(ctl.compress_model("magi2-preview", 8).error().key ==
+        msg::kModelNotInstalled.key);
+  CHECK(member("magi2-preview")["compress"]["bits"] == Json::array({8}));
 
   // Asked: one job, its passes the catalog's parts.
   auto job = ctl.compress_model("krea2-turbo", 8);
@@ -3028,7 +3199,9 @@ TEST(controller, p_h3_image_runs_on_fl2va_under_its_adapter)
     fs::create_directories((models / f).parent_path());
     std::ofstream(models / f) << "w";
   };
-  install("MiniMaxAI/MiniMax-H3/FL2VA/model.safetensors");
+  for (const char* f : {H3_WHOLE_FILES("FL2VA")}) {
+    install(f);
+  }
   install("PrunaAI/P-H3-Image/modular_model_index.json");
   install("PrunaAI/P-H3-Image/vae/diffusion_pytorch_model.safetensors");
   auto make = [&](HeldEngine*& engine) {
@@ -3174,8 +3347,10 @@ TEST(controller, minimax_h3_image_conditions_on_an_h3_encoder_here)
     CHECK(job.error().message.find("MiniMax H3 text encoder") !=
           std::string::npos);
   }
-  // Ref2VA here: its encoder.
-  install("MiniMaxAI/MiniMax-H3/Ref2VA/model.safetensors");
+  // Ref2VA here, whole: the text encoder in it.
+  for (const char* f : {H3_WHOLE_FILES("Ref2VA")}) {
+    install(f);
+  }
   {
     HeldEngine* engine = nullptr;
     auto made = make(engine);
@@ -3185,14 +3360,17 @@ TEST(controller, minimax_h3_image_conditions_on_an_h3_encoder_here)
     const auto* spec = engine->spec(*job);
     REQUIRE(spec != nullptr);
     CHECK(jget<std::string>(spec->params, "encoder", "") ==
-          "minimax-h3-ref2va");
-    CHECK(spec->model.encoder.filename() == "Ref2VA");
+          "minimax-h3-text-encoder");
+    CHECK(spec->model.encoder.filename() == "text_encoder");
+    CHECK(spec->model.encoder.parent_path().filename() == "Ref2VA");
     CHECK(spec->model.dit.empty() && spec->model.lora.empty());
     CHECK(jget(spec->params, "steps", 0) == 6);
     CHECK(!spec->params.contains("dit_model"));
   }
-  // FL2VA too: FL2VA's, ahead of Ref2VA's.
-  install("MiniMaxAI/MiniMax-H3/FL2VA/model.safetensors");
+  // FL2VA too, whole: FL2VA's, ahead of Ref2VA's.
+  for (const char* f : {H3_WHOLE_FILES("FL2VA")}) {
+    install(f);
+  }
   HeldEngine* engine = nullptr;
   auto made = make(engine);
   REQUIRE_OK(made);
@@ -3200,8 +3378,9 @@ TEST(controller, minimax_h3_image_conditions_on_an_h3_encoder_here)
   REQUIRE_OK(job);
   const auto* spec = engine->spec(*job);
   REQUIRE(spec != nullptr);
-  CHECK(jget<std::string>(spec->params, "encoder", "") == "minimax-h3-fl2va");
-  CHECK(spec->model.encoder.filename() == "FL2VA");
+  CHECK(jget<std::string>(spec->params, "encoder", "") ==
+        "minimax-h3-text-encoder");
+  CHECK(spec->model.encoder.parent_path().filename() == "FL2VA");
   CHECK(spec->model.preview.empty());   // no TAE here
 
   // Up to 8K a side (`max_edge` 8192: 6272 until 2026-11-13); past it
@@ -3372,6 +3551,552 @@ TEST(controller, a_job_waits_only_for_what_it_needs_downloading)
   const Json after = ctl.preset_summary(*h3, "speed");
   CHECK(jget(after, "missing", Json::array()).empty());
   CHECK(!jget<std::string>(after, "turbo", "").empty());
+}
+
+// MiniMax H3 in parts (DESIGN §8): a partition's download brings the
+// text encoder and the VAE it reads, each a download of its own, the
+// partition its own files alone (vpipe's "-DiT" record); landed, its
+// folder is laid whole for the engine -- links to them, relative within
+// the models folder -- the other partition's to the same files, and a
+// partition downloaded whole before keeps its own. Cancelled, a
+// partition goes alone: its files and its links, never the parts.
+TEST(controller, minimax_h3_parts_are_laid_into_each_partition)
+{
+  auto root = test::temp_dir("ctl-h3-parts");
+  const fs::path models = root / "models";
+  const fs::path repo = models / "MiniMaxAI" / "MiniMax-H3";
+  auto write = [&](const fs::path& rel) {
+    fs::create_directories((repo / rel).parent_path());
+    std::ofstream(repo / rel) << "w";
+  };
+  ControllerConfig cfg;
+  cfg.support_root = root / "support";
+  cfg.model_roots = {models};
+  cfg.with_engine = false;
+  cfg.extensions = false;
+  HeldEngine* engine = nullptr;
+  cfg.engine_factory = [&engine] {
+    auto e = std::make_unique<HeldEngine>();
+    e->sources = Json::array({{{"name", "huggingface"},
+                               {"label", "HuggingFace"},
+                               {"default", true}}});
+    engine = e.get();
+    return std::unique_ptr<engine::Engine>(std::move(e));
+  };
+  auto made = Controller::create(cfg);
+  REQUIRE_OK(made);
+  Controller& ctl = **made;
+  const auto& cat = ctl.catalog();
+  auto info = [&](const char* id) {
+    ctl.rescan_models();
+    return ctl.model_store().info(*cat.find(id));
+  };
+  auto fetch_of = [&](const char* id) {
+    for (const JobId j : engine->held_of(engine::kOpFetchModel)) {
+      if (engine->spec(j)->model.id == id) {
+        return j;
+      }
+    }
+    return JobId{};
+  };
+
+  // Ref2VA asked for: it, its text encoder and its VAE come down, each
+  // its own record.
+  auto dl = ctl.download_model("minimax-h3-ref2va");
+  REQUIRE_OK(dl);
+  CHECK(ctl.downloading("minimax-h3-text-encoder"));
+  CHECK(ctl.downloading("minimax-h3-vae"));
+  const JobId te = fetch_of("minimax-h3-text-encoder");
+  const JobId va = fetch_of("minimax-h3-vae");
+  REQUIRE(!te.is_nil() && !va.is_nil());
+  CHECK(jget<std::string>(engine->spec(*dl)->params, "variant", "") ==
+        "MiniMaxAI/MiniMax-H3-Ref2VA-DiT");
+  CHECK(jget<std::string>(engine->spec(va)->params, "variant", "") ==
+        "MiniMaxAI/MiniMax-H3-VAE");
+  for (const JobId j : {*dl, te, va}) { engine->start(j); }
+  write("Ref2VA/model_index.json");
+  write("Ref2VA/transformer/model-00001-of-00013.safetensors");
+  write("Ref2VA/tokenizer/tokenizer.json");
+  engine->end(*dl);
+  // Its parts not here yet: not ready, nothing laid.
+  CHECK(!fs::exists(fs::symlink_status(repo / "Ref2VA" / "text_encoder")));
+  write("text_encoder/model-00001-of-00014.safetensors");
+  engine->end(te);
+  write("FL2VA/video_vae/source/model.safetensors");
+  write("FL2VA/audio_vae/model.safetensors");
+  engine->end(va);
+  CHECK(info("minimax-h3-ref2va").state == models::InstallState::Installed);
+  CHECK(info("minimax-h3-vae").dir == repo / "FL2VA");
+  // Laid whole: each part a link, relative.
+  CHECK(fs::is_symlink(repo / "Ref2VA" / "text_encoder"));
+  CHECK(fs::read_symlink(repo / "Ref2VA" / "text_encoder") ==
+        fs::path("../text_encoder"));
+  CHECK(fs::read_symlink(repo / "Ref2VA" / "video_vae") ==
+        fs::path("../FL2VA/video_vae"));
+  CHECK(fs::exists(repo / "Ref2VA" / "audio_vae" / "model.safetensors"));
+  // FL2VA's folder holds the VAE alone: not FL2VA.
+  CHECK(info("minimax-h3-fl2va").state == models::InstallState::Missing);
+
+  // FL2VA's own files: the VAE there is its own already, the encoder
+  // laid as a link.
+  auto fdl = ctl.download_model("minimax-h3-fl2va");
+  REQUIRE_OK(fdl);
+  CHECK(!ctl.downloading("minimax-h3-text-encoder"));
+  engine->start(*fdl);
+  write("FL2VA/model_index.json");
+  write("FL2VA/transformer/model-00001-of-00013.safetensors");
+  engine->end(*fdl);
+  CHECK(info("minimax-h3-fl2va").state == models::InstallState::Installed);
+  CHECK(fs::is_symlink(repo / "FL2VA" / "text_encoder"));
+  CHECK(!fs::is_symlink(repo / "FL2VA" / "video_vae"));
+
+  // A link left leading nowhere (the encoder deleted) is laid again once
+  // it is back.
+  fs::remove_all(repo / "text_encoder");
+  write("text_encoder/model-00001-of-00014.safetensors");
+  ctl.rescan_models();
+  CHECK(fs::exists(repo / "Ref2VA" / "text_encoder" /
+                   "model-00001-of-00014.safetensors"));
+
+  // Ref2VA downloaded again and cancelled: its own files go -- the
+  // links laid in it too -- the encoder and VAE stay.
+  fs::remove_all(repo / "Ref2VA");
+  auto again = ctl.download_model("minimax-h3-ref2va");
+  REQUIRE_OK(again);
+  engine->start(*again);
+  write("Ref2VA/model_index.json");
+  write("Ref2VA/transformer/model-00001-of-00013.safetensors.part");
+  REQUIRE_OK(ctl.stop_download("minimax-h3-ref2va", true));
+  engine->stopped(*again);
+  CHECK(!fs::exists(repo / "Ref2VA" / "transformer"));
+  CHECK(!fs::exists(repo / "Ref2VA" / "model_index.json"));
+  CHECK(fs::exists(repo / "text_encoder" /
+                   "model-00001-of-00014.safetensors"));
+  CHECK(fs::exists(repo / "FL2VA" / "video_vae" / "source" /
+                   "model.safetensors"));
+  CHECK(info("minimax-h3-fl2va").state == models::InstallState::Installed);
+}
+
+// A partition's FRAME (catalog `frame`): with MiniMax H3's text encoder
+// here and no partition, each partition's folder is laid from the
+// catalog and the encoder's tokenizer -- its configs, no weights -- and
+// its parts linked in it: Installed as a frame, Auto's clip model where
+// nothing whole is, offering what generates. A job runs with a DiT
+// given apart (HyperFlow H3 Flash), refused without one; a frame serves
+// no model that needs the partition (the 2K refiner, P-H3-Image).
+TEST(controller, an_h3_partition_runs_from_its_frame_with_a_dit_given)
+{
+  auto root = test::temp_dir("ctl-h3-frame");
+  const fs::path models = root / "models";
+  const fs::path repo = models / "MiniMaxAI" / "MiniMax-H3";
+  auto write = [&](const fs::path& rel) {
+    fs::create_directories((models / rel).parent_path());
+    std::ofstream(models / rel) << "w";
+  };
+  const std::string te = "MiniMaxAI/MiniMax-H3/text_encoder/";
+  write(te + "model-00001-of-00014.safetensors");
+  write(te + "config.json");
+  for (const char* f : {"chat_template.json", "merges.txt",
+                        "preprocessor_config.json", "tokenizer_config.json",
+                        "tokenizer.json", "video_preprocessor_config.json",
+                        "vocab.json"}) {
+    write(te + f);
+  }
+  write("MiniMaxAI/MiniMax-H3/FL2VA/video_vae/source/model.safetensors");
+  write("MiniMaxAI/MiniMax-H3/FL2VA/audio_vae/model.safetensors");
+  write("VideoRebirthAI/hyperflow-h3-flash/fl2va_int8_convrot_comfyui/"
+        "minimax_h3_fl2va_hyperflow_flash_14b-int8_convrot.safetensors");
+  // The 2K refiner's own files: it needs FL2VA's weights besides.
+  const std::string r = "Efficient-Large-Model/Open-H3-Regenerate-2K/";
+  write(r + "lora/open_h3_regenerate_2k_lora.safetensors");
+  write(r + "latent_upsampler/"
+            "minimax_h3_latent_upscaler_3d_conv_v1_bf16.safetensors");
+  ControllerConfig cfg;
+  cfg.support_root = root / "support";
+  cfg.model_roots = {models};
+  cfg.with_engine = false;
+  cfg.extensions = false;
+  HeldEngine* engine = nullptr;
+  cfg.engine_factory = [&engine] {
+    auto e = std::make_unique<HeldEngine>();
+    engine = e.get();
+    return std::unique_ptr<engine::Engine>(std::move(e));
+  };
+  auto made = Controller::create(cfg);
+  REQUIRE_OK(made);
+  Controller& ctl = **made;
+  const auto& cat = ctl.catalog();
+  auto info = [&](const char* id) {
+    ctl.rescan_models();
+    return ctl.model_store().info(*cat.find(id));
+  };
+
+  // Laid: each partition a frame, its configs and tokenizer, its parts
+  // linked.
+  for (const char* id : {"minimax-h3-fl2va", "minimax-h3-ref2va"}) {
+    const auto i = info(id);
+    CHECK(i.state == models::InstallState::Installed);
+    CHECK(i.frame);
+  }
+  CHECK(fs::exists(repo / "FL2VA" / "transformer" / "config.json"));
+  CHECK(fs::exists(repo / "Ref2VA" / "processor" / "tokenizer.json"));
+  {
+    std::ifstream in(repo / "Ref2VA" / "model_index.json");
+    const Json mi = Json::parse(in, nullptr, false);
+    CHECK(jget<std::string>(jget(mi, "_minimax_h3", Json::object()),
+                            "partition", "") == "ref2va");
+  }
+  CHECK(fs::read_symlink(repo / "Ref2VA" / "text_encoder") ==
+        fs::path("../text_encoder"));
+  CHECK(fs::read_symlink(repo / "Ref2VA" / "video_vae") ==
+        fs::path("../FL2VA/video_vae"));
+  // FL2VA's own VAE folders stay where they are, real.
+  CHECK(!fs::is_symlink(repo / "FL2VA" / "video_vae"));
+  // Auto's clip model -- nothing whole here.
+  bool picked = false;
+  for (const auto& a : ctl.auto_models()) {
+    if (a.modality == "video" && a.op == "generate") {
+      picked = a.chosen == "minimax-h3-fl2va";
+    }
+  }
+  CHECK(picked);
+
+  auto pid = ctl.create_project(root / "F.valtz", "frame");
+  REQUIRE_OK(pid);
+  GenerateVideoRequest req;
+  req.project = *pid;
+  req.model = "minimax-h3-fl2va";
+  req.prompt = "A fox trotting through snow at dawn.";
+  req.width = 832;
+  req.height = 480;
+  req.frames = 39;
+  // No DiT: refused, saying what to give it.
+  const auto none = ctl.generate_video(req);
+  REQUIRE(!none.ok());
+  CHECK(none.error().key == msg::kNeedsDit.key);
+  // HyperFlow H3 Flash's DiT: it runs.
+  req.tuning = {{"hyperflow_flash", true}};
+  REQUIRE_OK(ctl.generate_video(req));
+  REQUIRE(eventually(
+      [&] { return !engine->held_of(engine::kOpGenerateVideo).empty(); },
+      10));
+  const auto* s =
+      engine->spec(engine->held_of(engine::kOpGenerateVideo).front());
+  REQUIRE(s != nullptr);
+  CHECK(jget<std::string>(s->params, "dit_model", "") ==
+        "minimax-h3-fl2va-hyperflow-flash");
+  CHECK(s->model.dir == repo / "FL2VA");
+  // Past 768P with a frame: one pass -- the refiner needs FL2VA's
+  // weights, which a frame is not -- not refused.
+  req.width = 1920;
+  req.height = 1088;
+  REQUIRE_OK(ctl.generate_video(req));
+  REQUIRE(eventually(
+      [&] { return engine->held_of(engine::kOpGenerateVideo).size() >= 2; },
+      10));
+  s = engine->spec(engine->held_of(engine::kOpGenerateVideo)[1]);
+  REQUIRE(s != nullptr);
+  CHECK(jget<std::string>(s->params, "regenerate", "").empty());
+  CHECK(jget(s->params, "width", 0) == 1920);
+
+  // The weights come down over the frame: whole, a frame no more.
+  write("MiniMaxAI/MiniMax-H3/FL2VA/transformer/"
+        "model-00001-of-00013.safetensors");
+  CHECK(!info("minimax-h3-fl2va").frame);
+  CHECK(info("minimax-h3-ref2va").frame);
+}
+
+// THE INTRO's SETUP (DESIGN §10e): a starter a use -- not a gated one
+// where another runs here (Krea 2 Turbo passed for Qwen-Image 2.1
+// Turbo), a ready one first -- each with all it needs, each model once
+// however many uses need it, what came down of a paused download
+// credited, and the drive's room after.
+TEST(controller, the_intros_setup_is_planned_whole)
+{
+  auto root = test::temp_dir("ctl-intro-plan");
+  const fs::path models = root / "models";
+  ControllerConfig cfg;
+  cfg.support_root = root / "support";
+  cfg.model_roots = {models};
+  cfg.with_engine = false;
+  cfg.extensions = false;
+  auto made = Controller::create(cfg);
+  REQUIRE_OK(made);
+  Controller& ctl = **made;
+
+  const Json none = ctl.onboarding_plan({});
+  CHECK(none["uses"].empty());
+  CHECK(none["items"].empty());
+  CHECK(jget<std::uint64_t>(none, "download_bytes", 1) == 0);
+
+  Json plan = ctl.onboarding_plan({"image", "music"});
+  REQUIRE(plan["uses"].size() == 2);
+  CHECK(jget<std::string>(plan["uses"][0], "model", "") ==
+        "qwen-image-2.1-turbo");
+  CHECK(!jget(plan["uses"][0], "gated", true));
+  CHECK(jget<std::string>(plan["uses"][1], "model", "") == "yue2-3b");
+  // Krea 2 Turbo here (gated: a token given once) -- the pictures'
+  // starter is still Qwen-Image 2.1 Turbo, which edits too.
+  {
+    const fs::path k = models / "krea" / "Krea-2-Turbo";
+    fs::create_directories(k);
+    std::ofstream(k / "model.safetensors") << "w";
+    ctl.rescan_models();
+    const Json p2 = ctl.onboarding_plan({"image"});
+    CHECK(jget<std::string>(p2["uses"][0], "model", "") ==
+          "qwen-image-2.1-turbo");
+    fs::remove_all(models / "krea");
+    ctl.rescan_models();
+  }
+  // YuE2 brings its VAE; each item once, with the uses needing it.
+  std::set<std::string> ids;
+  std::uint64_t sum = 0;
+  for (const auto& it : plan["items"]) {
+    CHECK(ids.insert(jget<std::string>(it, "id", "")).second);
+    sum += jget<std::uint64_t>(it, "needs_bytes", 0);
+  }
+  CHECK(ids.contains("yue2-vae"));
+  CHECK(jget<std::uint64_t>(plan, "download_bytes", 0) == sum);
+  const Json d = plan["destination"];
+  CHECK(jget<std::string>(d, "path", "") == models.string());
+  CHECK(jget<std::uint64_t>(d, "after_bytes", 0) + sum ==
+        jget<std::uint64_t>(d, "free_bytes", 0));
+
+  // YuE2 3B paused part way: what came down is credited.
+  const fs::path y = models / "m-a-p" / "YuE2-3B";
+  fs::create_directories(y);
+  {
+    std::ofstream out(y / "model.safetensors.part", std::ios::binary);
+    out << std::string(1 << 20, 'x');
+  }
+  ctl.rescan_models();
+  plan = ctl.onboarding_plan({"music", "music"});
+  CHECK(jget<std::uint64_t>(plan, "credited_bytes", 0) >= (1u << 20));
+  for (const auto& it : plan["items"]) {
+    if (jget<std::string>(it, "id", "") == "yue2-3b") {
+      CHECK(jget<std::string>(it, "state", "") == "partial");
+      CHECK(jget<std::uint64_t>(it, "needs_bytes", 0) <
+            jget<std::uint64_t>(it, "bytes", 0));
+      CHECK(it["uses"] == Json::array({"music"}));
+    }
+  }
+}
+
+// A download PLANNED WITH WHAT IT RUNS ON: an add-on -- a LoRA, a DiT,
+// a preview, a codec -- makes nothing alone, so its plan holds the model
+// it runs on (the Pika LoRA: FL2VA, its encoder, its VAE). A DiT run in
+// place of a partition's own (HyperFlow H3 Flash, pi-H3's) needs that
+// partition's FRAME alone -- its configuration, laid from the encoder's
+// files -- not its 66 GB; the partition's own plan offers those lighter
+// ways. Once the frame is laid, Flash is itself alone.
+TEST(controller, a_download_is_planned_with_what_it_runs_on)
+{
+  const auto make = [](const fs::path& root) {
+    ControllerConfig cfg;
+    cfg.support_root = root / "support";
+    cfg.model_roots = {root / "models"};
+    cfg.with_engine = false;
+    cfg.extensions = false;
+    cfg.engine_factory = [] {
+      return std::unique_ptr<engine::Engine>(std::make_unique<HeldEngine>());
+    };
+    return Controller::create(cfg);
+  };
+  const auto ids = [](const Json& plan, const char* key) {
+    std::set<std::string> out;
+    for (const auto& v : jget(plan, key, Json::array())) {
+      out.insert(v.is_string() ? v.get<std::string>()
+                               : jget<std::string>(v, "id", ""));
+    }
+    return out;
+  };
+  const auto need_state = [](const Json& plan, const std::string& id) {
+    for (const auto& n : jget(plan, "needs", Json::array())) {
+      if (jget<std::string>(n, "id", "") == id) {
+        return jget<std::string>(n, "state", "");
+      }
+    }
+    return std::string();
+  };
+  const std::set<std::string> parts = {"minimax-h3-text-encoder",
+                                       "minimax-h3-vae"};
+  {
+    auto made = make(test::temp_dir("ctl-plan-hosts"));
+    REQUIRE_OK(made);
+    Controller& ctl = **made;
+
+    // The Pika LoRA: FL2VA whole beneath it.
+    Json p = ctl.download_plan("minimax-h3-pika-flex");
+    CHECK(ids(p, "to_download") ==
+          (std::set<std::string>{"minimax-h3-pika-flex", "minimax-h3-fl2va",
+                                 "minimax-h3-text-encoder",
+                                 "minimax-h3-vae"}));
+    CHECK(jget<std::string>(jget(p, "runs_on", Json::object()), "model",
+                            "") == "minimax-h3-fl2va");
+
+    // HyperFlow H3 Flash: FL2VA's frame alone, its encoder and VAE.
+    p = ctl.download_plan("minimax-h3-fl2va-hyperflow-flash");
+    auto want = parts;
+    want.insert("minimax-h3-fl2va-hyperflow-flash");
+    CHECK(ids(p, "to_download") == want);
+    CHECK(need_state(p, "minimax-h3-fl2va") == "configuration_only");
+    CHECK(jget<std::string>(jget(p, "runs_on", Json::object()), "options",
+                            "") == "HyperFlow H3 Flash");
+    CHECK(std::abs(jget(p, "to_download_gb", 0.0) - 93.7) < 0.05);
+    // No Favor LoRA of FL2VA's offered: Flash turns them off.
+    for (const auto& id : ids(p, "optional")) {
+      CHECK(!id.starts_with("minimax-h3-turbo"));
+    }
+
+    // A pi-H3 adapter: the pruned DiT it runs over (int8, recommended
+    // first) and FL2VA's frame.
+    p = ctl.download_plan("minimax-h3-pi-4step-dwd");
+    want = parts;
+    want.insert({"minimax-h3-pi-4step-dwd", "minimax-h3-fl2va-pruned-int8"});
+    CHECK(ids(p, "to_download") == want);
+    CHECK(need_state(p, "minimax-h3-fl2va") == "configuration_only");
+    // ...and the pruned DiT asked for: the adapter its makers recommend.
+    p = ctl.download_plan("minimax-h3-fl2va-pruned-bf16");
+    CHECK(ids(p, "to_download").contains("minimax-h3-pi-4step-dwd"));
+
+    // FL2VA itself: whole, and the lighter ways beside it.
+    p = ctl.download_plan("minimax-h3-fl2va");
+    std::set<std::string> light;
+    for (const auto& l : jget(jget(p, "lighter", Json::object()),
+                              "choose_one", Json::array())) {
+      light.insert(jget<std::string>(l, "dit", ""));
+    }
+    CHECK(light == (std::set<std::string>{
+                       "minimax-h3-fl2va-hyperflow-flash",
+                       "minimax-h3-fl2va-pruned-int8"}));
+    // Ref2VA has Flash alone (pi-H3 is FL2VA's).
+    p = ctl.download_plan("minimax-h3-ref2va");
+    CHECK(jget(jget(p, "lighter", Json::object()), "choose_one",
+               Json::array())
+              .size() == 1);
+
+    // A live preview serves several models: one chosen, said.
+    p = ctl.download_plan("taeh3");
+    REQUIRE(jget(p, "choices", Json::array()).size() == 1);
+    CHECK(ids(p["choices"][0], "of").contains("minimax-h3-fl2va"));
+    // A codec runs on the model downloaded, never on a pack quantized
+    // here from it.
+    p = ctl.download_plan("moss-audio-tokenizer");
+    CHECK(jget<std::string>(jget(p, "runs_on", Json::object()), "model",
+                            "") == "moss-tts-v1.5");
+    // A version of a line is not offered back to itself.
+    p = ctl.download_plan("minimax-h3-turbo-4step");
+    CHECK(!ids(p, "optional").contains("minimax-h3-turbo-4step"));
+    // Sound events offered beside a transcriber.
+    p = ctl.download_plan("qwen3-asr-0.6b");
+    CHECK(ids(p, "optional").contains("beats-as2m"));
+  }
+
+  // The encoder and the VAE here: FL2VA's frame laid -- Flash is itself
+  // alone, and FL2VA's own plan its DiT alone.
+  const auto root = test::temp_dir("ctl-plan-frame");
+  auto write = [&](const std::string& rel) {
+    fs::create_directories((root / "models" / rel).parent_path());
+    std::ofstream(root / "models" / rel) << "w";
+  };
+  const std::string te = "MiniMaxAI/MiniMax-H3/text_encoder/";
+  write(te + "model-00001-of-00014.safetensors");
+  write(te + "config.json");
+  for (const char* f : {"chat_template.json", "merges.txt",
+                        "preprocessor_config.json", "tokenizer_config.json",
+                        "tokenizer.json", "video_preprocessor_config.json",
+                        "vocab.json"}) {
+    write(te + f);
+  }
+  write("MiniMaxAI/MiniMax-H3/FL2VA/video_vae/source/model.safetensors");
+  write("MiniMaxAI/MiniMax-H3/FL2VA/audio_vae/model.safetensors");
+  auto made = make(root);
+  REQUIRE_OK(made);
+  Controller& ctl = **made;
+  Json p = ctl.download_plan("minimax-h3-fl2va-hyperflow-flash");
+  CHECK(ids(p, "to_download") ==
+        (std::set<std::string>{"minimax-h3-fl2va-hyperflow-flash"}));
+  CHECK(jget(jget(p, "runs_on", Json::object()), "here", false));
+  p = ctl.download_plan("minimax-h3-fl2va");
+  CHECK(ids(p, "to_download") ==
+        (std::set<std::string>{"minimax-h3-fl2va"}));
+  for (const auto& l : jget(jget(p, "lighter", Json::object()),
+                            "choose_one", Json::array())) {
+    if (jget<std::string>(l, "dit", "") ==
+        "minimax-h3-fl2va-hyperflow-flash") {
+      CHECK(std::abs(jget(l, "to_download_gb", 0.0) - 16.0) < 0.05);
+    }
+  }
+  // The Pika LoRA still needs FL2VA's own DiT: a frame will not do.
+  p = ctl.download_plan("minimax-h3-pika-flex");
+  CHECK(ids(p, "to_download").contains("minimax-h3-fl2va"));
+}
+
+// A partition downloaded WHOLE (before H3 came in parts) is all its
+// parts as it is: nothing downloaded again, nothing moved or laid -- and
+// the other partition's own files, downloaded after, read its encoder
+// and VAE where they are.
+TEST(controller, a_whole_h3_partition_is_its_parts)
+{
+  auto root = test::temp_dir("ctl-h3-whole");
+  const fs::path models = root / "models";
+  const fs::path repo = models / "MiniMaxAI" / "MiniMax-H3";
+  auto write = [&](const fs::path& rel) {
+    fs::create_directories((repo / rel).parent_path());
+    std::ofstream(repo / rel) << "w";
+  };
+  for (const char* f : {"model_index.json",
+                        "transformer/model-00001-of-00013.safetensors",
+                        "tokenizer/tokenizer.json",
+                        "text_encoder/model-00001-of-00014.safetensors",
+                        "video_vae/source/model.safetensors",
+                        "audio_vae/model.safetensors"}) {
+    write(fs::path("FL2VA") / f);
+  }
+  ControllerConfig cfg;
+  cfg.support_root = root / "support";
+  cfg.model_roots = {models};
+  cfg.with_engine = false;
+  cfg.extensions = false;
+  HeldEngine* engine = nullptr;
+  cfg.engine_factory = [&engine] {
+    auto e = std::make_unique<HeldEngine>();
+    engine = e.get();
+    return std::unique_ptr<engine::Engine>(std::move(e));
+  };
+  auto made = Controller::create(cfg);
+  REQUIRE_OK(made);
+  Controller& ctl = **made;
+  const auto& cat = ctl.catalog();
+  for (const char* id : {"minimax-h3-text-encoder", "minimax-h3-fl2va",
+                         "minimax-h3-vae"}) {
+    CHECK(ctl.model_store().info(*cat.find(id)).state ==
+          models::InstallState::Installed);
+  }
+  // Nothing of FL2VA laid: its own copies are there.
+  for (const char* p : {"text_encoder", "video_vae", "audio_vae"}) {
+    CHECK(!fs::is_symlink(repo / "FL2VA" / p));
+  }
+  // The plan for Ref2VA: its own files alone to come down.
+  const Json plan = ctl.download_plan("minimax-h3-ref2va");
+  CHECK(jget(plan, "to_download", Json::array()).size() == 1);
+  auto dl = ctl.download_model("minimax-h3-ref2va");
+  REQUIRE_OK(dl);
+  CHECK(!ctl.downloading("minimax-h3-text-encoder"));
+  CHECK(!ctl.downloading("minimax-h3-vae"));
+  engine->start(*dl);
+  write("Ref2VA/model_index.json");
+  write("Ref2VA/transformer/model-00001-of-00013.safetensors");
+  engine->end(*dl);
+  CHECK(fs::read_symlink(repo / "Ref2VA" / "text_encoder") ==
+        fs::path("../FL2VA/text_encoder"));
+  CHECK(fs::read_symlink(repo / "Ref2VA" / "video_vae") ==
+        fs::path("../FL2VA/video_vae"));
+  // FL2VA cancelled while Ref2VA reads its parts: a whole download, so
+  // nothing of it goes.
+  (void)ctl.stop_download("minimax-h3-fl2va", true);
+  CHECK(fs::exists(repo / "FL2VA" / "text_encoder" /
+                   "model-00001-of-00014.safetensors"));
 }
 
 // A sharded download PAUSED BETWEEN SHARDS (reported with MAGI-2-preview):
@@ -4203,11 +4928,12 @@ TEST(controller, a_gated_download_takes_a_token_kept_nowhere)
         CHECK(id == "krea2-turbo" || id == "flux2-klein-9b" ||
               id == "flux3-klein" || id == "fibo2-edit-turbo" ||
               id == "qwen3.8-flash-next-q4km" ||
-              id == "qwen3.8-flash-next-q5km");
+              id == "qwen3.8-flash-next-q5km" ||
+              id == "qwen3.8-flash-next-gguf-mmproj");
       }
     }
   }
-  CHECK(gated == 6);
+  CHECK(gated == 7);
 
   // What everything the controller says carries: never the token.
   auto drain = [&] {
@@ -5113,19 +5839,23 @@ TEST(composition, the_project_output_is_set_up_and_kept)
   CHECK(ctl.project_composition(pid) == *view);
   CHECK(b.p().asset(*view)->rate == Rational(30, 1));
   CHECK(*ctl.project_output(pid) == o);
-  // Empty, its rate follows the output; with a layer showing something,
-  // it stays.
+  // Its rate follows the output -- empty, or holding a layer, which
+  // keeps its place in seconds: a picture's second 25 frames at 25, 60
+  // at 60 (set_composition_rate's retime).
   o.fps = Rational(25, 1);
   REQUIRE_OK(ctl.set_project_output(pid, o));
   CHECK(b.p().asset(*view)->rate == Rational(25, 1));
   auto red = b.png("red.png", 16, 16, {0xff, 0, 0, 0xff});
   REQUIRE(red);
   REQUIRE_OK(ctl.instantiate(pid, *red, *view));
+  CHECK(b.p().asset(*view)->layers.back().time.duration == 25);
   o.fps = Rational(60, 1);
-  auto refused = ctl.set_project_output(pid, o);
-  REQUIRE(!refused.ok());
-  CHECK(refused.error().key == msg::kOutputRateSet.key);
+  REQUIRE_OK(ctl.set_project_output(pid, o));
+  CHECK(b.p().asset(*view)->rate == Rational(60, 1));
+  CHECK(b.p().asset(*view)->layers.back().time.duration == 60);
   o.fps = Rational(25, 1);
+  REQUIRE_OK(ctl.set_project_output(pid, o));
+  CHECK(b.p().asset(*view)->layers.back().time.duration == 25);
   o.color = "no-such";
   CHECK(!ctl.set_project_output(pid, o).ok());
   // Undone, the output as it was.
@@ -9020,6 +9750,99 @@ TEST(composition, a_timelines_last_layer_goes_a_blank_in_its_place)
 // first picture the one edited, the prompt pinned, the seed written in)
 // and frozen, drawn as its result's op; duplicated a draft again, a new
 // take; the start undone a draft once more.
+TEST(composition, a_prompt_is_bound_and_enhanced_in_the_atlas)
+{
+  auto root = test::temp_dir("gen-bind");
+  ControllerConfig cfg;
+  cfg.support_root = root / "support";
+  cfg.model_roots = {root / "models"};
+  cfg.with_engine = false;
+  cfg.extensions = false;
+  HeldEngine* engine = nullptr;
+  cfg.engine_factory = [&engine] {
+    auto e = std::make_unique<HeldEngine>();
+    engine = e.get();
+    return std::unique_ptr<engine::Engine>(std::move(e));
+  };
+  auto made = Controller::create(cfg);
+  REQUIRE_OK(made);
+  Controller& ctl = **made;
+  auto pid = ctl.create_project(root / "B.valtz", "bind");
+  REQUIRE_OK(pid);
+  REQUIRE(write_png(root / "red.png", 16, 16, {0xff, 0, 0, 0xff}));
+  REQUIRE(write_png(root / "blue.png", 16, 16, {0, 0, 0xff, 0xff}));
+  auto red = import_and_wait(ctl, *pid, root / "red.png");
+  auto blue = import_and_wait(ctl, *pid, root / "blue.png");
+  REQUIRE(red && blue);
+  auto words = ctl.capture_prompt(*pid, "<valtz_ref_img_0> beside "
+                                  "<valtz_ref_img_1>", {}, {},
+                                  std::nullopt, "");
+  REQUIRE_OK(words);
+  auto op = [&](Json req) { return ctl.generate_node_op(*pid, req); };
+  project::Project* p = ctl.project(*pid);
+
+  // Bound: the prompt and its pictures in order, a prompt of its own.
+  auto bind = op({{"action", "add"}, {"target", "bind"},
+                  {"assets", {words->str(), red->str(), blue->str()}}});
+  REQUIRE_OK(bind);
+  const std::string bid = (*bind)["node"]["id"].get<std::string>();
+  auto ran = op({{"action", "start"}, {"node", bid}});
+  REQUIRE_OK(ran);
+  const auto bound = AssetId::parse((*ran)["asset"].get<std::string>());
+  REQUIRE(bound.has_value());
+  CHECK(Controller::is_prompt(*p->asset(*bound)));
+  CHECK(*p->read_text(*bound) == *p->read_text(*words));
+  CHECK(ctl.bound_references(*pid, *bound) ==
+        std::vector<AssetId>({*red, *blue}));
+  CHECK(ctl.bound_references(*pid, *words).empty());
+
+  // A generation given it: its row the references, not to be changed.
+  auto gen = op({{"action", "add"}, {"target", "image"},
+                 {"assets", {bound->str()}}});
+  REQUIRE_OK(gen);
+  const std::string gid = (*gen)["node"]["id"].get<std::string>();
+  CHECK((*gen)["node"]["refs"] ==
+        Json::array({red->str(), blue->str()}));
+  CHECK(jget((*gen)["node"], "bound", false));
+  auto more = op({{"action", "link"}, {"node", gid},
+                  {"asset", red->str()}});
+  REQUIRE(!more.ok());
+  CHECK(more.error().key == msg::kGenerateBoundRow.key);
+  CHECK(!op({{"action", "unlink"}, {"node", gid},
+             {"asset", blue->str()}}).ok());
+  CHECK(!op({{"action", "order"}, {"node", gid},
+             {"refs", {blue->str(), red->str()}}}).ok());
+  // The prompt unlinked: its references with it.
+  auto off = op({{"action", "unlink"}, {"node", gid},
+                 {"asset", bound->str()}});
+  REQUIRE_OK(off);
+  CHECK((*off)["node"]["refs"].empty());
+
+  // An enhancement takes a prompt alone, and needs one to run.
+  auto enh = op({{"action", "add"}, {"target", "enhance"}});
+  REQUIRE_OK(enh);
+  const std::string eid = (*enh)["node"]["id"].get<std::string>();
+  auto pic = op({{"action", "link"}, {"node", eid},
+                 {"asset", red->str()}});
+  REQUIRE(!pic.ok());
+  CHECK(pic.error().key == msg::kGenerateTakesPrompt.key);
+  auto none = op({{"action", "start"}, {"node", eid}});
+  REQUIRE(!none.ok());
+  CHECK(none.error().key == msg::kGenerateNeedsPrompt.key);
+  REQUIRE_OK(op({{"action", "link"}, {"node", eid},
+                 {"asset", bound->str()}}));
+  REQUIRE_OK(op({{"action", "set"}, {"node", eid},
+                 {"settings", {{"for", "video"}}}}));
+  auto nodes = ctl.generate_nodes(*pid);
+  REQUIRE_OK(nodes);
+  for (const auto& n : *nodes) {
+    if (n["id"] == eid) {
+      CHECK(n["for"] == "video");
+      CHECK(n["refs"] == Json::array({red->str(), blue->str()}));
+    }
+  }
+}
+
 TEST(composition, a_generate_node_is_set_up_linked_and_started)
 {
   auto root = test::temp_dir("gen-node");
@@ -9752,6 +10575,111 @@ TEST(composition, a_still_on_a_timeline_runs_a_second)
   REQUIRE_OK(m3);
   CHECK(*m3 != *m1);
   CHECK(time_of(*m3).offset == 90);
+}
+
+// A TIMELINE'S FRAME RATE set at any time (DESIGN §6a): what it holds
+// keeps its place in SECONDS -- a layer's start and set length, its keyed
+// tracks from its start, the timeline's set length, all counted again to
+// the nearest frame at the new rate; a layer elsewhere showing it keeps
+// its marks at the old rate; the project's carries the output's rate. A
+// timeline of pictures alone, at 1 to 240 fps; one command.
+TEST(composition, a_timelines_frame_rate_is_set_its_layers_kept_in_time)
+{
+  Bench b("comp-rate");
+  REQUIRE(b.ok());
+  Controller& ctl = *b.ctl;
+  const ProjectId pid = b.pid;
+  auto red = b.png("red.png", 16, 16, {0xff, 0, 0, 0xff});
+  REQUIRE(red);
+  auto tl = ctl.create_composition(pid, project::AssetClass::Composition,
+                                   {16, 16}, {24, 1}, "edit");
+  REQUIRE_OK(tl);
+  // A second from 2 s in, keyed at its start and half a second on.
+  auto in = ctl.instantiate(pid, *red, *tl, std::nullopt, 48);
+  REQUIRE_OK(in);
+  const std::string l = in->second;
+  const auto now = [&] { return *b.p().asset(*tl); };
+  const auto layer = [&] {
+    for (const auto& x : now().layers) {
+      if (x.id == l) { return x; }
+    }
+    return project::Layer{};
+  };
+  project::LayerTime t = layer().time;
+  t.offset = 48;
+  t.duration = 24;
+  REQUIRE_OK(ctl.set_layer_time(pid, *tl, l, t));
+  media::KeyedAdjustments look;
+  look.keys = {{0, media::Adjustments{}}, {12, media::Adjustments{}}};
+  look.keys[1].value.exposure = 1;
+  REQUIRE_OK(ctl.set_adjustment_keys(pid, *tl, look, l));
+  media::KeyedCrop crop;
+  crop.place.keys = {{0, media::Crop{}}, {12, media::Crop{}}};
+  crop.place.keys[1].value.scale_x = 0.5;
+  REQUIRE_OK(ctl.set_crop_keys(pid, *tl, crop, l));
+  REQUIRE_OK(ctl.set_timeline(pid, *tl, 96));
+  // Shown in another timeline, its seconds 1-3 marked.
+  auto outer = ctl.create_composition(
+      pid, project::AssetClass::Composition, {16, 16}, {24, 1}, "outer");
+  REQUIRE_OK(outer);
+  auto shown = ctl.instantiate(pid, *tl, *outer);
+  REQUIRE_OK(shown);
+  project::LayerTime ot;
+  ot.in = 24;
+  ot.out = 72;
+  REQUIRE_OK(ctl.set_layer_time(pid, *outer, shown->second, ot));
+  const auto frames = [](const auto& k) {
+    std::vector<std::int64_t> f;
+    for (const auto& key : k.keys) {
+      f.push_back(key.frame);
+    }
+    return f;
+  };
+  using F = std::vector<std::int64_t>;
+
+  // At 25 fps: 2 s in, a second long, keyed at 0 and 0.5 s (12.5: 13),
+  // 4 s in all; the outer layer's marks still 1-3 s at 24.
+  REQUIRE_OK(ctl.set_composition_rate(pid, *tl, {25, 1}));
+  CHECK(now().rate == Rational(25, 1));
+  CHECK(layer().time.offset == 50 && layer().time.duration == 25);
+  CHECK(now().timeline_frames == 100);
+  const auto ak = Controller::adjustment_keys_of(now(), l);
+  CHECK(frames(ak) == F({0, 13}) && ak.rate == Rational(25, 1));
+  CHECK(ak.at(13).exposure == 1);
+  CHECK(frames(Controller::crop_keys_of(now(), l).place) == F({0, 13}));
+  for (const auto& x : b.p().asset(*outer)->layers) {
+    if (x.id == shown->second) {
+      CHECK(x.time.rate == Rational(24, 1));
+      CHECK(x.time.in == 24 && x.time.out == 72);
+    }
+  }
+  // NTSC: 2 s at 29.97 is 59.94 -- 60.
+  REQUIRE_OK(ctl.set_composition_rate(pid, *tl, {30000, 1001}));
+  CHECK(layer().time.offset == 60);
+  // Undone a step at a time: back at 25, then 24 as it was.
+  REQUIRE_OK(ctl.undo(pid));
+  CHECK(now().rate == Rational(25, 1) && layer().time.offset == 50);
+  REQUIRE_OK(ctl.undo(pid));
+  CHECK(now().rate == Rational(24, 1) && layer().time.offset == 48);
+  CHECK(frames(Controller::adjustment_keys_of(now(), l)) == F({0, 12}));
+
+  // The project's: the output's rate with it.
+  REQUIRE_OK(ctl.set_project_composition(pid, *tl));
+  REQUIRE_OK(ctl.set_composition_rate(pid, *tl, {25, 1}));
+  CHECK(ctl.project_output(pid)->fps == Rational(25, 1));
+  // Refused: a sound's (its marks are milliseconds), a still, past 240.
+  auto sound = ctl.create_composition(
+      pid, project::AssetClass::Composition, {0, 0}, {0, 1}, "sound");
+  REQUIRE_OK(sound);
+  auto s1 = ctl.set_composition_rate(pid, *sound, {25, 1});
+  CHECK(!s1.ok() && s1.error().key == msg::kRateNeedsTimeline.key);
+  auto still = ctl.create_composition(pid, project::AssetClass::Still,
+                                      {16, 16}, {0, 1}, "still");
+  REQUIRE_OK(still);
+  CHECK(!ctl.set_composition_rate(pid, *still, {25, 1}).ok());
+  auto fast = ctl.set_composition_rate(pid, *tl, {500, 1});
+  CHECK(!fast.ok() && fast.error().key == msg::kRateOutOfRange.key);
+  CHECK(!ctl.set_composition_rate(pid, *tl, {0, 1}).ok());
 }
 
 TEST(composition, a_layers_key_moves_on_every_track)
@@ -10812,6 +11740,52 @@ TEST(controller, job_timing_estimates_and_records)
   w.note({{"phase", "denoise"}, {"estimate", 0.0}}, 10);
   w.note({{"phase", "denoise"}, {"estimate", 0.2}}, 20);
   CHECK(near(w.left(20), 40));
+
+  // A CLIP REFINED IN ITS OWN DENOISE (MAGI-2's): its preview's 20
+  // steps at 64.4 s each, then 5 refine steps. With no prior the refine
+  // is the preview's pace x the catalog's cost (3.5 preview steps a
+  // refine step at 1920 x 1088) x its steps: 1127 s, not 5 preview
+  // steps' 322.
+  const double hd = 1920.0 * 1088.0;
+  auto preview = [&](JobTiming& m) {
+    m.note({{"phase", "denoise"}, {"estimate", 0.0}, {"steps", 20},
+            {"refine_steps", 5}}, 10);
+    m.note({{"phase", "denoise"}, {"estimate", 0.25}, {"rate", 1 / 1288.0},
+            {"steps", 20}, {"refine_steps", 5}}, 10 + 322);
+  };
+  JobTiming m(0, Json(), hd * 125, 125);
+  m.set_refine_cost(3.5, hd);
+  preview(m);
+  CHECK(near(m.left(332), 0.75 * 1288 + 64.4 * 3.5 * 5));
+  // Refining, before its own count is paced: as priced.
+  m.note({{"phase", "refine"}, {"estimate", 0.0}, {"steps", 5},
+          {"refine_steps", 5}}, 1298);
+  CHECK(near(m.left(1298), 64.4 * 3.5 * 5));
+  const Json mr = m.record(2400);
+  CHECK(mr["steps"] == 20 && mr["refine_steps"] == 5);
+  // A refined prior's own cost wins over the catalog's: its refine at 4
+  // preview steps a step there (1000 s / 5 against 1000 / 20), at half
+  // this clip's area -- so 8 here.
+  Json pr = {{"phases", {{"denoise", 1000.0}, {"refine", 1000.0}}},
+             {"steps", 20}, {"refine_steps", 5}, {"volume", hd / 2 * 125},
+             {"frames", 125}};
+  JobTiming q(0, pr, hd * 125, 125);
+  q.set_refine_cost(3.5, hd);
+  preview(q);
+  CHECK(near(q.left(332), 0.75 * 1288 + 64.4 * 8 * 5));
+  // A prior made at the preview's size (no refine): priced all the same,
+  // after the rest of the prior's sequence.
+  Json flat = {{"phases", {{"denoise", 500.0}, {"decode", 10.0}}},
+               {"sequence", Json::array({Json::array({"prepare", 5.0}),
+                                         Json::array({"denoise", 500.0}),
+                                         Json::array({"decode", 10.0})})},
+               {"volume", 896.0 * 512 * 125}, {"frames", 125}};
+  JobTiming f(0, flat, hd * 125, 125);
+  f.set_refine_cost(3.5, hd);
+  f.note({{"phase", "prepare"}}, 0);
+  preview(f);
+  const double dec = 10.0 * hd / (896.0 * 512);
+  CHECK(near(f.left(332), 0.75 * 1288 + dec + 64.4 * 3.5 * 5));
 
   // Kept with the version it made.
   project::AssetVersion v;
@@ -12570,8 +13544,8 @@ TEST(controller, a_turbo_loras_version_is_chosen_or_the_newest_here)
     fs::create_directories(file.parent_path());
     std::ofstream(file) << "w";
   };
-  for (const char* f : {"MiniMaxAI/MiniMax-H3/FL2VA/model.safetensors",
-                        "MiniMaxAI/MiniMax-H3/Ref2VA/model.safetensors"}) {
+  for (const char* f : {H3_WHOLE_FILES("FL2VA"),
+                        H3_WHOLE_FILES("Ref2VA")}) {
     put(root / "models" / f);
   }
   put(lx / "minimax_h3_fl2v_turbo_4step_v1.2_768p_bf16.safetensors");
@@ -12713,8 +13687,8 @@ TEST(controller, a_clip_opens_and_ends_on_pictures)
 {
   auto root = test::temp_dir("first-last");
   for (const char* f :
-       {"MiniMaxAI/MiniMax-H3/FL2VA/model.safetensors",
-        "MiniMaxAI/MiniMax-H3/Ref2VA/model.safetensors",
+       {H3_WHOLE_FILES("FL2VA"),
+        H3_WHOLE_FILES("Ref2VA"),
         "lightx2v/Minimax-h3-Turbo/"
         "minimax_h3_fl2v_turbo_8step_v1.0_768p_bf16.safetensors",
         "lightx2v/Minimax-h3-Turbo/"
@@ -12907,7 +13881,9 @@ TEST(controller, ref2va_alone_makes_a_clip_from_words)
     fs::create_directories(file.parent_path());
     std::ofstream(file) << "w";
   };
-  install("MiniMaxAI/MiniMax-H3/Ref2VA/model.safetensors");
+  for (const char* f : {H3_WHOLE_FILES("Ref2VA")}) {
+    install(f);
+  }
   install("lightx2v/Minimax-h3-Turbo/"
           "minimax_h3_ref2v_turbo_8step_v1.0_768p_bf16.safetensors");
   ControllerConfig cfg;
@@ -12972,7 +13948,9 @@ TEST(controller, ref2va_alone_makes_a_clip_from_words)
     CHECK(r.error().key == msg::kVideoStartsFromPicture.key);
   }
   // FL2VA here too: Auto's clip from words is FL2VA's again.
-  install("MiniMaxAI/MiniMax-H3/FL2VA/model.safetensors");
+  for (const char* f : {H3_WHOLE_FILES("FL2VA")}) {
+    install(f);
+  }
   install("lightx2v/Minimax-h3-Turbo/"
           "minimax_h3_fl2v_turbo_8step_v1.0_768p_bf16.safetensors");
   auto both = Controller::create(cfg);
@@ -12993,8 +13971,12 @@ TEST(controller, a_clip_is_as_long_as_asked)
     fs::create_directories(file.parent_path());
     std::ofstream(file) << "w";
   };
-  install("MiniMaxAI/MiniMax-H3/FL2VA/model.safetensors");
-  install("MiniMaxAI/MiniMax-H3/Ref2VA/model.safetensors");
+  for (const char* f : {H3_WHOLE_FILES("FL2VA")}) {
+    install(f);
+  }
+  for (const char* f : {H3_WHOLE_FILES("Ref2VA")}) {
+    install(f);
+  }
   install("lightx2v/Minimax-h3-Turbo/"
           "minimax_h3_fl2v_turbo_8step_v1.0_768p_bf16.safetensors");
   install("lightx2v/Minimax-h3-Turbo/"
@@ -13073,7 +14055,9 @@ struct RegenBench {
       fs::create_directories(file.parent_path());
       std::ofstream(file) << "w";
     };
-    install("MiniMaxAI/MiniMax-H3/FL2VA/model.safetensors");
+    for (const char* f : {H3_WHOLE_FILES("FL2VA")}) {
+    install(f);
+  }
     install("lightx2v/Minimax-h3-Turbo/"
             "minimax_h3_fl2v_turbo_8step_v1.0_768p_bf16.safetensors");
     // Fast's 4-step, for a clip made at each preference.
@@ -13091,7 +14075,9 @@ struct RegenBench {
               "model.safetensors");
     }
     if (ref2va) {
-      install("MiniMaxAI/MiniMax-H3/Ref2VA/model.safetensors");
+      for (const char* f : {H3_WHOLE_FILES("Ref2VA")}) {
+    install(f);
+  }
       install("lightx2v/Minimax-h3-Turbo/"
               "minimax_h3_ref2v_turbo_8step_v1.0_768p_bf16.safetensors");
     }
@@ -13277,8 +14263,18 @@ TEST(controller, magi2_makes_a_clip_at_its_own_rate)
         "token");
   CHECK(!s->params.contains("lora"));
   CHECK(!s->params.contains("draft"));
-  // Custom offers no weights of one's own for it, nor a live preview
-  // (no TAE); its own knobs, declared.
+  CHECK(s->model.preview.empty());   // no TAE here
+  // taew2_2 here: its live preview (Wan 2.2's latent, MAGI-2's).
+  const fs::path tae = b.root / "models/madebyollin/taehv/taew2_2.safetensors";
+  fs::create_directories(tae.parent_path());
+  std::ofstream(tae) << "w";
+  b.ctl->rescan_models();
+  REQUIRE_OK(b.ctl->generate_video(req));
+  const engine::JobSpec* sp = b.job(engine::kOpGenerateVideo, 2);
+  REQUIRE(sp != nullptr);
+  CHECK(sp->model.preview.filename() == "taew2_2.safetensors");
+  // Custom offers no weights of one's own for it; Live Preview, its TAE
+  // (taew2_2) named; its own knobs, declared.
   auto opts = b.ctl->tuning("magi2-preview", "balanced", false,
                             Json::object());
   REQUIRE_OK(opts);
@@ -13287,7 +14283,8 @@ TEST(controller, magi2_makes_a_clip_at_its_own_rate)
     keys.insert(o["key"].get<std::string>());
   }
   CHECK(!keys.contains("loras") && !keys.contains("dits") &&
-        !keys.contains("vaes") && !keys.contains("preview"));
+        !keys.contains("vaes"));
+  CHECK(keys.contains("preview"));
   CHECK(keys.contains("video_guidance") && keys.contains("refine_steps") &&
         keys.contains("shift"));
 }
@@ -14997,6 +15994,9 @@ public:
     std::vector<std::vector<std::string>>         offered;
     // A model that sees pictures (the view tools then show them).
     bool                                          sees = false;
+    // The catalog model it stands for, by name (describe's "model": what
+    // the tools read its vision tower from); "" none.
+    std::string                                   model;
     // COMPACTION: its context (0: not said) -- set at turn `shrink_at`
     // so that turn's conversation is 88% of it; the notes it writes when
     // asked for them; turn `overflow_at` refused as too long, once.
@@ -15010,7 +16010,15 @@ public:
   };
   explicit ScriptedBackend(std::shared_ptr<Shared> s) : _s(std::move(s)) {}
 
-  Json describe() const override { return {{"kind", "test"}}; }
+  Json
+  describe() const override
+  {
+    Json d = {{"kind", "test"}};
+    if (!_s->model.empty()) {
+      d["model"] = _s->model;
+    }
+    return d;
+  }
   bool sees() const override { return _s->sees; }
   std::int64_t
   context_tokens() const override
@@ -15574,6 +16582,80 @@ TEST(agent, a_picture_is_cut_to_a_shape_by_a_mask)
   REQUIRE_OK(ctl.flatten(*pid, *page, flat));
   CHECK(pixel_at(flat, 32, 40)[0] > 200);
   CHECK(pixel_at(flat, 1, 62)[3] < 10);
+  REQUIRE_OK(ctl.agent_stop(*id));
+}
+
+// The agent's OWN EYES: on a model whose vision tower is a download of
+// its own (DeepSeek V4.1's GGUF), a look says it cannot see and names the
+// tower -- which it downloads itself, unasked, no approval: the plan is
+// the tower alone, on the model here.
+TEST(agent, a_blind_agent_downloads_its_own_eyes)
+{
+  auto root = test::temp_dir("agent-eyes");
+  const fs::path models = root / "models";
+  const fs::path g = models / "AtomicChat" /
+                     "DeepSeek-V4.1-Flash-1017-Uncensored-GSQ-RCO-GGUF";
+  fs::create_directories(g);
+  for (int i = 1; i <= 4; ++i) {
+    std::ofstream(g / std::format("DeepSeek-V4.1-Flash-1017-GSQ-RCO-"
+                                  "IQ2_XXS-0000{}-of-00004.gguf", i))
+        << "GGUF";
+  }
+  const fs::path ng = models / "ISTA-DASLab" /
+                      "DeepSeek-V4.1-Flash-1017-GSQ-RCO-GGUF";
+  fs::create_directories(ng);
+  std::ofstream(ng / "DeepSeek-V4.1-Flash-Engram-IQ4_NL.gguf") << "GGUF";
+  auto script = std::make_shared<ScriptedBackend::Shared>();
+  ControllerConfig cfg;
+  cfg.support_root = root / "support";
+  cfg.model_roots = {models};
+  cfg.with_engine = false;
+  cfg.extensions = false;
+  HeldEngine* engine = nullptr;
+  cfg.engine_factory = [&engine] {
+    auto e = std::make_unique<HeldEngine>();
+    engine = e.get();
+    return std::unique_ptr<engine::Engine>(std::move(e));
+  };
+  cfg.agent_backend = [script] {
+    return std::unique_ptr<agent::Backend>(
+        std::make_unique<ScriptedBackend>(script));
+  };
+  auto made = Controller::create(cfg);
+  REQUIRE_OK(made);
+  Controller& ctl = **made;
+  const auto* m = ctl.catalog().find("deepseek-v4.1-flash-iq2xxs");
+  REQUIRE(m != nullptr);
+  script->model = m->name;
+  auto pid = ctl.create_project(root / "E.valtz", "eyes");
+  REQUIRE_OK(pid);
+  REQUIRE(write_png(root / "red.png", 48, 32, {0xff, 0, 0, 0xff}));
+  auto red = import_and_wait(ctl, *pid, root / "red.png");
+  REQUIRE(red.has_value());
+  script->replies = {
+      {call("view_asset", {{"asset", red->str()}})},
+      {call("download_model", {{"model", "deepseek-v4.1-flash-vision"}})},
+      {call("view_asset", {{"asset", red->str()}})}};
+  AgentRequest req;
+  req.project = *pid;
+  req.prompt = "What is in the picture I imported?";
+  req.review = false;
+  auto id = ctl.agent_start(req);
+  REQUIRE_OK(id);
+  const Json st = agent_wait(ctl, *id, "done");
+  const Json steps = jget(st, "steps", Json::array());
+  REQUIRE(steps.size() == 3);
+  auto result = [&](int i) { return jget(steps[i], "result", Json()); };
+  const auto note = jget<std::string>(result(0), "note", "");
+  CHECK(note.find("download_model \"deepseek-v4.1-flash-vision\"") !=
+        std::string::npos);
+  CHECK(!jget(result(1), "needs_approval", false));
+  const Json got = jget(result(1), "downloading", Json::array());
+  REQUIRE(got.size() == 1);
+  CHECK(got[0]["model"] == "deepseek-v4.1-flash-vision");
+  // On its way: said so, not asked for again.
+  CHECK(jget<std::string>(result(2), "note", "").find("is downloading") !=
+        std::string::npos);
   REQUIRE_OK(ctl.agent_stop(*id));
 }
 
@@ -17144,7 +18226,7 @@ TEST(agent, the_enhancer_writes_and_the_agent_reads_it)
     fake_pipeline(models / "Qwen" / "Qwen-Image-2.1", "QwenImage21Pipeline",
                   "QwenImage21Transformer2DModel");
     for (const char* f :
-         {"MiniMaxAI/MiniMax-H3/FL2VA/model.safetensors",
+         {H3_WHOLE_FILES("FL2VA"),
           "lightx2v/Minimax-h3-Turbo/"
           "minimax_h3_fl2v_turbo_8step_v1.0_768p_bf16.safetensors"}) {
       fs::create_directories((models / f).parent_path());
@@ -17279,6 +18361,190 @@ TEST(agent, the_enhancer_writes_and_the_agent_reads_it)
   st = agent_wait(ctl, *id, "done");
   CHECK(jget<std::string>(st, "state", "") == "done");
   REQUIRE_OK(ctl.agent_stop(*id));
+}
+
+// ENHANCE BY THE CLIENT (DESIGN §9e): an MCP client's enhance_prompt is
+// a BRIEF -- the chosen model's prompt-writing skill whole, the task with
+// the skill's place marked, no chat on the helper -- its reply read by
+// apply_enhancement as the helper's is, back in the tool's fields; each
+// model's skill a resource and prompt_skill's; Valtz Server set to the
+// helper, the helper writes it.
+TEST(agent, a_client_writes_the_prompt_by_the_models_skill)
+{
+  auto root = test::temp_dir("agent-brief");
+  const fs::path models = root / "models";
+  {
+    const fs::path helper = models / "mlx-community" / "Qwen3.5-9B-OptiQ-4bit";
+    fs::create_directories(helper);
+    std::ofstream(helper / "config.json") << "{}";
+    std::ofstream(helper / "model.safetensors") << "w";
+    fake_pipeline(models / "Qwen" / "Qwen-Image-2.1", "QwenImage21Pipeline",
+                  "QwenImage21Transformer2DModel");
+  }
+  ControllerConfig cfg;
+  cfg.support_root = root / "support";
+  cfg.model_roots = {models};
+  cfg.with_engine = false;
+  cfg.extensions = false;
+  HeldEngine* engine = nullptr;
+  cfg.engine_factory = [&engine] {
+    auto e = std::make_unique<HeldEngine>();
+    engine = e.get();
+    return std::unique_ptr<engine::Engine>(std::move(e));
+  };
+  auto made = Controller::create(cfg);
+  REQUIRE_OK(made);
+  REQUIRE(engine != nullptr);
+  Controller& ctl = **made;
+  auto pid = ctl.create_project(root / "B.valtz", "brief");
+  REQUIRE_OK(pid);
+  REQUIRE(write_png(root / "day.png", 64, 48, {0x80, 0xb0, 0xe0, 0xff}));
+  auto day = import_and_wait(ctl, *pid, root / "day.png");
+  REQUIRE(day);
+  ctl.serve_front_project(*pid);
+  REQUIRE_OK(ctl.serve_open({{"mcp", true}, {"port", 0}}));
+  int port = jget(ctl.serve_state(), "port", 0);
+  const std::string token =
+      jget<std::string>(ctl.serve_settings(), "token", "");
+  serve::Headers h = {{"Authorization", "Bearer " + token},
+                      {"Content-Type", "application/json"}};
+  int n = 0;
+  auto rpc = [&](const std::string& method, const Json& params) {
+    auto r = serve::http_call("127.0.0.1", port, "POST", "/mcp", h,
+                              to_text(Json{{"jsonrpc", "2.0"}, {"id", ++n},
+                                           {"method", method},
+                                           {"params", params}}));
+    if (!r.ok() || r->status != 200) {
+      return Json();
+    }
+    if (method == "initialize") {
+      h["Mcp-Session-Id"] = r->headers["mcp-session-id"];
+    }
+    return jget(Json::parse(r->body), "result", Json());
+  };
+  auto tool = [&](const std::string& name, const Json& args, int* pics) {
+    const Json r = rpc("tools/call", {{"name", name}, {"arguments", args}});
+    const Json content = jget(r, "content", Json::array());
+    if (pics) {
+      *pics = 0;
+      for (const auto& c : content) {
+        *pics += jget<std::string>(c, "type", "") == "image";
+      }
+    }
+    if (content.empty() || jget(r, "isError", false)) {
+      return Json{{"error", content.empty() ? Json("") : content[0]}};
+    }
+    return Json::parse(jget<std::string>(content[0], "text", "{}"));
+  };
+  const Json init = rpc("initialize",
+                        {{"protocolVersion", "2025-06-18"},
+                         {"clientInfo", {{"name", "claude-code"}}}});
+  CHECK(jget<std::string>(init, "instructions", "")
+            .find("Prompts are yours to write") != std::string::npos);
+
+  // The skills as resources: Qwen-Image 2.1's, generating and editing.
+  const Json res = jget(rpc("resources/list", Json::object()), "resources",
+                        Json::array());
+  bool t2i = false, edit = false;
+  for (const auto& r : res) {
+    t2i = t2i || r["uri"] == "valtz://prompt-skill/qwen-image-2.1/generate";
+    edit = edit || r["uri"] == "valtz://prompt-skill/qwen-image-2.1/edit";
+  }
+  CHECK(t2i && edit);
+  const Json read = rpc("resources/read",
+                        {{"uri", "valtz://prompt-skill/qwen-image-2.1/"
+                                 "generate"}});
+  const std::string skill_head = "You write prompts for Qwen-Image 2.1";
+  CHECK(jget<std::string>(jget(read, "contents", Json::array())[0], "text",
+                          "")
+            .starts_with(skill_head));
+  const Json ps = tool("prompt_skill",
+                       {{"model", "Qwen-Image 2.1"}, {"use", "edit"}},
+                       nullptr);
+  REQUIRE(jget(ps, "skills", Json::array()).size() == 1);
+  CHECK(ps["skills"][0]["skill"] == "qwen-image-2.1-edit");
+  CHECK(!jget<std::string>(ps["skills"][0], "text", "").empty());
+
+  // A picture's brief: its skill whole, the task with its place marked;
+  // no chat sent.
+  const Json b = tool("enhance_prompt",
+                      {{"idea", "a harbour at dawn"},
+                       {"model", "qwen-image-2.1"}},
+                      nullptr);
+  const std::string brief = jget<std::string>(b, "brief", "");
+  REQUIRE(!brief.empty());
+  CHECK(jget<std::string>(jget(b, "skill", Json()), "name", "") ==
+        "qwen-image-2.1-t2i");
+  CHECK(jget<std::string>(jget(b, "skill", Json()), "text", "")
+            .starts_with(skill_head));
+  const std::string task = jget<std::string>(b, "task", "");
+  CHECK(task.find("\"qwen-image-2.1-t2i\" goes here") != std::string::npos);
+  CHECK(task.find(skill_head) == std::string::npos);
+  CHECK(task.find("a harbour at dawn") != std::string::npos);
+  CHECK(engine->held_of(engine::kOpChat).empty());
+  // The reply read as the helper's: the prompt in generate_image's field.
+  const Json w = tool("apply_enhancement",
+                      {{"brief", brief},
+                       {"reply", "Here it is:\n" +
+                                     Json{{"prompt", "A quiet harbour at "
+                                                     "dawn, mist on the "
+                                                     "water"}}
+                                         .dump()}},
+                      nullptr);
+  CHECK(jget<std::string>(w, "prompt", "") ==
+        "A quiet harbour at dawn, mist on the water");
+  CHECK(jget<std::string>(w, "written_for", "") == "Qwen-Image 2.1");
+  CHECK(jget<std::string>(w, "review", "").find("generate_image") !=
+        std::string::npos);
+  // An edit's: its picture shown, named back in the tool's names.
+  int pics = 0;
+  const Json e = tool("enhance_prompt",
+                      {{"idea", "<Picture 1> at night"},
+                       {"base", day->str()}},
+                      &pics);
+  CHECK(pics == 1);
+  CHECK(jget<std::string>(jget(e, "skill", Json()), "name", "") ==
+        "qwen-image-2.1-edit");
+  const Json we = tool("apply_enhancement",
+                       {{"brief", jget<std::string>(e, "brief", "")},
+                        {"reply", Json{{"rewritten_prompt",
+                                        "Turn <image1> into night"}}
+                                      .dump()}},
+                       nullptr);
+  CHECK(jget<std::string>(we, "prompt", "") == "Turn <Picture 1> into night");
+  // A reply not in the task's form, and a brief not known: refused.
+  CHECK(tool("apply_enhancement", {{"brief", brief}, {"reply", "nope"}},
+             nullptr)
+            .contains("error"));
+  CHECK(tool("apply_enhancement", {{"brief", "brief-x"}, {"reply", "{}"}},
+             nullptr)
+            .contains("error"));
+
+  // Valtz Server set to the helper: a new client's enhance is its chat.
+  ctl.serve_close();
+  REQUIRE_OK(ctl.serve_open({{"mcp", true}, {"port", 0},
+                             {"mcp_enhance", "helper"}}));
+  port = jget(ctl.serve_state(), "port", 0);
+  h.erase("Mcp-Session-Id");
+  rpc("initialize", {{"protocolVersion", "2025-06-18"},
+                     {"clientInfo", {{"name", "codex"}}}});
+  std::thread asked([&] {
+    (void)tool("enhance_prompt", {{"idea", "a lighthouse"},
+                                  {"model", "qwen-image-2.1"}},
+               nullptr);
+  });
+  std::vector<JobId> chats;
+  for (int i = 0; i < 500 && chats.empty(); ++i) {
+    chats = engine->held_of(engine::kOpChat);
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  CHECK(chats.size() == 1);
+  if (!chats.empty()) {
+    engine->turn(chats[0], {{"text", Json{{"prompt", "A lighthouse"}}
+                                          .dump()}});
+  }
+  asked.join();
+  ctl.serve_close();
 }
 
 // A SONG SEPARATED for the agent (separate_sound): one task in the
@@ -17527,7 +18793,13 @@ TEST(agent, a_model_is_listed_and_chosen_by_name)
   CHECK(jget(flux3, "max_side", 0) == 4096);
   CHECK(!jget<std::string>(flux3, "about", "").empty());
   const Json absent = jget(pics, "not_downloaded", Json::array());
-  CHECK(std::ranges::find(absent, Json("Z-Image Turbo")) != absent.end());
+  const auto named = [](const Json& list, const char* name) {
+    return std::ranges::any_of(list, [&](const Json& x) {
+      return jget<std::string>(x, "name", "") == name &&
+             !jget<std::string>(x, "id", "").empty();
+    });
+  };
+  CHECK(named(absent, "Z-Image Turbo"));
   CHECK(listed(pics, "z-image-turbo").is_null());
   // "FLUX.3": the one model of pictures its name holds, run.
   CHECK(error(1).empty());
@@ -17545,7 +18817,7 @@ TEST(agent, a_model_is_listed_and_chosen_by_name)
   const Json music = result(3);
   CHECK(jget(listed(music, "minimax-music3"), "needs_lyrics", false));
   const Json no_song = jget(music, "not_downloaded", Json::array());
-  CHECK(std::ranges::find(no_song, Json("YuE2 3B")) != no_song.end());
+  CHECK(named(no_song, "YuE2 3B"));
   CHECK(error(4).empty());
   CHECK(jget<std::string>(result(4), "model", "") == "MiniMax-Music3");
   const auto songs = engine->held_of(engine::kOpGenerateAudio);
@@ -17554,7 +18826,7 @@ TEST(agent, a_model_is_listed_and_chosen_by_name)
   CHECK(engine->spec(songs[0])->model.id == "minimax-music3");
   // Not on this Mac: said so, with where it is downloaded.
   CHECK(error(5).find("YuE2 3B is not on this Mac") != std::string::npos);
-  CHECK(error(5).find("Settings > Capabilities") != std::string::npos);
+  CHECK(error(5).find("download_model") != std::string::npos);
   CHECK(error(6).find("the task is one of") != std::string::npos);
   // Every task at once.
   const Json every = jget(result(7), "tasks", Json::array());
@@ -17583,15 +18855,339 @@ TEST(agent, a_model_is_listed_and_chosen_by_name)
   REQUIRE_OK(ctl.agent_stop(*id));
 }
 
+// "Download YuE2": the agent downloads it -- with its VAE, what it needs --
+// beside the work, says how far, is told as it lands; a gated model, one
+// here, one named nothing are refused or said.
+TEST(agent, a_model_is_downloaded_at_the_persons_word)
+{
+  auto root = test::temp_dir("agent-downloads");
+  const fs::path models = root / "models";
+  fs::create_directories(models / "krea" / "Krea-2-Turbo");
+  std::ofstream(models / "krea" / "Krea-2-Turbo" / "model.safetensors")
+      << "w";
+  auto script = std::make_shared<ScriptedBackend::Shared>();
+  ControllerConfig cfg;
+  cfg.support_root = root / "support";
+  cfg.model_roots = {models};
+  cfg.with_engine = false;
+  cfg.extensions = false;
+  HeldEngine* engine = nullptr;
+  cfg.engine_factory = [&engine] {
+    auto e = std::make_unique<HeldEngine>();
+    engine = e.get();
+    return std::unique_ptr<engine::Engine>(std::move(e));
+  };
+  cfg.agent_backend = [script] {
+    return std::unique_ptr<agent::Backend>(
+        std::make_unique<ScriptedBackend>(script));
+  };
+  auto made = Controller::create(cfg);
+  REQUIRE_OK(made);
+  REQUIRE(engine != nullptr);
+  Controller& ctl = **made;
+  auto pid = ctl.create_project(root / "D.valtz", "downloads");
+  REQUIRE_OK(pid);
+  script->replies = {
+      {call("download_model", {{"model", "YuE2"}})},
+      {call("download_model", {{"model", "YuE2"}, {"approved", true}})},
+      {call("download_status", Json::object())},
+      {call("download_model", {{"model", "yue2-3b"}})},
+      {call("download_model", {{"model", "FLUX.2 klein 9B"}})},
+      {call("download_model", {{"model", "krea2-turbo"}})},
+      {call("download_model", {{"model", "no such model at all"}})},
+      {call("download_model", {{"model", "lfm3-vl-2b"}})},
+      {call("stop_download", {{"model", "lfm3"}, {"discard", true}})}};
+  AgentRequest req;
+  req.project = *pid;
+  req.prompt = "Download YuE2 and LFM3 for me";
+  req.review = false;
+  auto id = ctl.agent_start(req);
+  REQUIRE_OK(id);
+  Json st = agent_wait(ctl, *id, "done");
+  REQUIRE(jget<std::string>(st, "state", "") == "done");
+  const Json steps = jget(st, "steps", Json::array());
+  REQUIRE(steps.size() == 9);
+  auto result = [&](int i) { return jget(steps[i], "result", Json()); };
+  auto error = [&](int i) {
+    return jget<std::string>(steps[i], "error", "");
+  };
+  // Its VAE beside it: the person's to approve first, nothing coming.
+  CHECK(jget(result(0), "needs_approval", false));
+  CHECK(to_text(jget(jget(result(0), "plan", Json()), "to_download",
+                     Json())) == "[\"yue2-3b\",\"yue2-vae\"]");
+  // Approved: YuE2 and its VAE, two downloads beside the work.
+  const Json got = jget(result(1), "downloading", Json::array());
+  REQUIRE(got.size() == 2);
+  CHECK(jget<std::string>(got[0], "model", "") == "yue2-3b");
+  CHECK(jget<std::string>(got[1], "model", "") == "yue2-vae");
+  CHECK(ctl.downloading("yue2-3b"));
+  CHECK(ctl.downloading("yue2-vae"));
+  // How far: both listed.
+  CHECK(jget(result(2), "downloading", Json::array()).size() == 2);
+  // Asked again: on its way already.
+  CHECK(jget(result(3), "downloading", false));
+  // Gated: the person's, with their token.
+  CHECK(error(4).find("GATED") != std::string::npos);
+  CHECK(!ctl.downloading("flux2-klein-9b"));
+  // Here: said so.
+  CHECK(jget(result(5), "here", false));
+  CHECK(error(6).find("no model is named") != std::string::npos);
+  // LFM3 (nothing beside it: no approval asked) downloaded, then
+  // cancelled.
+  CHECK(error(7).empty());
+  CHECK(jget(result(7), "downloading", Json::array()).size() == 1);
+  CHECK(error(8).empty());
+  CHECK(jget(result(8), "cancelled", false));
+  CHECK(!ctl.downloading("lfm3-vl-2b"));
+
+  // YuE2's downloads land: told at the next turn.
+  for (const auto job : engine->held_of(engine::kOpFetchModel)) {
+    engine->end(job);
+  }
+  CHECK(!ctl.downloading("yue2-3b"));
+  script->replies = {{call("download_status", {{"model", "yue2"}})}};
+  REQUIRE_OK(ctl.agent_say(*id, "is it done?"));
+  for (int i = 0; i < 200; ++i) {
+    st = ctl.agent_state(*id);
+    if (jget(st, "steps", Json::array()).size() == 10 &&
+        jget<std::string>(st, "state", "") == "done") {
+      break;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  }
+  const Json later = jget(st, "steps", Json::array());
+  REQUIRE(later.size() == 10);
+  const Json ended = jget(jget(later[9], "result", Json()), "ended",
+                          Json::array());
+  REQUIRE(ended.size() == 1);
+  CHECK(jget<std::string>(ended[0], "state", "") == "landed");
+  {
+    std::lock_guard lk(script->mu);
+    bool told = false;
+    for (const auto& s : script->seen) {
+      for (const auto& m : s) {
+        if (m.role == "user" &&
+            m.content.find("\"downloaded\":\"YuE2 3B\"") !=
+                std::string::npos) {
+          told = true;
+        }
+      }
+    }
+    CHECK(told);
+  }
+}
+
+// A DOWNLOAD PLANNED whole (DESIGN §9b): "2K for MiniMax H3" -- FL2VA's
+// add-ons offer its two refiners, each on its base; the in-context one
+// chosen lists all it needs (HyperFlow, LMS Sharp, the latent upscaler;
+// Ref2VA here already), its extras (its fast decoder, the live preview,
+// Favor Fast's LoRA) and the other refiner; nothing comes down until the
+// person approves, then the whole of it with the extra they wanted.
+// VOSR 2.0 brings DINOv2, approved.
+TEST(agent, a_download_is_planned_whole_and_approved)
+{
+  auto root = test::temp_dir("agent-download-plan");
+  for (const char* f : {H3_WHOLE_FILES("Ref2VA")}) {
+    const fs::path file = root / "models" / f;
+    fs::create_directories(file.parent_path());
+    std::ofstream(file) << "w";
+  }
+  auto script = std::make_shared<ScriptedBackend::Shared>();
+  ControllerConfig cfg;
+  cfg.support_root = root / "support";
+  cfg.model_roots = {root / "models"};
+  cfg.with_engine = false;
+  cfg.extensions = false;
+  HeldEngine* engine = nullptr;
+  cfg.engine_factory = [&engine] {
+    auto e = std::make_unique<HeldEngine>();
+    engine = e.get();
+    return std::unique_ptr<engine::Engine>(std::move(e));
+  };
+  cfg.agent_backend = [script] {
+    return std::unique_ptr<agent::Backend>(
+        std::make_unique<ScriptedBackend>(script));
+  };
+  auto made = Controller::create(cfg);
+  REQUIRE_OK(made);
+  Controller& ctl = **made;
+  auto pid = ctl.create_project(root / "P.valtz", "plans");
+  REQUIRE_OK(pid);
+  const std::string ic = "open-h3-regenerate-2k-ic";
+  script->replies = {
+      {call("download_plan", {{"model", "MiniMax H3 FL2VA"}})},
+      {call("download_plan", {{"model", ic}})},
+      {call("download_model", {{"model", ic}})},
+      {call("download_model", {{"model", ic}, {"approved", true},
+                               {"with", Json::array({"open-h3-fast-vae-"
+                                                     "v2"})}})},
+      {call("download_model", {{"model", "VOSR 2.0"}})},
+      {call("download_model", {{"model", "VOSR 2.0"},
+                               {"approved", true}})}};
+  AgentRequest req;
+  req.project = *pid;
+  req.prompt = "Get me 2K for MiniMax H3, and VOSR 2.0";
+  req.review = false;
+  auto id = ctl.agent_start(req);
+  REQUIRE_OK(id);
+  const Json st = agent_wait(ctl, *id, "done");
+  REQUIRE(jget<std::string>(st, "state", "") == "done");
+  const Json steps = jget(st, "steps", Json::array());
+  REQUIRE(steps.size() == 6);
+  auto result = [&](int i) { return jget(steps[i], "result", Json()); };
+  auto ids_of = [](const Json& list, const char* key = "id") {
+    std::set<std::string> out;
+    for (const auto& e : list) {
+      out.insert(e.is_string() ? e.get<std::string>()
+                               : jget<std::string>(e, key, ""));
+    }
+    return out;
+  };
+  // The feature: one refiner of two, each on its base.
+  const Json add = jget(result(0), "add_ons", Json::array());
+  REQUIRE(add.size() == 1);
+  CHECK(jget<std::string>(add[0], "feature", "").find("2K") !=
+        std::string::npos);
+  const Json pick = jget(add[0], "choose_one", Json::array());
+  REQUIRE(pick.size() == 2);
+  CHECK(pick[0]["id"] == "open-h3-regenerate-2k");
+  CHECK(pick[0]["based_on"] == "MiniMax H3 FL2VA");
+  CHECK(pick[1]["id"] == ic);
+  CHECK(pick[1]["based_on"] == "MiniMax H3 Ref2VA");
+  // The in-context refiner's plan: all it needs, Ref2VA here.
+  const Json plan = result(1);
+  CHECK(!jget(plan, "ready", true));
+  const auto down = ids_of(jget(plan, "to_download", Json::array()));
+  CHECK(down == std::set<std::string>({ic, "minimax-h3-hyperflow",
+                                       "open-h3-ic-sharp",
+                                       "open-h3-latent-upscaler"}));
+  bool base_here = false;
+  for (const auto& n : jget(plan, "needs", Json::array())) {
+    base_here = base_here || (n["id"] == "minimax-h3-ref2va" &&
+                              n["state"] == "here");
+  }
+  CHECK(base_here);
+  const auto extra = ids_of(jget(plan, "optional", Json::array()));
+  CHECK(extra.contains("open-h3-fast-vae-v2"));
+  CHECK(extra.contains("taeh3"));
+  CHECK(to_text(jget(plan, "optional", Json())).find("Favor Fast") !=
+        std::string::npos);
+  CHECK(ids_of(jget(plan, "alternatives", Json::array()))
+            .contains("open-h3-regenerate-2k"));
+  // Asked: the person's to approve first, nothing coming.
+  CHECK(jget(result(2), "needs_approval", false));
+  CHECK(!result(2).contains("downloading"));
+  // Approved, with the fast decoder: the whole of it.
+  CHECK(ids_of(jget(result(3), "downloading", Json::array()), "model") ==
+        std::set<std::string>({ic, "minimax-h3-hyperflow", "open-h3-ic-sharp",
+                               "open-h3-latent-upscaler",
+                               "open-h3-fast-vae-v2"}));
+  CHECK(ctl.downloading("open-h3-latent-upscaler"));
+  // VOSR 2.0 brings DINOv2, once approved.
+  CHECK(ids_of(jget(jget(result(4), "plan", Json()), "to_download",
+                    Json::array())) ==
+        std::set<std::string>({"vosr", "dinov2-large"}));
+  CHECK(!result(4).contains("downloading"));
+  CHECK(ids_of(jget(result(5), "downloading", Json::array()), "model") ==
+        std::set<std::string>({"vosr", "dinov2-large"}));
+  REQUIRE_OK(ctl.agent_stop(*id));
+}
+
 // A SHOT on the model the person names: Ref2VA from the words alone, as
 // asked; FL2VA refused for a shot drawing on references, Ref2VA for one
 // opening on a picture, "H3" asked which -- each naming those that do.
+// MiniMax H3 at its least: the text encoder, the VAE and HyperFlow H3
+// Flash -- FL2VA its configuration alone. The agent is told so
+// (`configuration_only`, `runs_only_with`), and a shot on it turns Flash
+// on by itself (`runs_on_dit`) where it would have been refused.
+TEST(agent, a_shot_on_h3s_configuration_runs_on_the_dit_given)
+{
+  auto root = test::temp_dir("agent-h3-frame");
+  const std::string te = "MiniMaxAI/MiniMax-H3/text_encoder/";
+  for (const std::string& f :
+       {te + "model-00001-of-00014.safetensors", te + "config.json",
+        te + "chat_template.json", te + "merges.txt",
+        te + "preprocessor_config.json", te + "tokenizer_config.json",
+        te + "tokenizer.json", te + "video_preprocessor_config.json",
+        te + "vocab.json",
+        std::string("MiniMaxAI/MiniMax-H3/FL2VA/video_vae/source/"
+                    "model.safetensors"),
+        std::string("MiniMaxAI/MiniMax-H3/FL2VA/audio_vae/"
+                    "model.safetensors"),
+        std::string("VideoRebirthAI/hyperflow-h3-flash/"
+                    "fl2va_int8_convrot_comfyui/"
+                    "minimax_h3_fl2va_hyperflow_flash_14b-int8_convrot."
+                    "safetensors")}) {
+    const fs::path file = root / "models" / f;
+    fs::create_directories(file.parent_path());
+    std::ofstream(file) << "w";
+  }
+  auto script = std::make_shared<ScriptedBackend::Shared>();
+  ControllerConfig cfg;
+  cfg.support_root = root / "support";
+  cfg.model_roots = {root / "models"};
+  cfg.with_engine = false;
+  cfg.extensions = false;
+  HeldEngine* engine = nullptr;
+  cfg.engine_factory = [&engine] {
+    auto e = std::make_unique<HeldEngine>();
+    engine = e.get();
+    return std::unique_ptr<engine::Engine>(std::move(e));
+  };
+  cfg.agent_backend = [script] {
+    return std::unique_ptr<agent::Backend>(
+        std::make_unique<ScriptedBackend>(script));
+  };
+  auto made = Controller::create(cfg);
+  REQUIRE_OK(made);
+  Controller& ctl = **made;
+  auto pid = ctl.create_project(root / "S.valtz", "shot");
+  REQUIRE_OK(pid);
+  const Json words = "[Shot 1] A fox trots through snow at dawn.";
+  script->replies = {
+      {call("list_models", {{"task", "shot"}})},
+      {call("generate_video", {{"description", words}, {"seconds", 2}})},
+      {call("download_plan", {{"model", "Pika H3 Flex adapter (FL2VA)"}})}};
+  AgentRequest req;
+  req.project = *pid;
+  req.prompt = "A shot of a fox";
+  req.review = false;
+  auto id = ctl.agent_start(req);
+  REQUIRE_OK(id);
+  Json st = agent_wait(ctl, *id, "waiting");
+  const Json steps = jget(st, "steps", Json::array());
+  REQUIRE(steps.size() == 3);
+  auto result = [&](int i) { return jget(steps[i], "result", Json()); };
+  Json fl2va;
+  for (const auto& m : jget(result(0), "models", Json::array())) {
+    if (jget<std::string>(m, "id", "") == "minimax-h3-fl2va") {
+      fl2va = m;
+    }
+  }
+  REQUIRE(fl2va.is_object());
+  CHECK(jget(fl2va, "configuration_only", false));
+  CHECK(jget(fl2va, "runs_only_with", Json::array()) ==
+        Json::array({"HyperFlow H3 Flash"}));
+  CHECK(jget<std::string>(steps[1], "error", "").empty());
+  CHECK(jget<std::string>(jget(result(1), "runs_on_dit", Json::object()),
+                          "options", "") == "HyperFlow H3 Flash");
+  const auto clips = engine->held_of(engine::kOpGenerateVideo);
+  REQUIRE(clips.size() == 1);
+  REQUIRE(engine->spec(clips[0]) != nullptr);
+  CHECK(jget<std::string>(engine->spec(clips[0])->params, "dit_model",
+                          "") == "minimax-h3-fl2va-hyperflow-flash");
+  // The Pika LoRA rides FL2VA's own DiT: its plan brings it.
+  const Json to = jget(result(2), "to_download", Json::array());
+  CHECK(std::ranges::find(to, Json("minimax-h3-fl2va")) != to.end());
+  REQUIRE_OK(ctl.agent_stop(*id));
+}
+
 TEST(agent, a_shot_runs_on_the_model_named)
 {
   auto root = test::temp_dir("agent-shot-model");
   for (const char* f :
-       {"MiniMaxAI/MiniMax-H3/FL2VA/model.safetensors",
-        "MiniMaxAI/MiniMax-H3/Ref2VA/model.safetensors",
+       {H3_WHOLE_FILES("FL2VA"),
+        H3_WHOLE_FILES("Ref2VA"),
         "lightx2v/Minimax-h3-Turbo/"
         "minimax_h3_fl2v_turbo_8step_v1.0_768p_bf16.safetensors",
         "lightx2v/Minimax-h3-Turbo/"
@@ -17711,7 +19307,7 @@ TEST(agent, favor_and_options_are_read_as_the_person_names_them)
 {
   auto root = test::temp_dir("agent-options");
   for (const char* f :
-       {"MiniMaxAI/MiniMax-H3/FL2VA/model.safetensors",
+       {H3_WHOLE_FILES("FL2VA"),
         "lightx2v/Minimax-h3-Turbo/"
         "minimax_h3_fl2v_turbo_8step_v1.0_768p_bf16.safetensors",
         "lightx2v/Minimax-h3-Turbo/"
@@ -18545,8 +20141,8 @@ TEST(agent, a_long_scene_is_shot_after_shot)
 {
   auto root = test::temp_dir("agent-scene");
   for (const char* f :
-       {"MiniMaxAI/MiniMax-H3/FL2VA/model.safetensors",
-        "MiniMaxAI/MiniMax-H3/Ref2VA/model.safetensors",
+       {H3_WHOLE_FILES("FL2VA"),
+        H3_WHOLE_FILES("Ref2VA"),
         "lightx2v/Minimax-h3-Turbo/"
         "minimax_h3_fl2v_turbo_8step_v1.0_768p_bf16.safetensors",
         "lightx2v/Minimax-h3-Turbo/"
@@ -18810,8 +20406,8 @@ TEST(agent, a_shot_is_made_as_the_clip_before_it)
 {
   auto root = test::temp_dir("agent-made-as");
   for (const char* f :
-       {"MiniMaxAI/MiniMax-H3/FL2VA/model.safetensors",
-        "MiniMaxAI/MiniMax-H3/Ref2VA/model.safetensors",
+       {H3_WHOLE_FILES("FL2VA"),
+        H3_WHOLE_FILES("Ref2VA"),
         "lightx2v/Minimax-h3-Turbo/"
         "minimax_h3_fl2v_turbo_8step_v1.0_768p_bf16.safetensors",
         "lightx2v/Minimax-h3-Turbo/"
@@ -18967,8 +20563,8 @@ TEST(agent, a_shot_carries_on_latent_guided)
 {
   auto root = test::temp_dir("agent-guided");
   for (const char* f :
-       {"MiniMaxAI/MiniMax-H3/FL2VA/model.safetensors",
-        "MiniMaxAI/MiniMax-H3/Ref2VA/model.safetensors",
+       {H3_WHOLE_FILES("FL2VA"),
+        H3_WHOLE_FILES("Ref2VA"),
         "lightx2v/Minimax-h3-Turbo/"
         "minimax_h3_fl2v_turbo_8step_v1.0_768p_bf16.safetensors",
         "lightx2v/Minimax-h3-Turbo/"
@@ -19214,8 +20810,8 @@ TEST(agent, a_shot_is_made_at_its_timelines_own_size)
 {
   auto root = test::temp_dir("agent-shot-size");
   for (const char* f :
-       {"MiniMaxAI/MiniMax-H3/FL2VA/model.safetensors",
-        "MiniMaxAI/MiniMax-H3/Ref2VA/model.safetensors",
+       {H3_WHOLE_FILES("FL2VA"),
+        H3_WHOLE_FILES("Ref2VA"),
         "lightx2v/Minimax-h3-Turbo/"
         "minimax_h3_fl2v_turbo_8step_v1.0_768p_bf16.safetensors",
         "lightx2v/Minimax-h3-Turbo/"
@@ -20222,8 +21818,8 @@ TEST(agent, shots_draw_on_clips_and_sounds_and_voices_are_cloned)
 {
   auto root = test::temp_dir("agent-refs");
   for (const char* f :
-       {"MiniMaxAI/MiniMax-H3/FL2VA/model.safetensors",
-        "MiniMaxAI/MiniMax-H3/Ref2VA/model.safetensors",
+       {H3_WHOLE_FILES("FL2VA"),
+        H3_WHOLE_FILES("Ref2VA"),
         "lightx2v/Minimax-h3-Turbo/"
         "minimax_h3_fl2v_turbo_8step_v1.0_768p_bf16.safetensors",
         "lightx2v/Minimax-h3-Turbo/"
@@ -20490,7 +22086,7 @@ TEST(agent, a_character_is_made_once_as_a_refmod_and_drawn_on)
 {
   auto root = test::temp_dir("agent-refmod");
   for (const char* f :
-       {"MiniMaxAI/MiniMax-H3/Ref2VA/model.safetensors",
+       {H3_WHOLE_FILES("Ref2VA"),
         "lightx2v/Minimax-h3-Turbo/"
         "minimax_h3_ref2v_turbo_8step_v1.0_768p_bf16.safetensors"}) {
     const fs::path file = root / "models" / f;
@@ -21387,16 +22983,131 @@ TEST(controller, a_gguf_helper_sees_with_the_tower_beside_it)
   };
   // No tower: text only.
   CHECK(!chat_params().contains("vision_model"));
-  // The release's three files, fetched as their own record.
+  // Its DSpark head asked for (vpipe finds the release's beside it and
+  // drafts where it pays), and named on the helper's row -- not here yet.
+  CHECK(jget(chat_params(), "mtp", false));
+  CHECK(!chat_params().contains("mtp_model"));
+  auto row = [&] {
+    for (const auto& h : jget(ctl.assistants(), "models", Json::array())) {
+      if (jget<std::string>(h, "id", "") == "deepseek-v4.1-flash-iq2xxs") {
+        return h;
+      }
+    }
+    return Json();
+  };
+  CHECK(jget(row(), "mtp", false));
+  CHECK(jget<std::string>(jget(row(), "drafter", Json::object()), "id",
+                          "") == "deepseek-v4.1-flash-dspark");
+  CHECK(jget<std::string>(jget(row(), "drafter", Json::object()), "state",
+                          "") != "installed");
+  CHECK(std::ranges::find(m->comes_with, "deepseek-v4.1-flash-dspark") !=
+        m->comes_with.end());
+  // The head's three shards in the release's folder: the head here, the
+  // tower not (each its own files in the folder they share).
   const fs::path vd = models / "deepseek-ai" / "DeepSeek-V4.1-Flash-1017";
   fs::create_directories(vd);
-  for (const char* f : {"config.json", "model-00001-of-00048.safetensors",
+  for (const char* f : {"config.json", "model-00044-of-00048.safetensors",
+                        "model-00045-of-00048.safetensors",
+                        "model-00046-of-00048.safetensors"}) {
+    std::ofstream(vd / f) << "{}";
+  }
+  ctl.rescan_models();
+  const auto& cat2 = ctl.catalog();
+  CHECK(ctl.model_store().info(*cat2.find("deepseek-v4.1-flash-dspark"))
+            .state == models::InstallState::Installed);
+  CHECK(ctl.model_store().info(*cat2.find("deepseek-v4.1-flash-vision"))
+            .state != models::InstallState::Installed);
+  CHECK(jget<std::string>(jget(row(), "drafter", Json::object()), "state",
+                          "") == "installed");
+  CHECK(!chat_params().contains("vision_model"));
+  // The release's three tower files, fetched as their own record.
+  for (const char* f : {"model-00001-of-00048.safetensors",
                         "model-00002-of-00048.safetensors"}) {
     std::ofstream(vd / f) << "{}";
   }
   ctl.rescan_models();
   CHECK(jget<std::string>(chat_params(), "vision_model", "") ==
         vd.string());
+}
+
+// FLASH-NEXT'S GGUFS SEE with the repo's vision projector (catalog
+// `eyes`, `comes_with`): not here, the model is blind and the projector's
+// plan is it alone -- GATED, so the person's, never the agent's; with the
+// model's download the person's token goes on to it (it was dropped: the
+// projector refused, the model blind); here, the chat names it.
+TEST(controller, flash_next_gguf_sees_with_its_projector)
+{
+  const std::string q4 = "Qwen3.8-Flash-Next-Uncensored-Q4_K_M-0000";
+  const std::string mmproj = "mmproj-Qwen3.8-Flash-Next-Uncensored-F16.gguf";
+  const auto make = [](const fs::path& root, HeldEngine** engine) {
+    ControllerConfig cfg;
+    cfg.support_root = root / "support";
+    cfg.model_roots = {root / "models"};
+    cfg.with_engine = false;
+    cfg.extensions = false;
+    cfg.engine_factory = [engine] {
+      auto e = std::make_unique<HeldEngine>();
+      *engine = e.get();
+      return std::unique_ptr<engine::Engine>(std::move(e));
+    };
+    return Controller::create(cfg);
+  };
+
+  // The model's download, its token given: the projector after it, with
+  // the same token, from the same repo.
+  {
+    HeldEngine* engine = nullptr;
+    auto made = make(test::temp_dir("ctl-fn-eyes-dl"), &engine);
+    REQUIRE_OK(made);
+    Controller& ctl = **made;
+    const auto* m = ctl.catalog().find("qwen3.8-flash-next-q4km");
+    REQUIRE(m != nullptr);
+    CHECK(m->eyes == "qwen3.8-flash-next-gguf-mmproj");
+    REQUIRE_OK(ctl.download_model("qwen3.8-flash-next-q4km", "hf_test"));
+    bool handed = false;
+    for (const auto& j : engine->held_of(engine::kOpFetchModel)) {
+      const Json p = engine->spec(j)->params;
+      if (jget<std::string>(p, "variant", "") == "GGUF mmproj F16") {
+        handed = jget<std::string>(p, "hf_token", "") == "hf_test";
+      }
+    }
+    CHECK(handed);
+  }
+
+  // The model here without it.
+  HeldEngine* engine = nullptr;
+  const auto root = test::temp_dir("ctl-fn-eyes");
+  const fs::path g =
+      root / "models" / "orcarouter" / "Qwen3.8-Flash-Next-Uncensored-GGUF";
+  fs::create_directories(g);
+  for (int i = 1; i <= 3; ++i) {
+    std::ofstream(g / std::format("{}{}-of-00003.gguf", q4, i)) << "GGUF";
+  }
+  auto made = make(root, &engine);
+  REQUIRE_OK(made);
+  Controller& ctl = **made;
+  REQUIRE_OK(ctl.choose_assistant("qwen3.8-flash-next-q4km"));
+  auto chat_params = [&] {
+    EnhancePromptRequest req;
+    req.prompt = "a fox in snow";
+    auto j = ctl.enhance_prompt(req);
+    if (!j.ok()) { return Json(); }
+    const engine::JobSpec* spec = engine->spec(*j);
+    return spec ? spec->params : Json();
+  };
+  CHECK(!chat_params().contains("vision_model"));
+  // Its plan: the projector alone, on the model here -- refused, gated.
+  const Json plan = ctl.download_plan("qwen3.8-flash-next-gguf-mmproj");
+  CHECK(jget(plan, "to_download", Json::array()) ==
+        Json::array({"qwen3.8-flash-next-gguf-mmproj"}));
+  CHECK(jget(jget(plan, "runs_on", Json::object()), "here", false));
+  CHECK(jget<std::string>(plan, "refused", "").find("GATED") !=
+        std::string::npos);
+  // Here: beside the GGUF, named to the chat.
+  std::ofstream(g / mmproj) << "GGUF";
+  ctl.rescan_models();
+  CHECK(fs::path(jget<std::string>(chat_params(), "vision_model", ""))
+            .filename() == fs::path(mmproj).filename());
 }
 
 TEST(controller, ternary_bonsai_helps_at_f16_without_a_drafter)
@@ -22112,7 +23823,9 @@ TEST(controller, a_refmod_is_imported_referenced_and_made)
     fs::create_directories(file.parent_path());
     std::ofstream(file) << "w";
   };
-  install("MiniMaxAI/MiniMax-H3/Ref2VA/model.safetensors");
+  for (const char* f : {H3_WHOLE_FILES("Ref2VA")}) {
+    install(f);
+  }
   install("lightx2v/Minimax-h3-Turbo/"
           "minimax_h3_ref2v_turbo_8step_v1.0_768p_bf16.safetensors");
   // A RefMod of a clip and a sound, as the pack writes one.

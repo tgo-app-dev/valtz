@@ -11,16 +11,34 @@ import UniformTypeIdentifiers
 /// .viewOnly), the ATLAS -- the project as a graph of what each asset is
 /// made from (Views/AtlasView) -- or the log of what the engine reports.
 enum AppScreen: String, CaseIterable, Identifiable, Sendable {
-    case editor, atlas, trainer, log
+    case editor, atlas, agent, trainer, log
     var id: String { rawValue }
-    /// The project's screens, at the ☰ column's top; the trainer and the
-    /// log -- which are not the project's -- at its foot, above Settings.
-    var ofTheProject: Bool { self == .editor || self == .atlas }
+    /// The project's screens, at the navigation bar's top; the trainer
+    /// and the log -- which are not the project's -- at its foot, above
+    /// Settings. The AGENT's (AppModel.agentTabOffered): its chat alone,
+    /// the page its own (AgentScreen).
+    var ofTheProject: Bool {
+        self == .editor || self == .atlas || self == .agent
+    }
+
+    /// Its tab's word in the navigation bar (NavBar): a verb a screen --
+    /// Edit, Atlas, Train, Log -- View Only's "View" beside them.
+    var tabLabel: String {
+        switch self {
+        case .editor: String(localized: "Edit")
+        case .atlas: String(localized: "Atlas")
+        // Its own word here (助手): the target's "Agent" is 智能体.
+        case .agent: String(localized: "nav.agent", defaultValue: "Agent")
+        case .trainer: String(localized: "Train")
+        case .log: String(localized: "Log")
+        }
+    }
 
     var label: String {
         switch self {
         case .editor: String(localized: "Editor")
         case .atlas: String(localized: "Atlas")
+        case .agent: String(localized: "Agent")
         case .trainer: String(localized: "LoRA Trainer")
         case .log: String(localized: "Log")
         }
@@ -30,11 +48,40 @@ enum AppScreen: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .editor: "square.and.pencil"
         case .atlas: "point.3.connected.trianglepath.dotted"
+        case .agent: "wand.and.stars"
         case .trainer: "dumbbell"
         case .log: "text.alignleft"
         }
     }
 }
+
+/// What the title bar's search looks through (its magnifier's menu):
+/// the editor's settings, the layers' names, the assets' names.
+enum SearchTarget: String, CaseIterable, Identifiable, Sendable {
+    /// `atlas`: the Atlas's nodes -- its screen's only target.
+    case ui, layers, assets, atlas
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .ui: String(localized: "Settings and Controls")
+        case .layers: String(localized: "Layer Names")
+        case .assets: String(localized: "Asset Names")
+        case .atlas: String(localized: "Atlas Nodes")
+        }
+    }
+    /// The field's grey words while it is empty.
+    var prompt: String {
+        switch self {
+        case .ui: String(localized: "Search")
+        case .layers: String(localized: "Search Layers")
+        case .assets: String(localized: "Search Assets")
+        case .atlas: String(localized: "Search the Atlas")
+        }
+    }
+}
+
+/// How the search lights a row: not found, found, the current match.
+enum SearchLevel: Sendable { case none, hit, current }
 
 /// Compare modes, after vpipe's compare-image view: A, B, side by side,
 /// stacked, vertical and horizontal wipe -- plus difference.
@@ -287,14 +334,15 @@ enum Preference: String, CaseIterable, Identifiable, Sendable {
 }
 
 /// The inspector's sections (its navigation row, or its stacked panels).
+/// The inspector's sections. Its LAYERS section is retired: the timeline
+/// -- in the prompt's place, any composition's -- has all it had.
 enum InspectorTab: String, CaseIterable, Identifiable, Sendable {
-    case info, layers, assets
+    case info, assets
     var id: String { rawValue }
 
     var label: LocalizedStringKey {
         switch self {
         case .info: "Information"
-        case .layers: "Layers"
         case .assets: "Assets"
         }
     }
@@ -302,7 +350,6 @@ enum InspectorTab: String, CaseIterable, Identifiable, Sendable {
     var symbol: String {
         switch self {
         case .info: "info.circle"
-        case .layers: "square.3.layers.3d"
         case .assets: "photo.stack"
         }
     }
@@ -392,7 +439,8 @@ enum SongPlan: String, CaseIterable, Identifiable, Sendable {
 /// The output's shape: square, or which way its long side runs. With a
 /// custom size it is not chosen but read off the size (an indicator).
 enum Orientation: String, CaseIterable, Identifiable, Sendable {
-    case square, portrait, landscape
+    /// In the Aspect Ratio row's order: wide, square, tall.
+    case landscape, square, portrait
     var id: String { rawValue }
     var label: String {
         switch self {
@@ -401,14 +449,29 @@ enum Orientation: String, CaseIterable, Identifiable, Sendable {
         case .landscape: String(localized: "Landscape")
         }
     }
-    /// Its glyph on the Orientation row (the label is its tooltip and
-    /// what VoiceOver reads).
-    var symbol: String {
-        switch self {
-        case .square: "square"
-        case .portrait: "rectangle.portrait"
-        case .landscape: "rectangle"
+    /// Its glyph on the Aspect Ratio row (the label is its tooltip and
+    /// what VoiceOver reads): a 16:9 frame, a square, a 9:16 one -- the
+    /// two told apart at a glance, as SF Symbols' rectangles are not.
+    @MainActor var glyph: NSImage {
+        let (w, h): (CGFloat, CGFloat) = switch self {
+        case .landscape: (16, 9)
+        case .square: (11, 11)
+        case .portrait: (9, 16)
         }
+        let side: CGFloat = 17
+        let img = NSImage(size: NSSize(width: side, height: side),
+                          flipped: false) { _ in
+            let r = NSRect(x: (side - w) / 2, y: (side - h) / 2,
+                           width: w, height: h).insetBy(dx: 0.75, dy: 0.75)
+            let p = NSBezierPath(roundedRect: r, xRadius: 1.5, yRadius: 1.5)
+            p.lineWidth = 1.5
+            NSColor.black.setStroke()
+            p.stroke()
+            return true
+        }
+        img.isTemplate = true
+        img.accessibilityDescription = label
+        return img
     }
 
     init(width: Int, height: Int) {
@@ -854,6 +917,12 @@ struct JobPhase: Equatable {
     /// A model compressed part by part: which pass (from 1), of how many.
     var pass = 0
     var passes = 0
+    /// A clip refined in its own denoise (MAGI-2's 1080p refiner): the
+    /// steps done of the phase running's own -- the preview's 20, then
+    /// the refine's 5 -- and the refine's after the preview; 0 for none.
+    var step = 0
+    var steps = 0
+    var refineSteps = 0
 
     init(phase: String) { self.phase = phase }
 
@@ -872,6 +941,9 @@ struct JobPhase: Equatable {
         made = p["made"] as? Double
         pass = p["pass"] as? Int ?? 0
         passes = p["passes"] as? Int ?? 0
+        step = p["step"] as? Int ?? 0
+        steps = p["steps"] as? Int ?? 0
+        refineSteps = p["refine_steps"] as? Int ?? 0
     }
 
     /// The phases in the order a generation runs them.
@@ -906,6 +978,9 @@ struct JobPhase: Equatable {
         // then refined at the size asked.
         case "enlarge": String(localized: "Enlarging the draft")
         case "regenerate": String(localized: "Regenerating")
+        // A family that refines in its own denoise (MAGI-2's 1080p
+        // refiner): the refine's share of its count.
+        case "refine": String(localized: "Refining")
         case "finish": String(localized: "Finishing")
         case "export": String(localized: "Exporting")
         // A program drawn, a frame at a time (DESIGN §4t).
@@ -961,8 +1036,25 @@ struct JobPhase: Equatable {
             }
             name = String(localized: "Speaking")
         case "denoise":
+            // A clip refined after its preview: the preview's own steps,
+            // and the refine's to come (never the two as one count).
+            if refineSteps > 0, steps > 0 {
+                let d = String(step), n = String(steps)
+                let r = String(refineSteps)
+                guard let pct = percent else {
+                    return String(localized: "Generating · step \(d) of \(n), then \(r) refine steps")
+                }
+                return String(localized: "Generating · step \(d) of \(n), then \(r) refine steps · \(pct)")
+            }
             name = kind == .audio ? String(localized: "Rendering the sound")
                 : String(localized: "Generating")
+        case "refine":
+            guard steps > 0 else { name = String(localized: "Refining"); break }
+            let d = String(step), n = String(steps)
+            guard let pct = percent else {
+                return String(localized: "Refining · step \(d) of \(n)")
+            }
+            return String(localized: "Refining · step \(d) of \(n) · \(pct)")
         case "decode":
             name = kind == .video ? String(localized: "Decoding the clip")
                 : String(localized: "Decoding the picture")
@@ -1012,8 +1104,22 @@ final class AppModel: TuningHost {
     var startupError: String?
 
     // Navigation
-    var navOpen = false
+    /// The NAVIGATION BAR along the window's left (NavBar), its screens as
+    /// card tabs: shown unless ☰ in the title bar hid it -- remembered
+    /// between launches; a first launch of a version that has it shows it
+    /// -- but by a scripted snapshot run (shown, VALTZ_SNAPSHOT_NAV=0 not).
+    var navOpen = AppModel.storedNav {
+        didSet {
+            if Self.keepsViewState {
+                UserDefaults.standard.set(navOpen, forKey: Self.navKey)
+            }
+        }
+    }
     var screen: AppScreen = .editor
+    /// While the Agent's screen is shown (AgentScreen): where the person
+    /// was in the editor as it opened, and the box's target before it.
+    @ObservationIgnored var agentStageKept: [String: Any]?
+    @ObservationIgnored var targetBeforeAgentScreen: Modality?
     /// The ATLAS (Views/AtlasView): the project's graph as the core laid
     /// it out, read while the screen shows it -- and what was read.
     var atlas: AtlasLayout?
@@ -1022,6 +1128,16 @@ final class AppModel: TuningHost {
     /// playing in place -- its player, or its rendering being made -- and
     /// its zoom.
     var atlasSelected: String?
+    /// Where an asset made from the Atlas -- its + or its ground's menu
+    /// -- was put, in the graph's points (its card's top left): laid
+    /// there while it is joined to nothing (AtlasLayout), kept in the
+    /// project's view state (`atlasPlaced`, saved with it, no undo).
+    var atlasPlaced: [String: CGPoint] = [:]
+    @ObservationIgnored var atlasPlacedProject: String?
+    /// A node being DRAGGED on the Atlas: its id, how far it has moved
+    /// (points of the screen, at the zoom) -- drawn there, its edges with
+    /// it, until let go.
+    var atlasNodeDrag: AtlasNodeDrag?
     var atlasExpanded: String?
     var atlasPlaying: String?
     var atlasPlayer: AVPlayer?
@@ -1099,7 +1215,9 @@ final class AppModel: TuningHost {
     var renamingTitle = false
     var inspectorOpen = false
     /// The inspector's column is in the window: open, on the editor.
-    var showsInspectorColumn: Bool { inspectorOpen && screen == .editor }
+    var showsInspectorColumn: Bool {
+        inspectorOpen && (screen == .editor || screen == .agent)
+    }
 
     /// The editor's narrowest: the composer's column whole -- 680 between
     /// its margins. Its cards' rows hold the composer near 640 however
@@ -1112,6 +1230,7 @@ final class AppModel: TuningHost {
     var windowMinWidth: CGFloat {
         Self.editorMinWidth
             + (showsInspectorColumn ? InspectorColumn.width : 0)
+            + (navOpen ? NavBar.width : 0)
     }
     /// The inspector's width as its left edge was dragged to (its edge
     /// included), its first width the least -- remembered between
@@ -1297,6 +1416,9 @@ final class AppModel: TuningHost {
     /// Settings › General › Updates.
     var updater: Updater { Updater.shared }
     private static let inspectorWidthKey = "view.inspectorWidth"
+    /// A key of its own, not the old ☰ panel's (which was never kept):
+    /// absent, the bar is shown.
+    private static let navKey = "view.navBar"
     private static let statusBarKey = "view.statusBar"
     private static let statusItemsKey = "view.statusBarHidden"
     private static let agentEnabledKey = "experimental.agent"
@@ -1310,6 +1432,12 @@ final class AppModel: TuningHost {
         let w = keepsViewState
             ? UserDefaults.standard.double(forKey: inspectorWidthKey) : 0
         return max(InspectorColumn.width, CGFloat(w))
+    }
+    private static var storedNav: Bool {
+        guard keepsViewState,
+              UserDefaults.standard.object(forKey: navKey) != nil
+        else { return true }
+        return UserDefaults.standard.bool(forKey: navKey)
     }
     private static var storedStatusBar: Bool {
         keepsViewState && UserDefaults.standard.bool(forKey: statusBarKey)
@@ -1355,6 +1483,22 @@ final class AppModel: TuningHost {
     var shareRequest = 0
     /// The composer rows that match the search (SettingsRow ids).
     var searchHits: Set<String> = []
+    /// What the title bar's search looks through, chosen at its
+    /// magnifier: the editor's settings (`searchHits`), the layers' names
+    /// (the timeline's rows), the assets' names (Assets' rows).
+    var searchTarget: SearchTarget = .ui
+    /// What it found, in the order ‹ › go through it -- ids of settings
+    /// rows, layers or assets -- and the current one's place.
+    var searchMatches: [String] = []
+    var searchMatchSet: Set<String> = []
+    var searchIndex = 0
+    var searchCurrentId: String? {
+        searchMatches.indices.contains(searchIndex)
+            ? searchMatches[searchIndex] : nil
+    }
+    /// An asset of Assets gone to by the search: the list scrolls to it.
+    var assetScrollTarget: String?
+    var assetScrollCount = 0
     /// The card that was open before a search opened another.
     private var panelBeforeSearch: ComposerPanel?
     private var searchOpenedPanel = false
@@ -1366,6 +1510,12 @@ final class AppModel: TuningHost {
     /// Settings › Agentic Helper: the helpers, the chosen one, the one in
     /// use.
     var helpers: HelperList?
+    /// Settings › Valtz Server (DESIGN §9e): the MCP server's and the
+    /// inference provider's settings, and whether it listens.
+    var server: ServerSettings?
+    var serverState: ServerState?
+    /// Why the last change could not listen (a port taken); "" none.
+    var serverError = ""
     /// Settings › Upscaling: each upscaler's arithmetic.
     var upscalers: [UpscalerSettings] = []
     /// Which one each kind runs (Settings › Upscaling's pick, Auto's).
@@ -1571,6 +1721,10 @@ final class AppModel: TuningHost {
             if projectId != oldValue {
                 markupCopies = [:]
                 assetsRead = nil
+                // An MCP client works on the window in front's project.
+                if EditorWindows.shared.front === self {
+                    tellServerFront()
+                }
             }
         }
     }
@@ -1630,6 +1784,42 @@ final class AppModel: TuningHost {
     var closedFolders: Set<String> = []
     /// The asset whose name is being typed in the asset list.
     var renamingAsset: String?
+    /// The Assets panel as THUMBNAILS -- a grid of bigger pictures, a
+    /// folder opened into its own grid -- or as the list. Remembered.
+    var assetsGrid: Bool = AppModel.keepsViewState
+        && UserDefaults.standard.bool(forKey: AppModel.assetsGridKey) {
+        didSet {
+            if Self.keepsViewState {
+                UserDefaults.standard.set(assetsGrid,
+                                          forKey: Self.assetsGridKey)
+            }
+        }
+    }
+    static let assetsGridKey = "view.assetsGrid"
+    /// The folder the thumbnails show (nil: the top, every folder a
+    /// thumbnail of its own). Gone with its folder.
+    var assetsGridFolder: String?
+    /// A clip or a sound played on its thumbnail (TilePlayer).
+    @ObservationIgnored let tilePlayer = TilePlayer()
+    /// How the Assets panel orders what it holds: by when each was
+    /// imported or made, its name or its kind, either way; folders on top
+    /// or among the assets. Remembered for every project.
+    var assetSort: AssetSort = AppModel.storedAssetSort {
+        didSet {
+            if Self.keepsViewState,
+               let d = try? JSONEncoder().encode(assetSort) {
+                UserDefaults.standard.set(d, forKey: Self.assetSortKey)
+            }
+        }
+    }
+    static let assetSortKey = "view.assetSort"
+    private static var storedAssetSort: AssetSort {
+        guard keepsViewState,
+              let d = UserDefaults.standard.data(forKey: assetSortKey),
+              let s = try? JSONDecoder().decode(AssetSort.self, from: d)
+        else { return AssetSort() }
+        return s
+    }
     /// The asset list's filter: the words a row's name -- or its
     /// folder's -- has; "" lists every asset.
     var assetFilter = ""
@@ -1706,7 +1896,7 @@ final class AppModel: TuningHost {
     /// square, aspect ratio), or a CUSTOM size -- typed, or the base's
     /// own, taken when a base comes into the prompt. A custom size sets
     /// the orientation itself and has no aspect ratio to pick.
-    var orientation: Orientation = .square
+    var orientation: Orientation = .landscape
     var aspectRatio: AspectRatio = .threeTwo
     var sizeClass: SizeClass = .standard
     var customSize: PixelSize?
@@ -1724,6 +1914,10 @@ final class AppModel: TuningHost {
     var tuningInfo: TuningInfo?
     /// The Custom panel is open.
     var showsTuning = false
+    /// The model the intro's tour shows Custom's panel for, in its demo
+    /// window -- in place of the one Start would run. Never Start's: the
+    /// tour's Start is shown, not run.
+    var tourModel: String?
     /// The Prompt Editor's popover of the generation card's settings (its
     /// toolbar's button) -- Tune's options open inside it.
     var showsGenerationSettings = false
@@ -1742,6 +1936,28 @@ final class AppModel: TuningHost {
     var clipCustomFrames: Int?
     static let clipLengths = [2, 3, 5, 10, 15]
     static let defaultClipSeconds = 5
+    /// How the generation card's Length row picks a clip's length
+    /// (Settings › General › Prompt Box): PRESETS in seconds beside the
+    /// field (the default), or a SLIDER that snaps to the lengths the
+    /// video model makes -- 17n + 5 frames for MiniMax H3, up to its
+    /// longest -- and to whole seconds while no video model is here. Kept
+    /// between launches; a snapshot run takes
+    /// VALTZ_SNAPSHOT_LENGTH_STYLE=slider.
+    enum ClipLengthStyle: String, CaseIterable, Sendable {
+        case presets, slider
+    }
+    var clipLengthStyle = AppModel.storedClipLengthStyle {
+        didSet { Self.keep(clipLengthStyle.rawValue, as: "clip.length_style") }
+    }
+    private static var storedClipLengthStyle: ClipLengthStyle {
+        guard keepsViewState else {
+            return ClipLengthStyle(rawValue: ProcessInfo.processInfo
+                .environment["VALTZ_SNAPSHOT_LENGTH_STYLE"] ?? "")
+                ?? .presets
+        }
+        return ClipLengthStyle(rawValue: UserDefaults.standard
+            .string(forKey: "clip.length_style") ?? "") ?? .presets
+    }
     /// A clip made from references keeps the first sound reference as
     /// its soundtrack -- a music video's song, as it is -- rather than the
     /// one generated with its picture.
@@ -2147,6 +2363,28 @@ final class AppModel: TuningHost {
             }
         }
     }
+    /// The timeline's headers' column, as dragged at its edge: longer
+    /// names, or more of the time -- remembered as the rows are.
+    var timelineNameWidth = AppModel.storedTimelineNameWidth {
+        didSet {
+            if Self.keepsViewState {
+                UserDefaults.standard.set(Double(timelineNameWidth),
+                                          forKey: Self.timelineNameWidthKey)
+            }
+        }
+    }
+    func setTimelineNameWidth(_ w: CGFloat) {
+        let r = TimelineNSView.nameWidthRange
+        timelineNameWidth = min(r.upperBound, max(r.lowerBound, w.rounded()))
+    }
+    private static let timelineNameWidthKey = "view.timelineNameWidth"
+    private static var storedTimelineNameWidth: CGFloat {
+        let w = keepsViewState
+            ? UserDefaults.standard.double(forKey: timelineNameWidthKey) : 0
+        let r = TimelineNSView.nameWidthRange
+        return w > 0 ? min(r.upperBound, max(r.lowerBound, CGFloat(w)))
+                     : TimelineNSView.defaultNameWidth
+    }
     private static let timelineTracksKey = "view.timelineTracks"
     private static var storedTimelineTracks: Bool {
         keepsViewState
@@ -2382,6 +2620,11 @@ final class AppModel: TuningHost {
     var inspectorTab: InspectorTab = .info
     /// Information › Canvas › Change…: the Canvas Size popover is open.
     var showsCanvasSize = false
+    /// Information's sound, intermediate-format and colour-space popovers,
+    /// open.
+    var showsAudioFormat = false
+    var showsIntermediate = false
+    var showsColorSpace = false
     @ObservationIgnored private var compositing = false
     @ObservationIgnored private var compositeAgain = false
     /// The scale the next draw asked for meanwhile is made at: the
@@ -2637,6 +2880,19 @@ final class AppModel: TuningHost {
     var generationIsClip: Bool { generationKind == .video }
     var liveStep = 0
     var liveSteps = 0
+    /// A clip refined after its preview (MAGI-2's): the refine's steps,
+    /// after the preview's `liveSteps`; 0 for none.
+    var liveRefineSteps = 0
+    /// The stage's words over a live preview: its step of the preview's
+    /// own, and -- a refined clip's -- the refine's to come.
+    var liveStepLabel: String {
+        let s = String(liveStep), n = String(liveSteps)
+        guard liveRefineSteps > 0 else {
+            return String(localized: "Step \(s) of \(n)")
+        }
+        let r = String(liveRefineSteps)
+        return String(localized: "Step \(s) of \(n), then \(r) refine steps")
+    }
 
     var stage = ViewerState()
     /// Simple mode shows no result area until the first preview arrives.
@@ -3011,6 +3267,9 @@ final class AppModel: TuningHost {
 
     /// The model Start runs now.
     var runningModel: String {
+        // The intro's tour showing a model's Tune panel, downloaded or
+        // not (MiniMax H3 FL2VA's): its demo window's alone.
+        if let t = tourModel { return t }
         if activeModality == .audio { return audioModel }
         if usesReferences { return videoReferenceModel }
         return willEdit ? editModel : imageModel
@@ -3388,6 +3647,12 @@ final class AppModel: TuningHost {
         promptMentions = []
         promptMarked = text
         setPrompt(text)
+        // A BOUND prompt brings its references: the row, in order, the
+        // places its tags name (what was in the row goes).
+        if let refs = a.bound, !refs.isEmpty {
+            promptAttachments.removeAll()
+            addAssetReferences(refs.filter { asset(id: $0) != nil })
+        }
         promptAssetId = a.id
         // Its name, if the person gave it one, is the asset's.
         promptName = nil
@@ -3878,6 +4143,48 @@ final class AppModel: TuningHost {
         return String(localized: "\(n) frames · \(clipDurationText)")
     }
 
+    /// The Length slider's scale, in frames: from the model's shortest
+    /// clip to its longest -- at most `sliderSeconds` (a longer one is
+    /// typed) -- a step apart, so every stop is a length it makes. No
+    /// video model here (its grid unknown): whole seconds.
+    struct ClipLengthScale: Equatable {
+        var lowest: Int
+        var highest: Int
+        var step: Int
+    }
+    static let sliderSeconds = 30.0
+    var clipLengthScale: ClipLengthScale {
+        let fps = clipFPS
+        if let g = runningModelInfo?.frameGrid, g.step > 0 {
+            let lowest = g.offset + g.step
+            let highest = max(clipFrames(near: Self.sliderSeconds * fps),
+                              lowest)
+            return ClipLengthScale(lowest: lowest, highest: highest,
+                                   step: g.step)
+        }
+        let second = max(1, Int(fps.rounded()))
+        return ClipLengthScale(lowest: second,
+                               highest: second * Int(Self.sliderSeconds),
+                               step: second)
+    }
+
+    /// The length as `frames` asks, made as the nearest the model makes:
+    /// the preset with that length where there is one, else typed.
+    func setClipFrames(_ frames: Double) {
+        let made = clipFrames(near: frames)
+        if let s = Self.clipLengths.first(where: {
+            clipFrames(seconds: Double($0)) == made
+        }) {
+            if clipSeconds != s || clipCustomFrames != nil {
+                clipSeconds = s
+                clipCustomFrames = nil
+            }
+        } else if clipSeconds != nil || clipCustomFrames != made {
+            clipSeconds = nil
+            clipCustomFrames = made
+        }
+    }
+
     /// A length typed in the Length field: frames ("124 frames", "124 f")
     /// or seconds ("5 s", "5.2 sec", or a bare number), in English or in
     /// the UI's language. It is made as the nearest length the model
@@ -3888,16 +4195,7 @@ final class AppModel: TuningHost {
         guard let want = Self.parseClipLength(text, fps: clipFPS) else {
             return false
         }
-        let frames = clipFrames(near: want)
-        if let s = Self.clipLengths.first(where: {
-            clipFrames(seconds: Double($0)) == frames
-        }) {
-            clipSeconds = s
-            clipCustomFrames = nil
-        } else {
-            clipSeconds = nil
-            clipCustomFrames = frames
-        }
+        setClipFrames(want)
         return true
     }
 
@@ -4027,6 +4325,10 @@ final class AppModel: TuningHost {
         guard let p = runningModelInfo?.presets?[preference.rawValue] else {
             return preference.hint
         }
+        // Its configuration alone: a DiT is given in Custom.
+        if runningModelInfo?.isFrame == true {
+            return String(localized: "Needs a DiT: choose one in Custom")
+        }
         // It runs with a LoRA that is not downloaded: Start asks for it.
         if !p.missing.isEmpty { return String(localized: "Needs a Turbo LoRA") }
         // Speech: how its weights are held, and its int8 GEMMs.
@@ -4045,7 +4347,10 @@ final class AppModel: TuningHost {
     /// The LoRAs the preset Start would run with, none of them
     /// downloaded (Custom names its own).
     var presetMissingLoRAs: [PresetSummary.Lora] {
-        guard preference != .custom else { return [] }
+        // A frame's want is a DiT, not the preset's LoRA (for the stock
+        // DiT): the core refuses its Start saying so.
+        guard preference != .custom, runningModelInfo?.isFrame != true
+        else { return [] }
         return runningModelInfo?.presets?[preference.rawValue]?.missing ?? []
     }
 
@@ -4115,7 +4420,12 @@ final class AppModel: TuningHost {
     @ObservationIgnored var snapshotGatedToken: String?
     func openCapabilities(family: String?) {
         capabilitiesFamily = family
-        settingsPageRequest = "capabilities"
+        openSettingsPage("capabilities")
+    }
+
+    /// Settings opened on a page (its SettingsPlace raw name).
+    func openSettingsPage(_ raw: String) {
+        settingsPageRequest = raw
         // The app menu's Settings…, as a person would choose it.
         if let app = NSApp.mainMenu?.items.first?.submenu,
            let i = app.items.firstIndex(where: { $0.keyEquivalent == "," }) {
@@ -4307,6 +4617,7 @@ final class AppModel: TuningHost {
         var cc = clip.cropKeys(layer: layer)
         if cc.place.isEmpty { cc.place = Keyframes(start: CropSpec()) }
         if cc.turn.isEmpty { cc.turn = Keyframes(start: Turn()) }
+        if cc.edge.isEmpty { cc.edge = Keyframes(start: EdgeClip()) }
         clipCropKeys = cc
         refreshClipValues()
     }
@@ -5295,6 +5606,14 @@ final class AppModel: TuningHost {
     var tuningRegenerates: Bool { regenerateDraft != nil }
     var tuningCore: CoreService? { core }
     func tuningWarn(_ text: String) { flash(text, level: .warning) }
+    func tuningNote(_ text: String) { flash(text, level: .info) }
+    var tuningModel: String { runningModel }
+    var tuningProject: String? { projectId }
+    var tuningBase: Preference { customBase }
+    func loadTuning(_ t: Tuning, base: Preference?) {
+        if let base, base != .custom { customBase = base }
+        settleTuning(t)
+    }
 
     /// Custom back to a preset's values, for this model: its LoRA list
     /// is the preset's (the Turbo LoRA, on, when it runs one), and the
@@ -6008,31 +6327,57 @@ final class AppModel: TuningHost {
 
     // MARK: - Navigation
 
+    /// ☰ in the title bar (⌃⌘N, View › Hide Navigation): the navigation
+    /// bar hidden or shown again -- the window widened for it where it is
+    /// narrower than the editor and the bar need.
     func toggleNav() {
         withAnimation(Self.motion) { navOpen.toggle() }
+        fitWindowToNav()
     }
 
-    /// The editor or the log, from the ☰ column -- the editor to edit:
+    /// The bar shown in a window at its least: wider by the bar, kept on
+    /// the screen. Hidden, the window keeps its width.
+    func fitWindowToNav() {
+        guard navOpen, let win = editorWindow else { return }
+        let room = win.screen?.visibleFrame ?? win.frame
+        var f = win.frame
+        let need = min(windowMinWidth, room.width)
+        guard f.width < need - 0.5 else { return }
+        f.size.width = need
+        f.origin.x = min(max(f.origin.x, room.minX), room.maxX - need)
+        win.setFrame(f, display: true, animate: win.isVisible)
+    }
+
+    /// A screen, from the navigation bar's tabs -- the editor to edit:
     /// view-only ends.
     func show(_ s: AppScreen) {
         guard s == screen || !refusedForColorTarget() else { return }
+        let was = screen
+        // The Agent's: where the person is, read before the screen goes.
+        var kept: [String: Any]?
+        if s == .agent && was != .agent {
+            guard canEnterAgentScreen else { return }
+            kept = agentStage
+        }
         if s == .editor { setViewOnly(false) }
         if s != .atlas { leaveAtlas() }
-        withAnimation(Self.motion) {
-            screen = s
-            navOpen = false
-        }
+        // The screen first, the box's target after: switching the target
+        // lays the text views out at once -- a pass in which the views read
+        // the screen; read before it changed, the navigation bar kept
+        // the old tab lit beside the new page.
+        withAnimation(Self.motion) { screen = s }
+        if let kept { enterAgentScreen(kept: kept) }
+        if was == .agent && s != .agent { leaveAgentScreen() }
         if s == .atlas { reloadAtlas(force: true) }
         if s == .trainer { trainer.reload() }
     }
 
-    /// The ☰ column's eye: the editor, view-only.
+    /// The navigation bar's View tab: the editor, view-only.
     func showViewOnly() {
+        let was = screen
         leaveAtlas()
-        withAnimation(Self.motion) {
-            screen = .editor
-            navOpen = false
-        }
+        withAnimation(Self.motion) { screen = .editor }
+        if was == .agent { leaveAgentScreen() }
         setViewOnly(true)
     }
 
@@ -6644,7 +6989,7 @@ final class AppModel: TuningHost {
         // others an area.
         let area = Double(edge * edge)
         let shortSided = size == .large && activeModality == .video
-        let side = Double(SizeClass.videoShortSide)
+        let side = Double(videoLargeShort)
         let long = size == .ultra ? Double(edge)
             : shortSided ? side * r : (area * r).squareRoot()
         let short = size == .ultra ? Double(edge) / r
@@ -6687,6 +7032,23 @@ final class AppModel: TuningHost {
     /// MiniMax H3's Open-H3-Regenerate-2K, for FL2VA and Ref2VA; DESIGN
     /// §4q) -- a continuation's too, as the core regenerates one past
     /// 768P (from its clip's kept draft latent); nil for none.
+    /// A clip's Large on its short side: the clip model Start runs says
+    /// (MAGI-2: 1088, 1920 × 1088 at 16:9), else 768P.
+    var videoLargeShort: Int {
+        runningModelInfo?.largeShortSide ?? SizeClass.videoShortSide
+    }
+
+    /// The Size row's tooltips for a clip: Large as the model has it.
+    var videoSizeTips: [String] {
+        sizeClasses.map { c in
+            guard c == .large, videoLargeShort != SizeClass.videoShortSide
+            else { return c.videoTip }
+            let short = videoLargeShort
+            let long = Int((Double(short) * 16 / 9 / 32).rounded(.down)) * 32
+            return String(localized: "\(String(short))P: \(String(short)) pixels on the short side, \(String(long)) × \(String(short)) at 16:9 -- what this model is made for")
+        }
+    }
+
     var videoRefiner: CatalogModel.Regenerate? {
         guard activeModality == .video else { return nil }
         return runningModelInfo?.regenerate
@@ -6905,7 +7267,8 @@ final class AppModel: TuningHost {
     /// The size of the preset in use leaves it in use.
     @discardableResult
     func setCustomSize(_ text: String) -> Bool {
-        guard let size = PixelSize(parsing: text, maxEdge: typedMaxEdge)
+        guard let size = solvedSize(text)
+                ?? PixelSize(parsing: text, maxEdge: typedMaxEdge)
         else { return false }
         let d = dimensions
         if customSize == nil, size.width == d.width, size.height == d.height {
@@ -6914,6 +7277,50 @@ final class AppModel: TuningHost {
         customSize = size
         sizeIsBase = false
         return true
+    }
+
+    /// The size field's and the generation card's typed fields' width:
+    /// one, so they line up.
+    static let typedFieldWidth: CGFloat = 150
+
+    /// "1200 x ?" or "? x 800": the side not given worked out from the
+    /// shape there is -- the custom size's, else the orientation's and
+    /// ratio's -- and put on the model's grid.
+    private func solvedSize(_ text: String) -> PixelSize? {
+        let parts = text.split(omittingEmptySubsequences: false) {
+            "xX×*".contains($0)
+        }.map { $0.trimmingCharacters(in: .whitespaces) }
+        guard parts.count == 2 else { return nil }
+        let unknown: Set<String> = ["?", "？", ""]
+        let w = Int(parts[0]), h = Int(parts[1])
+        guard (w != nil && unknown.contains(parts[1]))
+                || (h != nil && unknown.contains(parts[0])) else {
+            return nil
+        }
+        // Width over height.
+        let ratio: Double
+        if let c = customSize, c.height > 0 {
+            ratio = Double(c.width) / Double(c.height)
+        } else {
+            let r = orientation == .square ? 1 : aspectRatio.ratio
+            ratio = orientation == .portrait ? 1 / r : r
+        }
+        let g = Double(sizeGrid)
+        func snap(_ v: Double) -> Int {
+            max(Int(g), Int((v / g).rounded()) * Int(g))
+        }
+        // The side given on the grid first, as it will be made: the
+        // other from it.
+        let size = w.map { v -> PixelSize in
+            let v = snap(Double(v))
+            return PixelSize(width: v, height: snap(Double(v) / ratio))
+        } ?? {
+            let v = snap(Double(h ?? 0))
+            return PixelSize(width: snap(Double(v) * ratio), height: v)
+        }()
+        guard size.width > 0, size.height > 0 else { return nil }
+        return PixelSize(parsing: "\(size.width)x\(size.height)",
+                         maxEdge: typedMaxEdge)
     }
 
     /// A new base sets the output size to its own -- the picture as it
@@ -6932,7 +7339,7 @@ final class AppModel: TuningHost {
             // (Large: its short side 768, as the preset's.)
             let e = Double(sizeClass.edge(.video))
             let k = sizeClass == .large
-                ? Double(SizeClass.videoShortSide) / min(w, h)
+                ? Double(videoLargeShort) / min(w, h)
                 : (e * e / (w * h)).squareRoot()
             w *= k
             h *= k
@@ -7028,6 +7435,66 @@ final class AppModel: TuningHost {
     func startPressed() {
         if NSApp.currentEvent?.type == .keyDown { startFlash += 1 }
         start()
+    }
+
+    /// WHERE A START RUNS in a fleet (DESIGN §11): the wedge beside Start
+    /// opens a menu of them -- this Mac alone, a member alone, split with
+    /// the paired Mac -- each starting there at once; Start itself runs
+    /// as the offload policy says. The request's `run_on`, set for the one
+    /// Start it is chosen for (every request start() sends is built before
+    /// it returns).
+    @ObservationIgnored private var startDestination = ""
+    func start(on destination: StartDestination) {
+        startDestination = destination.runOn
+        defer { startDestination = "" }
+        start()
+    }
+    private func destined(_ req: inout [String: Any]) {
+        if !startDestination.isEmpty { req["run_on"] = startDestination }
+    }
+
+    struct StartDestination: Identifiable, Equatable {
+        enum Kind: Equatable { case here, member, split }
+        var kind: Kind
+        var member = ""
+        var name = ""
+        /// Ready to take it now (a member free, the pair ready); else why
+        /// not, in words.
+        var ready = true
+        var why = ""
+        var id: String { runOn }
+        var runOn: String {
+            switch kind {
+            case .here: "here"
+            case .member: "member:\(member)"
+            case .split: "split"
+            }
+        }
+    }
+
+    /// The wedge's menu: shown while this Mac is in a fleet, for what a
+    /// generation makes (not the agent's turns). This Mac; each member
+    /// connected; the split with the paired Mac where one is paired.
+    var startDestinations: [StartDestination] {
+        guard let f = fleet, f.config?.joined == true,
+              !activeModality.isAgentic else { return [] }
+        var out = [StartDestination(kind: .here)]
+        for m in f.members ?? [] where m.state == "connected" {
+            let me = m.me
+            let ready = me?.accepting != false && me?.busy != true
+                && me?.serving != true
+            out.append(StartDestination(
+                kind: .member, member: m.id, name: m.name, ready: ready,
+                why: me?.accepting == false
+                    ? String(localized: "Not taking fleet jobs now")
+                    : ready ? "" : String(localized: "Busy with another job")))
+        }
+        if let p = f.pair {
+            out.append(StartDestination(
+                kind: .split, member: p.member, name: p.name,
+                ready: p.connected && p.ready, why: p.why))
+        }
+        return out
     }
 
     /// Counted at each ⌘↩ Start: the Start buttons light up once.
@@ -7239,6 +7706,7 @@ final class AppModel: TuningHost {
                 : String(localized: "\(name) reads its first and last pictures only: \(String(unread.count)) items are left out."), level: .warning)
         }
         generationBase = nil
+        destined(&req)
         let r = core.generateVideo(req)
         guard r.ok, let job = r.job else {
             flash(r.message, level: .error)
@@ -7289,6 +7757,7 @@ final class AppModel: TuningHost {
             "preference": sentPreference.rawValue,
         ]
         if let t = sentTuning { req["tuning"] = t }
+        destined(&req)
         let r = core.generateVideo(req)
         guard r.ok, let job = r.job else {
             flash(r.message, level: .error)
@@ -7326,6 +7795,7 @@ final class AppModel: TuningHost {
         if let t = sentTuning { req["tuning"] = t }
         if let seed = Int64(seedText) { req["seed"] = seed }
         generationBase = nil
+        destined(&req)
         let r = core.generateAudio(req)
         guard r.ok, let job = r.job else {
             flash(r.message, level: .error)
@@ -7533,6 +8003,7 @@ final class AppModel: TuningHost {
         generationKind = ctx.kind
         liveStep = ctx.step
         liveSteps = ctx.steps
+        liveRefineSteps = ctx.refineSteps
         withAnimation(Self.motion) { generationJob = job }
         if let clip = ctx.clip {
             showLiveClip(clip)
@@ -8315,6 +8786,7 @@ final class AppModel: TuningHost {
         var ends: Date?
         var step = 0
         var steps = 0
+        var refineSteps = 0
         var preview: CGImage?
         var clip: PreviewClip?
         /// The AGENT's shot (DESIGN §9b), not a Start's: watched while the
@@ -8498,6 +8970,7 @@ final class AppModel: TuningHost {
         if !negative.isEmpty { req["negative"] = negative }
         if let seed = Int64(seedText) { req["seed"] = seed }
         if !refs.isEmpty { req["references"] = refs }
+        destined(&req)
         let r = core.generateImage(req)
         guard r.ok, let job = r.job else {
             flash(r.message, level: .error)
@@ -8853,11 +9326,13 @@ final class AppModel: TuningHost {
             let a = live ? clipAdjustKeys : clip.adjustKeys(layer: id)
             let c = live ? clipCropKeys : clip.cropKeys(layer: id)
             return LayerLook(adjust: !a.isEmpty && !a.isIdentity,
-                             place: !c.place.isEmpty && !c.place.isIdentity,
+                             place: (!c.place.isEmpty && !c.place.isIdentity)
+                                || (!c.edge.isEmpty && !c.edge.isIdentity),
                              turn: !c.turn.isEmpty && !c.turn.isIdentity,
                              keyed: a.keys.count > 1
                                 || c.place.keys.count > 1
-                                || c.turn.keys.count > 1)
+                                || c.turn.keys.count > 1
+                                || c.edge.keys.count > 1)
         }
         guard let pic = stagePicture else { return LayerLook() }
         let live = id == activeLayer
@@ -8947,6 +9422,18 @@ final class AppModel: TuningHost {
             redrawAdjusted()
         }
         stage.fitRequest += 1
+    }
+
+    /// A timeline's frame rate: what it holds keeps its place in time;
+    /// the project's carries the Output's with it.
+    func setCompositionRate(_ a: AssetDTO, num: Int64, den: Int64) {
+        guard let core, let projectId else { return }
+        let r = core.setCompositionRate(project: projectId, asset: a.id,
+                                        num: num, den: den)
+        if !r.ok { flash(r.message, level: .error) }
+        reloadAssets()
+        if a.isProject { reloadOutput() }
+        if clipOnStage { refreshStackPlan() }
     }
 
     /// A clip's timeline length, in its frames; 0 is its own.
@@ -9262,6 +9749,7 @@ final class AppModel: TuningHost {
         case .adjust: clipAdjustKeys.keys.map(\.frame)
         case .place: clipCropKeys.place.keys.map(\.frame)
         case .turn: clipCropKeys.turn.keys.map(\.frame)
+        case .clip: clipCropKeys.edge.keys.map(\.frame)
         // No keys yet: the layer's sound as it is, from its start.
         case .sound: layerSound.isEmpty ? [0] : layerSound.keys.map(\.frame)
         }
@@ -9300,6 +9788,7 @@ final class AppModel: TuningHost {
         case .adjust: toggle(&clipAdjustKeys)
         case .place: toggle(&clipCropKeys.place)
         case .turn: toggle(&clipCropKeys.turn)
+        case .clip: toggle(&clipCropKeys.edge)
         case .sound:
             // Written with the Trim panel's values (its didSet).
             var k = layerSound.isEmpty ? Keyframes(start: LayerSound())
@@ -9323,6 +9812,7 @@ final class AppModel: TuningHost {
         case .adjust: return of(clipAdjustKeys)
         case .place: return of(clipCropKeys.place)
         case .turn: return of(clipCropKeys.turn)
+        case .clip: return of(clipCropKeys.edge)
         case .sound: return nil
         }
     }
@@ -9337,6 +9827,7 @@ final class AppModel: TuningHost {
         case .adjust: clipAdjustKeys.setInterp(how, at: f)
         case .place: clipCropKeys.place.setInterp(how, at: f)
         case .turn: clipCropKeys.turn.setInterp(how, at: f)
+        case .clip: clipCropKeys.edge.setInterp(how, at: f)
         // Linear, as the core reads a sound's keys.
         case .sound: return
         }
@@ -9431,6 +9922,9 @@ final class AppModel: TuningHost {
         var crop = clipCropKeys
         if bypassed.contains(.place) { crop.place = Keyframes(start: CropSpec()) }
         if bypassed.contains(.turn) { crop.turn = Keyframes(start: Turn()) }
+        if bypassed.contains(.clip) {
+            crop.edge = Keyframes(start: EdgeClip())
+        }
         return ClipLook(adjust: bypassed.contains(.adjust) || mixBypassed
                                 || gradeBypassed
                             ? clipAdjustKeys.mapValues(shownAdjustments)
@@ -9566,6 +10060,9 @@ final class AppModel: TuningHost {
         case .turn:
             return keyedStage ? !clipCropKeys.turn.isIdentity
                 : crop.rotate != 0
+        case .clip:
+            return keyedStage ? !clipCropKeys.edge.isIdentity
+                : crop.isClipped
         // Nothing to hear without: the sound has no Bypass.
         case .sound: return false
         }
@@ -9581,6 +10078,7 @@ final class AppModel: TuningHost {
             c.scaleY = 1
         }
         if bypassed.contains(.turn) { c.rotate = 0 }
+        if bypassed.contains(.clip) { c.clip = [0, 0, 0, 0] }
         return c
     }
 
@@ -9740,6 +10238,62 @@ final class AppModel: TuningHost {
             return
         }
         changeCrop { $0.rotate = degrees }
+    }
+
+    /// One clipped edge, from its box: a still's; on a clip, the clip
+    /// track's value at the frame on screen. More than leaves a pixel of
+    /// the picture that way is held there: only less goes past it.
+    func setCropClip(_ edge: CropEdge, _ v: Double) {
+        changeClip { c, w, h in
+            let most = edge.most(c, width: w, height: h)
+            let now = c[edge.rawValue]
+            let want = min(1, max(0, v))
+            // Already past the most (a smaller picture now): only less.
+            c[edge.rawValue] = want <= most ? want
+                : max(most, min(now, want))
+        }
+    }
+
+    /// A jog on a clipped edge: by `d` of the picture's height or width.
+    func nudgeCropClip(_ edge: CropEdge, by d: Double) {
+        let now = shownClip[edge.rawValue]
+        setCropClip(edge, now + d)
+    }
+
+    /// The edges clipped as the panel shows them.
+    var shownClip: [Double] { crop.clip }
+
+    /// A clip change on a still's crop, or on the clip track's key at the
+    /// frame on screen; `change` gets the edges and the picture's size.
+    private func changeClip(_ change: (inout [Double], Int, Int) -> Void) {
+        let (w, h) = cropContent ?? (crop.contentWidth, crop.contentHeight)
+        if keyedStage {
+            guard layerOffStage == nil else { return }
+            clipCropKeys.edge.edit(at: keyFrame) { change(&$0.edges, w, h) }
+            clipTracksChanged()
+            return
+        }
+        changeCrop { change(&$0.clip, w, h) }
+    }
+
+    /// The clip's reset: no edge clipped -- a clip's whole clip track,
+    /// back to one key at its first frame.
+    func resetCropClip() {
+        if keyedStage {
+            clipCropKeys.edge = Keyframes(start: EdgeClip())
+            clipTracksChanged()
+            return
+        }
+        changeCrop { $0.clip = [0, 0, 0, 0] }
+    }
+
+    var cropClipIsReset: Bool {
+        if keyedStage {
+            return clipCropKeys.edge == Keyframes(start: EdgeClip())
+                || clipCropKeys.edge.isIdentity
+                    && clipCropKeys.edge.keys.count == 1
+        }
+        return !crop.isClipped
     }
 
     /// The background, where the picture does not reach: a still's; a
@@ -10626,7 +11180,7 @@ final class AppModel: TuningHost {
     var titlePanelOpen = false
     /// The window's width and the name's, for the title bar's groups to
     /// fit (TitleBarControls: those without room fold into its ">>").
-    var titleBarWidth: CGFloat = 1024
+    var titleBarWidth: CGFloat = 1126
     var titleFieldWidth: CGFloat = 200
     /// Each title-bar group's width as laid out.
     var titleGroupWidths: [TitleBarFold: CGFloat] = [:]
@@ -10986,6 +11540,9 @@ final class AppModel: TuningHost {
         guard isAnonymous, !assets.isEmpty || document.dirty else {
             return true
         }
+        // The intro's tour project (DESIGN §10e): its samples, never the
+        // person's work -- gone without a question.
+        if isTourDemo { return true }
         let title = String(localized: "Do you want to save the anonymous project “\(windowTitle)”?")
         let env = ProcessInfo.processInfo.environment
         if env["VALTZ_SNAPSHOT"] != nil {
@@ -11274,6 +11831,8 @@ final class AppModel: TuningHost {
     /// A scripted run's answer to the next close alert, over
     /// VALTZ_SNAPSHOT_CLOSE (VALTZ_SNAPSHOT_CLOSE_WINDOW's).
     @ObservationIgnored var snapshotCloseAnswer: String?
+    /// The intro's tour project (Onboarding): closed without a question.
+    @ObservationIgnored var isTourDemo = false
 
     /// The editor's window asked to close -- its close button: the
     /// project asked about FIRST, while the window is still there, so
@@ -11549,6 +12108,9 @@ final class AppModel: TuningHost {
                 let handled = MainActor.assumeIsolated {
                     // Another window's (EditorWindows.owner).
                     guard let self, self.owns(event) else { return false }
+                    // The intro's tour holds the keys (TourEngine's gate:
+                    // Escape ends it, the rest held back).
+                    if TourEngine.active != nil { return false }
                     // A closed project's tasks being stopped: the window
                     // takes no key -- typing, its shortcuts, the menus'.
                     if self.closingTasks != nil,
@@ -11978,7 +12540,7 @@ final class AppModel: TuningHost {
         // The generation settings, at their defaults.
         modality = .image
         modelChoice = ""
-        orientation = .square
+        orientation = .landscape
         aspectRatio = .threeTwo
         sizeClass = .standard
         customSize = nil
@@ -12100,6 +12662,7 @@ final class AppModel: TuningHost {
         case "keys.move": String(localized: "Move Key")
         case "canvas": String(localized: "Canvas Size")
         case "timeline": String(localized: "Length")
+        case "composition.rate": String(localized: "Frame Rate")
         case "page.add": String(localized: "Add Page")
         case "page.remove": String(localized: "Remove Page")
         case "layer.add": String(localized: "Add Layer")
@@ -12158,7 +12721,10 @@ final class AppModel: TuningHost {
         case "asset.place": String(localized: "Place")
         case "asset.instantiate": String(localized: "Place on Stage")
         case "prompt.text", "prompt.capture": String(localized: "Prompt")
+        case "prompt.new": String(localized: "New Prompt")
+        case "prompt.duplicate": String(localized: "Duplicate Prompt")
         case "prompt.enhance": String(localized: "Apply Suggestion")
+        case "tune.save": String(localized: "Save Tune")
         case "composition.new": String(localized: "New Composition")
         case "capture.record": String(localized: "Recording")
         case "generate.speech": String(localized: "Make Speech")
@@ -12172,6 +12738,10 @@ final class AppModel: TuningHost {
     /// The fit button: pressed in, it fits now and keeps fitting as the
     /// window, the panels or the image change; released, the zoom stays.
     func toggleFit() {
+        if screen == .atlas {
+            atlasFit()
+            return
+        }
         if screen == .trainer {
             trainer.zoom(trainer.stageZoom == nil ? .actualSize : .fit)
             return
@@ -12187,6 +12757,9 @@ final class AppModel: TuningHost {
     /// clip's frames (not a sound's, nor a preview's).
     var canZoom: Bool {
         if screen == .trainer { return trainer.stagePath != nil }
+        if screen == .atlas {
+            return atlas.map { !$0.graph.nodes.isEmpty } ?? false
+        }
         // The Prompt Editor's stage is a small view, fitted.
         guard screen == .editor && stageVisible && !promptImmersive else {
             return false
@@ -12199,9 +12772,18 @@ final class AppModel: TuningHost {
 
     /// Zoom the stage.
     func zoom(_ step: ZoomStep) {
-        // The trainer's stage has a zoom of its own.
+        // The trainer's stage has a zoom of its own; the Atlas's graph.
         if screen == .trainer {
             trainer.zoom(step)
+            return
+        }
+        if screen == .atlas {
+            switch step {
+            case .zoomOut: atlasZoom(by: 1 / 1.25)
+            case .actualSize: setAtlasZoom(1)
+            case .fit: atlasFit()
+            case .zoomIn: atlasZoom(by: 1.25)
+            }
             return
         }
         func apply(_ v: inout ViewerState) {
@@ -12433,8 +13015,7 @@ final class AppModel: TuningHost {
     /// own file stamped after its copy.
     func save(to dest: URL, as choice: ExportChoice, quality: Int? = nil,
               video: [String: Any]? = nil, promptAndSeed: Bool = false) {
-        guard choice != .original, let core, let projectId,
-              let asset = currentAsset else {
+        guard choice != .original, let asset = currentAsset else {
             saveCurrent(to: dest, promptAndSeed: promptAndSeed)
             return
         }
@@ -12442,6 +13023,17 @@ final class AppModel: TuningHost {
         // latest values first -- a clip's keyed look and marks too (a crop
         // changed just before was exported without it).
         flushPanels()
+        export(asset, to: dest, as: choice, quality: quality, video: video,
+               promptAndSeed: promptAndSeed, showOnStage: true)
+    }
+
+    /// `asset` exported to `dest` as `choice` -- a job of the export lane,
+    /// its row in Assets -- shown on the stage as it goes where it is a
+    /// clip the stage could show (`showOnStage`); the Atlas's Export too.
+    func export(_ asset: AssetDTO, to dest: URL, as choice: ExportChoice,
+                quality: Int? = nil, video: [String: Any]? = nil,
+                promptAndSeed: Bool = false, showOnStage: Bool = false) {
+        guard let core, let projectId else { return }
         var request: [String: Any] = [
             "project": projectId, "asset": asset.id,
             "format": choice.rawValue, "path": dest.path,
@@ -12462,7 +13054,8 @@ final class AppModel: TuningHost {
         // in Assets shows it (a click there puts it on the stage).
         let first = tasks.first { $0.job == job }.map { $0.position == 0 }
             ?? tasks.isEmpty
-        if asset.kind == "video", first, generationJob == nil {
+        if showOnStage, asset.kind == "video", first,
+           generationJob == nil {
             withAnimation(Self.motion) {
                 exportShow = ExportShow(job: job,
                                         file: dest.lastPathComponent)
@@ -12503,8 +13096,26 @@ final class AppModel: TuningHost {
     /// marks its own matches (PromptEditor).
     func searchChanged() {
         let q = searchText.trimmingCharacters(in: .whitespaces)
+        guard searchTarget == .ui else {
+            // The editor's settings no longer lit: the card the search
+            // opened shut again.
+            if !searchHits.isEmpty { searchHits = [] }
+            if searchOpenedPanel {
+                withAnimation(Self.motion) { openPanel = panelBeforeSearch }
+                searchOpenedPanel = false
+            }
+            setSearchMatches(q.isEmpty ? [] : searchTarget == .layers
+                                 ? layerSearchMatches(q)
+                                 : searchTarget == .atlas
+                                 ? atlasSearchMatches(q)
+                                 : assetSearchMatches(q),
+                             keep: nil)
+            revealSearchMatch()
+            return
+        }
         let hits = !q.isEmpty ? SettingsRow.matching(q, in: self) : []
         searchHits = Set(hits.map(\.id))
+        setSearchMatches(hits.map(\.id), keep: nil)
         // The card with the most matches; the generation card on a tie.
         // A row always in view (the modality tab) opens none.
         let want: ComposerPanel? = !hits.contains { $0.panel != nil } ? nil
@@ -12524,6 +13135,142 @@ final class AppModel: TuningHost {
                 openPanel = panelBeforeSearch
                 searchOpenedPanel = false
             }
+        }
+    }
+
+    /// The search's matches, the current one `keep` where it is among
+    /// them (else the first).
+    private func setSearchMatches(_ ids: [String], keep: String?) {
+        searchMatches = ids
+        searchMatchSet = Set(ids)
+        searchIndex = keep.flatMap { k in ids.firstIndex(of: k) } ?? 0
+    }
+
+    /// The search looks through `t` now.
+    func setSearchTarget(_ t: SearchTarget) {
+        guard t != searchTarget else { return }
+        searchTarget = t
+        searchChanged()
+    }
+
+    /// The next match (‹ › and Return / ⇧Return), round from the last to
+    /// the first.
+    func stepSearch(_ by: Int) {
+        guard !searchMatches.isEmpty else { return }
+        let n = searchMatches.count
+        searchIndex = ((searchIndex + by) % n + n) % n
+        revealSearchMatch()
+    }
+
+    /// How a settings row is lit by the search: found, or the current one.
+    func searchLevel(_ id: String) -> SearchLevel {
+        guard searchTarget == .ui, searchHits.contains(id) else {
+            return .none
+        }
+        return id == searchCurrentId ? .current : .hit
+    }
+
+    /// How a layer's or an asset's row is lit by the search.
+    func searchLevel(_ id: String, _ t: SearchTarget) -> SearchLevel {
+        guard searchTarget == t, searchMatchSet.contains(id) else {
+            return .none
+        }
+        return id == searchCurrentId ? .current : .hit
+    }
+
+    /// Found again where what it looks through changed -- the layers, the
+    /// assets -- the current one kept where it still is.
+    func refreshSearch() {
+        let q = searchText.trimmingCharacters(in: .whitespaces)
+        guard searchTarget != .ui, !q.isEmpty else { return }
+        setSearchMatches(searchTarget == .layers ? layerSearchMatches(q)
+                         : searchTarget == .atlas ? atlasSearchMatches(q)
+                         : assetSearchMatches(q),
+                         keep: searchCurrentId)
+    }
+
+    /// What the search looks through changing: the stage's layers, by name
+    /// and folder, or Assets.
+    var searchSourceKey: String {
+        switch searchTarget {
+        case .ui: return ""
+        case .layers:
+            let s = stageStack
+            return (s?.id ?? "") + (s?.layerStack.map {
+                $0.id + "\u{1}" + $0.title + "\u{1}" + ($0.folder ?? "")
+            }.joined(separator: "\u{2}") ?? "")
+        case .assets:
+            return listedAssets.map { $0.id + "\u{1}" + $0.name }
+                .joined(separator: "\u{2}")
+        case .atlas:
+            return (atlas?.graph.nodes.map(\.id) ?? [])
+                .joined(separator: "\u{2}")
+                + listedAssets.map { $0.id + "\u{1}" + $0.name }
+                    .joined(separator: "\u{2}")
+        }
+    }
+
+    /// The layers whose name, what they show or their folder's name has
+    /// every word: top first, as the timeline lists them.
+    private func layerSearchMatches(_ q: String) -> [String] {
+        let words = Self.filterWords(q)
+        return (stageStack?.layerStack ?? []).reversed().filter { l in
+            Self.matches(words, in: [l.title, source(of: l)?.name,
+                                     l.folder.map(layerFolderName)])
+        }.map(\.id)
+    }
+
+    /// The assets whose name has every word, in Assets' order: each
+    /// folder's, then those in none.
+    private func assetSearchMatches(_ q: String) -> [String] {
+        let words = Self.filterWords(q)
+        let found = listedAssets.filter { Self.matches(words, in: [$0.name]) }
+        var out: [String] = []
+        for f in assetFolders {
+            out += found.filter { $0.folder == f.id }.map(\.id)
+        }
+        out += found.filter { ($0.folder ?? "").isEmpty }.map(\.id)
+        return out
+    }
+
+    /// The current match shown: a settings row's card opened; a layer's
+    /// timeline in the prompt's place, its folder opened, the row in
+    /// sight; an asset's Assets shown, its folder opened, in sight.
+    func revealSearchMatch() {
+        guard let id = searchCurrentId else { return }
+        switch searchTarget {
+        case .ui:
+            let row = SettingsRow.matching(
+                searchText.trimmingCharacters(in: .whitespaces), in: self)
+                .first { $0.id == id }
+            guard let p = row?.panel, p != openPanel else { return }
+            withAnimation(Self.motion) {
+                if !searchOpenedPanel {
+                    panelBeforeSearch = openPanel
+                    searchOpenedPanel = true
+                }
+                openPanel = p
+            }
+        case .layers:
+            if !timelineOpen && timelineAvailable { showTimeline(true) }
+            if let l = stageStack?.layerStack.first(where: { $0.id == id }),
+               let f = l.folder, isFolderFolded(f) {
+                toggleFolderFolded(f)
+            }
+        case .assets:
+            if let f = asset(id: id)?.folder, closedFolders.contains(f) {
+                closedFolders.remove(f)
+            }
+            if !inspectorOpen || inspectorTab != .assets {
+                withAnimation(Self.motion) {
+                    inspectorOpen = true
+                    inspectorTab = .assets
+                }
+            }
+            assetScrollTarget = id
+            assetScrollCount += 1
+        case .atlas:
+            atlasReveal(id)
         }
     }
 
@@ -12695,6 +13442,14 @@ final class AppModel: TuningHost {
             }
             if let phase = JobPhase(p), jobs[job]?.phase != phase {
                 jobs[job]?.phase = phase
+                // Refining after the preview: the preview's last frames
+                // stay on the stage, said to be refined, step by step.
+                if job == generationJob, phase.phase == "refine",
+                   phase.steps > 0, stage.clip != nil || stage.a != nil,
+                   stage.clip?.draft != true {
+                    let d = String(phase.step), n = String(phase.steps)
+                    stage.aLabel = String(localized: "Refining · step \(d) of \(n)")
+                }
                 if let left = phase.left { estimateEnd(job, in: left) }
                 if job == exportShow?.job, let left = phase.left {
                     exportShow?.ends = Date.now.addingTimeInterval(left)
@@ -12722,6 +13477,8 @@ final class AppModel: TuningHost {
                 let step = p["step"] as? Int ?? 0
                 taskContexts[job]?.step = step
                 taskContexts[job]?.steps = p["steps"] as? Int ?? 0
+                taskContexts[job]?.refineSteps =
+                    p["refine_steps"] as? Int ?? 0
                 if ev.clip.isEmpty {
                     taskContexts[job]?.preview = img
                     taskContexts[job]?.clip = nil
@@ -12734,11 +13491,29 @@ final class AppModel: TuningHost {
             if job == generationJob, let ctx = taskContexts[job] {
                 liveStep = ctx.step
                 liveSteps = ctx.steps
+                liveRefineSteps = ctx.refineSteps
                 if let clip = ctx.clip {
                     showLiveClip(clip)
                 } else if let img = ctx.preview {
                     showLive(img)
                 }
+            }
+        // An MCP client at work on this window's project: said on the
+        // screen, for a person looking at Valtz (DESIGN §9e).
+        case "mcp.connected", "mcp.call":
+            guard (p["project"] as? String) == projectId else { break }
+            let client = p["client"] as? String
+                ?? String(localized: "An agent")
+            let title = p["title"] as? String ?? ""
+            if ev.kind == "mcp.connected" {
+                flash(String(localized: "\(client) connected over MCP"),
+                      level: .info)
+            } else if p["asks"] as? Bool == true {
+                flash(String(localized: "\(client) asks to \(title): answer in the Agent chat"),
+                      level: .warning)
+            } else {
+                flash(String(localized: "\(client): \(title)…"),
+                      level: .info)
             }
         case "agent.changed":
             if (p["agent"] as? String) == agent?.agent {
@@ -12800,7 +13575,7 @@ final class AppModel: TuningHost {
         stage.a = img
         stage.video = nil
         stage.clip = nil
-        stage.aLabel = String(localized: "Step \(liveStep) of \(liveSteps)")
+        stage.aLabel = liveStepLabel
         stageBaseURL = nil
         stageBaseOriginal = nil
         stageBeforeBase = nil
@@ -12836,7 +13611,7 @@ final class AppModel: TuningHost {
         stage.mode = .a
         stage.aLabel = clip.draft
             ? String(localized: "Low resolution pass")
-            : String(localized: "Step \(liveStep) of \(liveSteps)")
+            : liveStepLabel
         stageBaseURL = nil
         stageBaseOriginal = nil
         stageBeforeBase = nil
@@ -13495,6 +14270,12 @@ final class AppModel: TuningHost {
             clipCropKeys.place.set(c, at: frame)
         case .turn:
             clipCropKeys.turn.set(Turn(degrees: kv["rotate"] ?? 0), at: frame)
+        case .clip:
+            var e = clipCropKeys.edge.value(at: frame) ?? EdgeClip()
+            for (i, edge) in CropEdge.allCases.enumerated() {
+                if let x = kv[edge.key] { e.edges[i] = x }
+            }
+            clipCropKeys.edge.set(e, at: frame)
         case .sound:
             // "volume", "pitch", "eq_0" ... by the core's names.
             var v = layerSound.value(at: frame) ?? LayerSound()
@@ -13528,13 +14309,20 @@ final class AppModel: TuningHost {
                 case "pad_g": c.pad[1] = v
                 case "pad_b": c.pad[2] = v
                 case "pad_a": c.pad[3] = v
-                default: break
+                default:
+                    if let e = CropEdge.allCases.first(where: { $0.key == k }) {
+                        c.clip[e.rawValue] = v
+                    }
                 }
             }
         }
-        // A clip's turn and background are its own, not the placement's.
+        // A clip's turn, clip and background are its own, not the
+        // placement's.
         guard keyedStage else { return }
         if let r = kv["rotate"] { setCropRotate(r) }
+        for e in CropEdge.allCases {
+            if let v = kv[e.key] { setCropClip(e, v) }
+        }
         let pads = ["pad_r", "pad_g", "pad_b", "pad_a"]
         if pads.contains(where: { kv[$0] != nil }) {
             var rgba = clipCropKeys.pad

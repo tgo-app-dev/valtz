@@ -380,6 +380,12 @@ ModelStore::scan_(const ModelEntry& e) const
     }
   }
   InstallInfo orig = scan_roots_(e, roots);
+  if (orig.state != InstallState::Installed && !e.inside.empty()) {
+    if (InstallInfo in = scan_inside_(e);
+        in.state == InstallState::Installed) {
+      orig = in;
+    }
+  }
   if (copy.compressed_bits == 0) {
     return orig;
   }
@@ -464,7 +470,7 @@ ModelStore::scan_roots_(const ModelEntry& e,
       }
       continue;
     }
-    info = scan_dir_(e, dir, info);
+    info = scan_dir_(e, dir, info, /*own=*/true);
     if (info.state == InstallState::Installed && !e.hf_path.empty() &&
         fs::exists(download_mark(root, e), ec)) {
       info.state = InstallState::Partial;
@@ -483,14 +489,59 @@ ModelStore::scan_roots_(const ModelEntry& e,
 // partial download.
 InstallInfo
 ModelStore::scan_dir_(const ModelEntry& e, const fs::path& dir,
-                      InstallInfo info) const
+                      InstallInfo info, bool own) const
 {
   std::error_code ec;
   info.dir = dir;
+  // What is walked: the folder, or -- its own folder, shared (catalog
+  // `only`) -- the paths in it that are this model, a link among them
+  // never (one laid for another model's files: Controller::fit_parts_).
+  std::vector<fs::path> walk;
+  std::vector<fs::path> files;
+  if (!own || e.only.empty()) {
+    walk.push_back(dir);
+  } else {
+    for (const auto& o : e.only) {
+      const fs::path p = dir / o;
+      if (fs::is_symlink(p, ec)) {
+        continue;
+      }
+      if (fs::is_directory(p, ec)) {
+        walk.push_back(p);
+      } else if (fs::is_regular_file(p, ec)) {
+        files.push_back(p);
+      } else {
+        fs::path part = p;
+        part += ".part";
+        if (fs::exists(part, ec)) {
+          files.push_back(part);
+        }
+      }
+    }
+    if (walk.empty() && files.empty()) {
+      info.state = InstallState::Missing;
+      return info;
+    }
+  }
     bool weights = false;
     bool partial = false;
+    const auto count = [&](const fs::path& p, std::uint64_t bytes) {
+      auto ext = p.extension().string();
+      if (ext == ".part") {
+        partial = true;
+      }
+      if (ext == ".safetensors" || ext == ".gguf" || ext == ".mlpackage" ||
+          ext == ".pth" || ext == ".bin") {
+        weights = true;
+      }
+      info.bytes += bytes;
+    };
+    for (const auto& f : files) {
+      count(f, fs::file_size(f, ec));
+    }
+    for (const auto& w : walk) {
     for (auto it = fs::recursive_directory_iterator(
-             dir, fs::directory_options::follow_directory_symlink |
+             w, fs::directory_options::follow_directory_symlink |
                       fs::directory_options::skip_permission_denied, ec);
          it != fs::recursive_directory_iterator(); it.increment(ec)) {
       if (ec) {
@@ -499,19 +550,22 @@ ModelStore::scan_dir_(const ModelEntry& e, const fs::path& dir,
       if (!it->is_regular_file(ec)) {
         continue;
       }
-      auto ext = it->path().extension().string();
-      if (ext == ".part") {
-        partial = true;
-      }
-      if (ext == ".safetensors" || ext == ".gguf" || ext == ".mlpackage" ||
-          ext == ".pth" || ext == ".bin") {
-        weights = true;
-      }
-      info.bytes += it->file_size(ec);
+      count(it->path(), it->file_size(ec));
+    }
     }
     info.state = partial   ? InstallState::Partial
                  : weights ? InstallState::Installed
                            : InstallState::Partial;
+  // A FRAME Valtz laid (catalog `frame`, Controller::fit_frame_): its
+  // configs alone, marked -- whole as what it is, its weights to be
+  // given apart. A download over it brings weights (or its `.part`s):
+  // that download's state from then on.
+  if (!weights && !partial && !e.frame.empty() &&
+      fs::exists(dir / kFrameMarker, ec)) {
+    info.state = InstallState::Installed;
+    info.frame = true;
+    return info;
+  }
   // Weights and no `.part` is not yet whole: a sharded download paused
   // between shards leaves exactly that. Each shard a safetensors index
   // names there -- else what came down of it, Partial. (A download of
@@ -529,9 +583,12 @@ ModelStore::scan_dir_(const ModelEntry& e, const fs::path& dir,
       }
     }
   }
-  if (info.state == InstallState::Installed) {
+  for (const auto& w : walk) {
+    if (info.state != InstallState::Installed) {
+      break;
+    }
     for (auto it = fs::recursive_directory_iterator(
-             dir, fs::directory_options::follow_directory_symlink |
+             w, fs::directory_options::follow_directory_symlink |
                       fs::directory_options::skip_permission_denied, ec);
          it != fs::recursive_directory_iterator(); it.increment(ec)) {
       if (ec) {
@@ -560,6 +617,41 @@ ModelStore::scan_dir_(const ModelEntry& e, const fs::path& dir,
     }
   }
   return info;
+}
+
+// In another model's folder, as a whole download of it carries this one
+// (catalog `inside`): a real folder there -- never a link, which is one
+// Valtz laid to this model's own place -- and never a compressed copy's
+// (its layout is the quantizer's).
+InstallInfo
+ModelStore::scan_inside_(const ModelEntry& e) const
+{
+  InstallInfo best;
+  if (_catalog == nullptr) {
+    return best;
+  }
+  for (const auto& in : e.inside) {
+    const ModelEntry* host = _catalog->find(in.model);
+    if (host == nullptr || host->id == e.id) {
+      continue;
+    }
+    const InstallInfo hi = info(*host);
+    if (hi.state != InstallState::Installed || hi.compressed_bits > 0 ||
+        hi.dir.empty()) {
+      continue;
+    }
+    const fs::path d = in.at.empty() ? hi.dir : hi.dir / in.at;
+    std::error_code ec;
+    if (fs::is_symlink(d, ec) || !fs::is_directory(d, ec)) {
+      continue;
+    }
+    InstallInfo i = scan_dir_(e, d, InstallInfo{}, /*own=*/true);
+    if (i.state == InstallState::Installed) {
+      i.linked = hi.linked;
+      return i;
+    }
+  }
+  return best;
 }
 
 InstallInfo

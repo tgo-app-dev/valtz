@@ -186,6 +186,8 @@ Core::create(const std::string& config_json)
       // configuration is kept, empty the standard place.
       cfg.fleet = jget(j, "fleet", false);
       cfg.fleet_config = jget<std::string>(j, "fleet_config", "");
+      // Valtz as a server (DESIGN §9e), listening as its settings say.
+      cfg.serve = jget(j, "serve", false);
       for (const auto& r : jget(j, "model_roots",
                                 std::vector<std::string>{})) {
         cfg.model_roots.emplace_back(r);
@@ -685,6 +687,68 @@ Core::set_agent_key(const std::string& request_json)
 }
 
 std::string
+Core::serve_settings() const
+{
+  return guarded([&] {
+    return ok({{"settings", _impl->ctl->serve_settings()},
+               {"state", _impl->ctl->serve_state()}});
+  });
+}
+
+std::string
+Core::set_serve_settings(const std::string& request_json)
+{
+  return guarded([&] {
+    auto j = parse(request_json);
+    if (!j.ok()) {
+      return err(j.error());
+    }
+    auto st = _impl->ctl->set_serve_settings(*j);
+    // Saved, whether or not it could listen: the state says why not.
+    const Json both = {{"settings", _impl->ctl->serve_settings()},
+                       {"state", _impl->ctl->serve_state()}};
+    if (!st.ok()) {
+      Json e = Json::parse(err(st.error()), nullptr, false);
+      if (e.is_object()) {
+        e["settings"] = both["settings"];
+        e["state"] = both["state"];
+        return to_text(e);
+      }
+    }
+    return ok(both);
+  });
+}
+
+std::string
+Core::serve_state() const
+{
+  return guarded([&] { return ok(_impl->ctl->serve_state()); });
+}
+
+std::string
+Core::serve_new_token()
+{
+  return guarded([&] {
+    auto t = _impl->ctl->serve_new_token();
+    return t.ok() ? ok({{"token", *t}}) : err(t.error());
+  });
+}
+
+std::string
+Core::serve_front_project(const std::string& request_json)
+{
+  return guarded([&] {
+    auto j = parse(request_json);
+    if (!j.ok()) {
+      return err(j.error());
+    }
+    auto pid = ProjectId::parse(jget<std::string>(*j, "project", ""));
+    _impl->ctl->serve_front_project(pid ? *pid : ProjectId{});
+    return ok(Json::object());
+  });
+}
+
+std::string
 Core::log_since(const std::string& request_json) const
 {
   return guarded([&] {
@@ -702,6 +766,30 @@ void
 Core::clear_log()
 {
   _impl->ctl->clear_log();
+}
+
+void
+Core::note_log(const std::string& request_json)
+{
+  auto j = parse(request_json);
+  if (!j.ok()) {
+    return;
+  }
+  const auto cat = jget<std::string>(*j, "category", "app");
+  VALTZ_LOG_INFO(cat.c_str(), "{}", jget<std::string>(*j, "text", ""));
+}
+
+std::string
+Core::onboarding_plan(const std::string& request_json) const
+{
+  return guarded([&] {
+    auto j = parse(request_json);
+    if (!j.ok()) {
+      return err(j.error());
+    }
+    return ok(_impl->ctl->onboarding_plan(
+        jget(*j, "uses", std::vector<std::string>{})));
+  });
 }
 
 std::string
@@ -830,6 +918,9 @@ Core::catalog_json() const
     j["presets"] = std::move(presets);
     const auto* t = c.turbo_adapter(m);
     j["turbo"] = t ? t->name : std::string();
+    // Its configuration alone here (catalog `frame`): it runs with a DiT
+    // given apart, the preset's LoRAs being for its own.
+    j["is_frame"] = c.model_store().info(m).frame;
     arr.push_back(std::move(j));
   }
   return to_text(arr);
@@ -1349,6 +1440,14 @@ Core::assets_json(const std::string& project_id) const
         }
         j["uses"] = uses;
         j["enhanced"] = enhanced;
+        // A BOUND prompt's references (the Atlas's bind node), in order.
+        if (auto b = _impl->ctl->bound_references(*id, a.id); !b.empty()) {
+          Json ids = Json::array();
+          for (const auto& x : b) {
+            ids.push_back(x.str());
+          }
+          j["bound"] = std::move(ids);
+        }
       }
       if (a.origin == project::Origin::Derived) {
         auto st = p->staleness(a.id);
@@ -1443,6 +1542,13 @@ Core::asset_op(const std::string& request_json)
     // "assets", "refs", "settings"}: Controller::generate_node_op.
     if (op == "generate-node") {
       auto r = c.generate_node_op(*pid, *j);
+      return r.ok() ? ok(std::move(*r)) : err(r.error());
+    }
+    // Custom's values saved as a TUNE asset, listed, read back --
+    // {"action", "model", "values", "preference", "name", "asset"}:
+    // Controller::tune_op.
+    if (op == "tune") {
+      auto r = c.tune_op(*pid, *j);
       return r.ok() ? ok(std::move(*r)) : err(r.error());
     }
     // File › Insert Valtz Mark -- {"onto"?, "offset"?} -> {"asset": the
@@ -1771,6 +1877,7 @@ Core::generate_image(const std::string& request_json)
     }
     GenerateImageRequest req;
     req.project = *pid;
+    req.run_on = jget<std::string>(*j, "run_on", "");
     req.prompt = jget<std::string>(*j, "prompt", "");
     req.negative = jget<std::string>(*j, "negative", "");
     req.model = jget<std::string>(*j, "model", "");
@@ -1819,6 +1926,7 @@ Core::generate_video(const std::string& request_json)
     }
     GenerateVideoRequest req;
     req.project = *pid;
+    req.run_on = jget<std::string>(*j, "run_on", "");
     req.prompt = jget<std::string>(*j, "prompt", "");
     req.model = jget<std::string>(*j, "model", "");
     req.name = jget<std::string>(*j, "name", "");
@@ -1940,6 +2048,7 @@ Core::generate_audio(const std::string& request_json)
     }
     GenerateAudioRequest req;
     req.project = *pid;
+    req.run_on = jget<std::string>(*j, "run_on", "");
     req.prompt = jget<std::string>(*j, "prompt", "");
     req.lyrics = jget<std::string>(*j, "lyrics", "");
     req.model = jget<std::string>(*j, "model", "");
@@ -2017,6 +2126,41 @@ Core::set_prompt_text(const std::string& request_json)
     auto st = _impl->ctl->set_prompt_text(*pid, *aid,
                                           jget<std::string>(*j, "text", ""));
     return st.ok() ? ok() : err(st.error());
+  });
+}
+
+std::string
+Core::new_prompt(const std::string& request_json)
+{
+  return guarded([&] {
+    auto j = parse(request_json);
+    if (!j.ok()) {
+      return err(j.error());
+    }
+    auto pid = parse_id<ProjectId>(jget<std::string>(*j, "project", ""));
+    if (!pid.ok()) {
+      return err(pid.error());
+    }
+    auto a = _impl->ctl->new_prompt(*pid);
+    return a.ok() ? ok({{"asset", a->str()}}) : err(a.error());
+  });
+}
+
+std::string
+Core::duplicate_prompt(const std::string& request_json)
+{
+  return guarded([&] {
+    auto j = parse(request_json);
+    if (!j.ok()) {
+      return err(j.error());
+    }
+    auto pid = parse_id<ProjectId>(jget<std::string>(*j, "project", ""));
+    auto aid = parse_id<AssetId>(jget<std::string>(*j, "asset", ""));
+    if (!pid.ok() || !aid.ok()) {
+      return err(Code::InvalidArgument, "bad id");
+    }
+    auto a = _impl->ctl->duplicate_prompt(*pid, *aid);
+    return a.ok() ? ok({{"asset", a->str()}}) : err(a.error());
   });
 }
 
@@ -2220,6 +2364,13 @@ Core::set_timeline(const std::string& request_json)
     auto aid = parse_id<AssetId>(jget<std::string>(*j, "asset", ""));
     if (!pid.ok() || !aid.ok()) {
       return err(Code::InvalidArgument, "bad id");
+    }
+    // {"rate_num", "rate_den"}: the timeline's frame rate, in place of
+    // its length (Controller::set_composition_rate).
+    if (const auto num = jget<std::int64_t>(*j, "rate_num", 0); num > 0) {
+      auto st = _impl->ctl->set_composition_rate(
+          *pid, *aid, Rational(num, jget<std::int64_t>(*j, "rate_den", 1)));
+      return st.ok() ? ok() : err(st.error());
     }
     auto st = _impl->ctl->set_timeline(*pid, *aid,
                                        jget<std::int64_t>(*j, "frames", 0));
@@ -2452,8 +2603,13 @@ Core::crop_placement(const std::string& request_json) const
         media::crop_from_json(jget(*j, "crop", Json::object())),
         jget(*j, "width", 0.0), jget(*j, "height", 0.0));
     const auto& m = p.transform;
-    return ok({{"canvas", {p.canvas_w, p.canvas_h}},
-               {"transform", {m.a, m.b, m.c, m.d, m.tx, m.ty}}});
+    Json out = {{"canvas", {p.canvas_w, p.canvas_h}},
+                {"transform", {m.a, m.b, m.c, m.d, m.tx, m.ty}}};
+    // What is kept of the content, its pixels y up (media/crop.h).
+    if (p.clipped) {
+      out["clip"] = {p.clip_x, p.clip_y, p.clip_w, p.clip_h};
+    }
+    return ok(std::move(out));
   });
 }
 

@@ -30,8 +30,10 @@
 // and a still's flat value reads as a track of one key at frame 0, so
 // one reader takes both. A clip's CROP is two tracks keyed apart -- where
 // its frames lie (offsets and scales: "keys") and how they are turned
-// ("rotate_keys": [{"frame", "rotate"}]) -- and one background colour
-// for the whole clip ("pad_r" ... "pad_a").
+// ("rotate_keys": [{"frame", "rotate"}]) and what of its edges is
+// clipped ("clip_keys": [{"frame", "clip_t", "clip_r", "clip_b",
+// "clip_l"}], 2026-11-27) -- and one background colour for the whole clip
+// ("pad_r" ... "pad_a").
 
 #ifndef VALTZ_MEDIA_KEYFRAMES_H
 #define VALTZ_MEDIA_KEYFRAMES_H
@@ -56,6 +58,18 @@ struct Rotation {
 
   bool identity() const { return degrees == 0; }
   bool operator==(const Rotation&) const = default;
+};
+
+// A clip's EDGES clipped (media/crop.h Crop::clip): top, right, bottom,
+// left, each a share of the content's height or width -- keyed on its
+// own.
+struct Clip {
+  std::array<double, 4> edges{0, 0, 0, 0};
+
+  bool identity() const {
+    return edges[0] == 0 && edges[1] == 0 && edges[2] == 0 && edges[3] == 0;
+  }
+  bool operator==(const Clip&) const = default;
 };
 
 // A composition layer's playback RATE (DESIGN §6a): its source advances
@@ -140,6 +154,7 @@ Sound lerp(const Sound& a, const Sound& b, double t);
 Adjustments lerp(const Adjustments& a, const Adjustments& b, double t);
 Crop lerp(const Crop& a, const Crop& b, double t);
 Rotation lerp(const Rotation& a, const Rotation& b, double t);
+Clip lerp(const Clip& a, const Clip& b, double t);
 
 // How a key's value goes on to the next key's (above).
 enum class Interp { Hold, Linear, Spline };
@@ -174,6 +189,8 @@ Crop spline(const Crop& p, const Crop& a, const Crop& b, const Crop& n,
             const SplineSpan&);
 Rotation spline(const Rotation& p, const Rotation& a, const Rotation& b,
                 const Rotation& n, const SplineSpan&);
+Clip spline(const Clip& p, const Clip& a, const Clip& b, const Clip& n,
+            const SplineSpan&);
 
 template <class T>
 struct Keyframe {
@@ -304,24 +321,30 @@ using KeyedSpeed = Keyed<Speed>;
 using KeyedSound = Keyed<Sound>;
 
 // A clip's crop: where its frames lie on the canvas (offsets and scales;
-// the keys' own rotation unused) and how they are turned, two tracks
-// keyed apart, over one background colour.
+// the keys' own rotation and clip unused), how they are turned and what
+// of their edges is clipped, three tracks keyed apart, over one
+// background colour.
 struct KeyedCrop {
   Keyed<Crop>           place;
   Keyed<Rotation>       turn;
+  Keyed<Clip>           edge;
   std::array<double, 4> pad{0, 0, 0, 1};
   Rational              rate{0, 1};
 
-  bool empty() const { return place.empty() && turn.empty(); }
-  bool identity() const { return place.identity() && turn.identity(); }
+  bool empty() const { return place.empty() && turn.empty() && edge.empty(); }
+  bool identity() const {
+    return place.identity() && turn.identity() && edge.identity();
+  }
 
-  // The crop at `frame`: the placement there, turned as the clip is there,
-  // over the background.
+  // The crop at `frame`: the placement there, turned and clipped as the
+  // clip is there, over the background.
   Crop
   at(double frame) const
   {
     Crop c = place.at(frame);
     c.rotate = turn.at(frame).degrees;
+    c.clip = held_clip(edge.at(frame).edges, c.content.width,
+                       c.content.height);
     c.pad = pad;
     return c;
   }

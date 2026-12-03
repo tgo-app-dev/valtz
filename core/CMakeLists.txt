@@ -72,6 +72,10 @@ set(VALTZ_CORE_SOURCES
   src/agent/agent.cc
   src/agent/compaction.cc
   src/agent/cloud.mm
+  src/serve/http.cc
+  src/serve/mcp.cc
+  src/serve/settings.cc
+  src/serve/wire.cc
   src/ext/extension.cc
   src/fleet/far-lend.cc
   src/fleet/far-compute.mm
@@ -86,6 +90,8 @@ set(VALTZ_CORE_SOURCES
   src/engine/null-engine.cc
   src/controller/agent.cc
   src/controller/agent-tools.cc
+  src/controller/download-plan.cc
+  src/controller/onboarding.cc
   src/controller/asset-ops.cc
   src/controller/atlas.cc
   src/controller/compositions.cc
@@ -96,7 +102,10 @@ set(VALTZ_CORE_SOURCES
   src/controller/controller.cc
   src/controller/event-bus.cc
   src/controller/generate-nodes.cc
+  src/controller/tunings.cc
   src/controller/training.cc
+  src/controller/serve.cc
+  src/controller/serve-provider.cc
   src/controller/job-queue.cc
   src/controller/job-timing.cc
   src/controller/locations.cc

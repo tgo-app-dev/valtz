@@ -1019,6 +1019,42 @@ TEST(engine_progress, a_regenerate_s_draft_and_refine)
         kPhaseDenoise);
 }
 
+// A clip REFINED IN ITS OWN DENOISE (MAGI-2's 1080p refiner): one
+// denoise report counts the preview's 20 steps and the refine's 5 on a
+// step's 40 units -- 1000 in all once vpipe has said it (800 before, the
+// preview's alone). The preview's share is Generating to its own end, the
+// refine's Refining from 0; the decode after it, counted, is decoding.
+TEST(engine_progress, a_preview_and_its_refine_are_counted_apart)
+{
+  vp::JobProgress p(/*after=*/0, /*download=*/false);
+  p.set_refine(/*preview=*/20, /*refine=*/5);
+  // The first step, the total the preview's alone: the preview's.
+  vp::JobPhase a = p.read(reports({report(1, "denoise", 20, 800)}), 0);
+  CHECK(a.phase == kPhaseDenoise && a.done == 20 && a.total == 800);
+  vp::JobPhase b = p.read(reports({report(1, "denoise", 400, 1000)}), 1);
+  CHECK(b.phase == kPhaseDenoise && b.done == 400 && b.total == 800);
+  vp::JobPhase c = p.read(reports({report(1, "denoise", 800, 1000)}), 2);
+  CHECK(c.phase == kPhaseRefine && c.done == 0 && c.total == 200);
+  vp::JobPhase d = p.read(reports({report(1, "denoise", 950, 1000)}), 3);
+  CHECK(d.phase == kPhaseRefine && d.done == 150 && d.total == 200);
+  // Each part's steps of its own, never the 25 of both; the refine's
+  // beside the preview's, from the first count.
+  CHECK(a.step == 0 && a.steps == 20 && a.refine_steps == 5);
+  CHECK(b.step == 10 && b.steps == 20 && b.refine_steps == 5);
+  CHECK(c.step == 0 && c.steps == 5 && c.refine_steps == 5);
+  CHECK(d.step == 3 && d.steps == 5);
+  CHECK(jget(d.data(), "steps", 0) == 5 && jget(d.data(), "step", 0) == 3);
+  vp::JobPhase e = p.read(reports({report(1, "denoise", 1000, 1000),
+                                   report(2, "vae decode", 3, 12)}),
+                          4);
+  CHECK(e.phase == kPhaseDecode && e.done == 3 && e.total == 12);
+  CHECK(p.read(reports(Json::array()), 5).phase == kPhaseFinish);
+  // Not refined: the whole count the denoise's.
+  vp::JobProgress plain(/*after=*/0, /*download=*/false);
+  CHECK(plain.read(reports({report(1, "denoise", 900, 1000)}), 0).phase ==
+        kPhaseDenoise);
+}
+
 // A song (generate-audio) reports its three passes under one name:
 // planning the score and writing the song uncounted, with how far each
 // has got in its detail; then the flow matching, counted -- a denoise;
@@ -1201,7 +1237,7 @@ TEST(vpipe_plugin, a_refused_download_fails_in_words)
   }
   CHECK(end->kind == JobEventKind::Failed);
   // FL2VA, Ref2VA and (vpipe 9a0cc5b0) the text encoder alone.
-  CHECK(end->text.find("publishes 3 models") != std::string::npos);
+  CHECK(end->text.find("publishes 6 models") != std::string::npos);
   CHECK(end->text.find('\n') == std::string::npos);
   CHECK(!fs::exists(dir / "models" / "MiniMaxAI"));
   e->shutdown();

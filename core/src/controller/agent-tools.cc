@@ -25,6 +25,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <format>
+#include <functional>
 #include <limits>
 #include <optional>
 #include <set>
@@ -2971,6 +2972,93 @@ Controller::AgentHost::tools()
                    {"model", str("the model's id or name (list_models); "
                                  "omitted: Auto's for the task")}}),
            &H::t_model_options});
+      t.push_back(
+          {"download_plan", "read", "Plan a download",
+           "What a model NEEDS TO RUN here, before anything comes down: "
+           "each model it needs (walked through what they need in turn) "
+           "with its size, state and why; what it needs ONE of "
+           "(`choices`); what it does better with (`optional`: a live "
+           "preview, a fast decoder, the few-step LoRA Favor's Fast "
+           "runs); others of its family that do its work "
+           "(`alternatives`); what another download gives it "
+           "(`add_ons`: a video model's 2K pass, one refiner of two); "
+           "for an ADD-ON -- a LoRA, a DiT, a VAE, a drafter, a preview "
+           "-- the model it runs on (`runs_on`), planned with it; for "
+           "MiniMax H3 the LIGHTER way (`lighter`: its configuration and "
+           "a DiT given apart, not its own 66 GB); the GB to download "
+           "and the room. Asked for a FEATURE (\"2K for MiniMax H3\"), "
+           "plan the model it is of: its add_ons say which download "
+           "gives it.",
+           schema({{"model", str("its id or name (list_models)")},
+                   {"choose", ids("of `choices` or `add_ons`, the ones "
+                                  "the person picked")},
+                   {"with", ids("of `optional`, the ones the person "
+                                "wants too")},
+                   {"source", one_of({"huggingface", "modelscope",
+                                      "hf-mirror"},
+                                     "where from; omitted: the one "
+                                     "Settings > Capabilities chose")},
+                   {"storage", one_of({"fast", "slow"},
+                                      "the models folder (fast) or the "
+                                      "slow one")}},
+                  {"model"}),
+           &H::t_download_plan});
+      t.push_back(
+          {"download_model", "generate", "Download a model",
+           "A model DOWNLOADED onto this Mac when the person asks for it "
+           "(\"download FLUX.3\", \"get the Pika LoRA\") -- with all it "
+           "needs to run, as download_plan lists it -- from its makers' "
+           "hub, BESIDE the work: it returns at once, download_status "
+           "says how far it is, and you are told when it lands. A tool "
+           "that runs it may be called at once: its job waits for the "
+           "download. Never download unasked: models are many GB -- but "
+           "your OWN VISION TOWER, when a tool says you cannot see and "
+           "names it, you fetch yourself, telling the person. Where "
+           "the plan holds more than the model -- what it needs, a choice "
+           "made for the person, an extra -- nothing comes down until "
+           "the person approves the whole of it (`approved`). Refused for "
+           "a gated model (its license and the person's token: Settings "
+           "> Capabilities), one this Mac's memory cannot run, or a disk "
+           "without room.",
+           schema({{"model", str("its id or name (list_models' "
+                                 "not_downloaded, model_options)")},
+                   {"approved", boolean("the person approved the plan as "
+                                        "you told it them")},
+                   {"choose", ids("of the plan's `choices`, the ones the "
+                                  "person picked")},
+                   {"with", ids("of the plan's `optional`, the ones the "
+                                "person wants too")},
+                   {"with_needs", boolean("what it needs beside it "
+                                          "downloaded too; true by "
+                                          "default -- false: the model "
+                                          "alone, not ready to run")},
+                   {"source", one_of({"huggingface", "modelscope",
+                                      "hf-mirror"},
+                                     "where from; omitted: the one "
+                                     "Settings > Capabilities chose")},
+                   {"storage", one_of({"fast", "slow"},
+                                      "the models folder (fast, the "
+                                      "default) or the slow one, where "
+                                      "the person set one up")}},
+                  {"model"}),
+           &H::t_download_model});
+      t.push_back(
+          {"download_status", "read", "Look at the downloads",
+           "The models DOWNLOADING (how far each is) and those this "
+           "session asked for that have ended -- landed, failed or "
+           "stopped.",
+           schema({{"model", str("only this one's")}}),
+           &H::t_download_status});
+      t.push_back(
+          {"stop_download", "edit", "Stop a download",
+           "A download PAUSED -- what came down kept, download_model goes "
+           "on from there -- or, `discard`, CANCELLED: what came down "
+           "deleted. Only when the person asks.",
+           schema({{"model", str("its id or name")},
+                   {"discard", boolean("delete what came down (cancel); "
+                                       "false by default: paused")}},
+                  {"model"}),
+           &H::t_stop_download});
     }
     t.push_back({"get_composition", "read", "Look at a composition",
                  "A composition's size, pages and layers, bottom first: "
@@ -3778,9 +3866,38 @@ Controller::AgentHost::tools()
                  {"continue_from", str("a shot: the clip it carries on")},
                  {"seconds", num("a shot's, song's or voice-over's length")},
                  {"width", num("a picture's box width")},
-                 {"height", num("its height")}},
+                 {"height", num("its height")},
+                 {"by", one_of({"helper", "you"},
+                               "who writes it: this Mac's helper, or you "
+                               "-- handed the model's prompt-writing "
+                               "skill and the task as a brief, your reply "
+                               "then given to apply_enhancement. "
+                               "Omitted: as Valtz is set (an MCP "
+                               "client: you, unless Valtz Server says "
+                               "its helper)")}},
                 {"idea"}),
          &H::t_enhance_prompt});
+    t.push_back(
+        {"apply_enhancement", "read", "Read a written prompt",
+         "Your reply to an enhance_prompt brief (by: \"you\") -- written "
+         "as its skill and task say, its JSON object as asked -- read as "
+         "Valtz reads its own enhancer's: the prompt in the fields of the "
+         "tool that makes it, and what to look at (`notes`).",
+         schema({{"brief", str("the brief's id")},
+                 {"reply", str("your reply, whole, as the task asks it")}},
+                {"brief", "reply"}),
+         &H::t_apply_enhancement});
+    t.push_back(
+        {"prompt_skill", "read", "Read a model's prompt skill",
+         "A model's PROMPT-WRITING SKILL: its makers' guide to writing its "
+         "prompts (Valtz's own where they publish none) -- for writing "
+         "prompts for it yourself. One a use: generate, edit, first (a "
+         "clip opening on a picture).",
+         schema({{"model", str("the model's id or name (list_models)")},
+                 {"use", one_of({"generate", "edit", "first"},
+                                "only that use's; omitted: each")}},
+                {"model"}),
+         &H::t_prompt_skill});
     t.push_back(
         {"generate_image", "generate", "Generate a picture",
          "A picture made from a prompt by a picture model, in the "
@@ -4371,12 +4488,15 @@ Controller::AgentHost::chat_tools()
     // summary, a transcript, a prompt kept -- as they are.
     static constexpr std::string_view kKept[] = {
         "get_project",  "list_models",   "model_options",
+        "download_plan", "download_model", "download_status",
+        "stop_download",
         "get_composition",
         "view_page",    "view_asset",    "get_exif",     "get_recipe",
         "grab_frame",   "make_refmod",
         "view_frames",  "describe_clip", "transcribe",
         "detect_beats", "get_timeline_marks",
-        "enhance_prompt", "create_prompt", "wait_for_generations"};
+        "enhance_prompt", "apply_enhancement", "prompt_skill",
+        "create_prompt", "wait_for_generations"};
     std::vector<Tool> t;
     for (const auto name : kKept) {
       for (const auto& x : tools()) {
@@ -4648,12 +4768,52 @@ Controller::AgentHost::model_for_(std::string_view task,
   }
   if (model_state_(*m, task).empty()) {
     return make_error(Code::Unsupported, std::format(
-        "{} is not on this Mac (or not with what it needs): the person "
-        "can download it in Settings > Capabilities. Here for {}: {}",
+        "{} is not on this Mac (or not with what it needs): "
+        "download_model gets it, when the person asks for it (else it is "
+        "theirs to download, in Settings > Capabilities). Here for {}: "
+        "{}",
         m->name, t->what, offer));
   }
   return m;
 }
+
+namespace {
+
+// A model here as its FRAME alone (catalog `frame`: its configuration,
+// no DiT of its own -- MiniMax H3's partition laid from its text
+// encoder's files) runs only on a DiT given apart. Custom's switches for
+// those here, by key: HyperFlow H3 Flash first, then pi-H3 (its pruned
+// DiT and an adapter).
+std::vector<std::string>
+frame_dits_here(const models::Catalog& cat, const models::ModelStore& store,
+                const models::ModelEntry& m)
+{
+  std::vector<std::string> out;
+  const auto here = [&](const std::string& id) {
+    const auto* e = cat.find(id);
+    return e && store.info(*e).state == models::InstallState::Installed;
+  };
+  const Json vp = jget(m.engine, "vpipe", Json::object());
+  if (here(jget<std::string>(jget(vp, "hyperflow_flash", Json::object()),
+                             "dit", ""))) {
+    out.push_back("hyperflow_flash");
+  }
+  const Json pi = jget(vp, "pi_h3", Json::object());
+  bool dit = false, adapter = false;
+  for (const auto& d : jget(pi, "dits", Json::array())) {
+    dit = dit || (d.is_string() && here(d.get<std::string>()));
+  }
+  const Json adapters = jget(pi, "adapters", Json::object());
+  for (const auto& [k, a] : adapters.items()) {
+    adapter = adapter || (a.is_string() && here(a.get<std::string>()));
+  }
+  if (dit && adapter) {
+    out.push_back("pi_h3");
+  }
+  return out;
+}
+
+}  // namespace
 
 Result<Json>
 Controller::AgentHost::t_list_models(Session&, Step&, const Json& args,
@@ -4681,7 +4841,9 @@ Controller::AgentHost::t_list_models(Session&, Step&, const Json& args,
       }
       const std::string state = model_state_(m, t.name);
       if (state.empty()) {
-        absent.push_back(m.name);
+        // Its id and size: what download_model takes and what it costs.
+        absent.push_back({{"id", m.id}, {"name", m.name},
+                          {"disk_gb", m.disk_gb}});
         continue;
       }
       Json j = {{"id", m.id}, {"name", m.name}};
@@ -4693,6 +4855,23 @@ Controller::AgentHost::t_list_models(Session&, Step&, const Json& args,
       }
       if (m.by_name) {
         j["by_name_only"] = true;
+      }
+      // Its configuration alone, its own DiT not here: it runs on a DiT
+      // given apart, or not at all.
+      if (_c._store->info(m).frame) {
+        j["configuration_only"] = true;
+        Json with = Json::array();
+        for (const auto& k : frame_dits_here(_c._catalog, *_c._store, m)) {
+          with.push_back(option_words(k) ? option_words(k)->label : k);
+        }
+        j["runs_only_with"] = with;
+        j["note"] = with.empty()
+                        ? "its own DiT is not here: no clip until a DiT "
+                          "given apart is (HyperFlow H3 Flash, pi-H3: "
+                          "download_plan) or it is downloaded whole"
+                        : "its own DiT is not here: each clip runs on "
+                          "the DiT given apart (`runs_only_with`), turned "
+                          "on by itself";
       }
       const Json vp = jget(m.engine, "vpipe", Json::object());
       const std::string_view task = t.name;
@@ -4732,14 +4911,294 @@ Controller::AgentHost::t_list_models(Session&, Step&, const Json& args,
   }
   const char* note =
       "Give a model's id as `model` to its tool when the person names "
-      "one; else leave it out (Auto's). A model not downloaded is the "
-      "person's to download, in Settings > Capabilities.";
+      "one; else leave it out (Auto's). A model not downloaded: "
+      "download_plan, then download_model, when the person asks for it "
+      "-- never unasked.";
   if (!only.empty()) {
     Json r = tasks.front();
     r["note"] = note;
     return r;
   }
   return Json{{"tasks", std::move(tasks)}, {"note", note}};
+}
+
+// ---- downloads --------------------------------------------------------------
+
+Result<const models::ModelEntry*>
+Controller::AgentHost::catalog_named_(const std::string& named) const
+{
+  const std::string q = squeezed(named);
+  if (q.empty()) {
+    return make_error(Code::InvalidArgument,
+                      "which model? its id or name (list_models)");
+  }
+  const auto& all = _c._catalog.models();
+  for (const auto& e : all) {
+    if (squeezed(e.id) == q || squeezed(e.name) == q) {
+      return &e;
+    }
+  }
+  std::vector<const models::ModelEntry*> loose;
+  for (const auto& e : all) {
+    if (squeezed(e.id).find(q) != std::string::npos ||
+        squeezed(e.name).find(q) != std::string::npos) {
+      loose.push_back(&e);
+    }
+  }
+  if (loose.empty()) {
+    return make_error(Code::NotFound, std::format(
+        "no model is named \"{}\" (list_models: those not downloaded "
+        "too)", named));
+  }
+  // Of several, a model before its parts: those another of them needs
+  // left out, then those that make nothing (a VAE, an encoder) -- "YuE2"
+  // is YuE2 3B, not its VAE.
+  if (loose.size() > 1) {
+    std::set<std::string> parts;
+    for (const auto* e : loose) {
+      for (const auto* list :
+           {&e->requires_models, &e->requires_one_of, &e->comes_with}) {
+        parts.insert(list->begin(), list->end());
+      }
+    }
+    auto kept = loose;
+    std::erase_if(kept, [&](const auto* e) {
+      return parts.contains(e->id) || e->capabilities.empty();
+    });
+    if (!kept.empty()) {
+      loose = std::move(kept);
+    }
+  }
+  // Then the one whose name every other's begins with (Qwen-Image 2.1,
+  // not its Turbo).
+  for (const auto* e : loose) {
+    const std::string mine = squeezed(e->name);
+    if (std::ranges::all_of(loose, [&](const auto* o) {
+          return squeezed(o->name).starts_with(mine);
+        })) {
+      return e;
+    }
+  }
+  if (loose.size() == 1) {
+    return loose.front();
+  }
+  std::string names;
+  for (std::size_t i = 0; i < loose.size() && i < 8; ++i) {
+    names += std::format("{}{} ({})", i ? ", " : "", loose[i]->name,
+                         loose[i]->id);
+  }
+  return make_error(Code::InvalidArgument, std::format(
+      "\"{}\" could be {}: give one's id", named, names));
+}
+
+namespace {
+
+std::vector<std::string>
+id_list(const Json& args, const char* key)
+{
+  std::vector<std::string> out;
+  const Json v = jget(args, key, Json());
+  if (v.is_string()) {
+    out.push_back(v.get<std::string>());
+  }
+  if (v.is_array()) {
+    for (const auto& e : v) {
+      if (e.is_string()) {
+        out.push_back(e.get<std::string>());
+      }
+    }
+  }
+  return out;
+}
+
+}  // namespace
+
+Result<Json>
+Controller::AgentHost::plan_for_(const Json& args) const
+{
+  VALTZ_ASSIGN(const models::ModelEntry* asked,
+               catalog_named_(text_arg(args, "model")));
+  if (!asked->quantize_from.empty()) {
+    const auto* from = _c._catalog.find(asked->quantize_from);
+    return make_error(Code::InvalidArgument, std::format(
+        "{} is not downloaded but made here from {} (Settings > "
+        "Capabilities' Quantize): download_model {} first",
+        asked->name, from ? from->name : asked->quantize_from,
+        from ? from->id : asked->quantize_from));
+  }
+  Controller::PlanAsk ask;
+  ask.source = text_arg(args, "source");
+  ask.storage = text_arg(args, "storage");
+  // Named loosely too: a choice or an extra by its name.
+  for (const auto& [key, into] :
+       {std::pair{"choose", &ask.choose}, std::pair{"with", &ask.with}}) {
+    for (const auto& n : id_list(args, key)) {
+      VALTZ_ASSIGN(const models::ModelEntry* e, catalog_named_(n));
+      into->push_back(e->id);
+    }
+  }
+  return _c.download_plan(asked->id, ask);
+}
+
+Result<Json>
+Controller::AgentHost::t_download_plan(Session&, Step&, const Json& args,
+                                       std::vector<fs::path>&)
+{
+  VALTZ_ASSIGN(Json plan, plan_for_(args));
+  plan["note"] =
+      "Tell the person what this brings down -- each of `to_download` "
+      "with its size and why, the total -- and ask. Where there are "
+      "`choices` or `add_ons`, ask which first (`choose`), and offer the "
+      "`optional` ones that matter to what they want (`with`). Then "
+      "download_model with the same `model`, `choose`, `with` and "
+      "approved: true.";
+  return plan;
+}
+
+Result<Json>
+Controller::AgentHost::t_download_model(Session& s, Step&, const Json& args,
+                                        std::vector<fs::path>&)
+{
+  VALTZ_ASSIGN(Json plan, plan_for_(args));
+  const std::string id = jget<std::string>(plan, "model", "");
+  const std::string name = jget<std::string>(plan, "name", "");
+  const bool with_needs = jget(args, "with_needs", true);
+  std::vector<std::string> list;
+  for (const auto& d : jget(plan, "to_download", Json::array())) {
+    const auto did = d.get<std::string>();
+    if (with_needs || did == id) {
+      list.push_back(did);
+    }
+  }
+  if (list.empty()) {
+    const bool on_way = _c.downloading(id);
+    return Json{
+        {"model", id}, {"name", name},
+        {on_way ? "downloading" : "here", true},
+        {"note", on_way ? "already downloading: download_status says how "
+                          "far"
+                 : jget(plan, "ready", false)
+                     ? "already on this Mac, with what it needs"
+                     : "on this Mac or on its way, with what it needs "
+                       "(download_status for what is still coming)"}};
+  }
+  if (const auto why = jget<std::string>(plan, "refused", "");
+      !why.empty()) {
+    return make_error(Code::Unsupported, why);
+  }
+  // More than the model asked for -- what it needs, a choice made for
+  // the person, an extra -- is the person's to approve, as a whole.
+  const bool more = list.size() > 1 || list.front() != id ||
+                    plan.contains("choices");
+  if (more && !jget(args, "approved", false)) {
+    Json out = {{"needs_approval", true}, {"plan", std::move(plan)}};
+    out["ask"] =
+        "Nothing is downloading yet. Ask the person, listing each of "
+        "`to_download` with its size and why, and the total; where "
+        "`choices` were made for them (the smallest), or `add_ons` offer "
+        "one of several, ask which (`choose`); offer what of `optional` "
+        "fits what they want (`with`). Then call download_model again "
+        "with approved: true.";
+    return out;
+  }
+  const std::string source = text_arg(args, "source");
+  const std::string storage = text_arg(args, "storage");
+  Json got = Json::array();
+  double gb = 0;
+  for (const auto& did : list) {
+    const auto* m = _c._catalog.find(did);
+    auto job = _c.download_model(did, "", source, storage);
+    if (!job.ok()) {
+      if (got.empty()) {
+        return job.error();
+      }
+      got.push_back({{"model", did}, {"name", m->name},
+                     {"error", job.error().message}});
+      continue;
+    }
+    {
+      std::lock_guard lk(_mu);
+      _fetches[*job] = {s.id, did, m->name, "downloading", ""};
+    }
+    gb += m->disk_gb;
+    got.push_back({{"model", did}, {"name", m->name},
+                   {"disk_gb", m->disk_gb}, {"job", job->str()}});
+  }
+  return Json{{"downloading", std::move(got)},
+              {"disk_gb", std::round(gb * 10) / 10},
+              {"ready_after", with_needs},
+              {"note", "downloading beside the work: download_status "
+                       "says how far; you are told as each lands. A tool "
+                       "that runs it may be called now -- its job waits "
+                       "for the download."}};
+}
+
+Result<Json>
+Controller::AgentHost::t_download_status(Session& s, Step&,
+                                         const Json& args,
+                                         std::vector<fs::path>&)
+{
+  std::string only;
+  if (const auto named = text_arg(args, "model"); !named.empty()) {
+    VALTZ_ASSIGN(const models::ModelEntry* e, catalog_named_(named));
+    only = e->id;
+  }
+  std::map<std::string, JobId> running;
+  {
+    std::lock_guard lk(_c._downloads_mu);
+    running = _c._downloads;
+  }
+  Json now = Json::array();
+  for (const auto& [id, job] : running) {
+    if (!only.empty() && id != only) {
+      continue;
+    }
+    const auto* e = _c._catalog.find(id);
+    const auto r = _c._jobs.get(job);
+    Json j = {{"model", id}, {"name", e ? e->name : id}};
+    if (r) {
+      j["state"] = to_str(r->state);
+      j["percent"] = std::round(r->progress * 1000.0) / 10.0;
+    }
+    if (e) {
+      j["disk_gb"] = e->disk_gb;
+    }
+    now.push_back(std::move(j));
+  }
+  Json ended = Json::array();
+  {
+    std::lock_guard lk(_mu);
+    for (const auto& [job, f] : _fetches) {
+      if (f.session != s.id || f.state == "downloading" ||
+          (!only.empty() && f.model != only)) {
+        continue;
+      }
+      Json j = {{"model", f.model}, {"name", f.name}, {"state", f.state}};
+      if (!f.error.empty()) {
+        j["error"] = f.error;
+      }
+      ended.push_back(std::move(j));
+    }
+  }
+  return Json{{"downloading", std::move(now)}, {"ended", std::move(ended)}};
+}
+
+Result<Json>
+Controller::AgentHost::t_stop_download(Session&, Step&, const Json& args,
+                                       std::vector<fs::path>&)
+{
+  VALTZ_ASSIGN(const models::ModelEntry* e,
+               catalog_named_(text_arg(args, "model")));
+  if (!e->versions.empty()) {
+    e = _c.version_in_use(*e);
+  }
+  const bool discard = jget(args, "discard", false);
+  VALTZ_TRY(_c.stop_download(e->id, discard));
+  return Json{{"model", e->id}, {"name", e->name},
+              {discard ? "cancelled" : "paused", true},
+              {"note", discard ? "what came down is deleted"
+                               : "what came down is kept: download_model "
+                                 "goes on from there"}};
 }
 
 Result<AssetId>
@@ -6100,8 +6559,7 @@ Controller::AgentHost::t_view_page(Session& s, Step& step, const Json& args,
       }
     }
     return Json{{"shown", false},
-                {"note", "You cannot see pictures; here is the page's "
-                         "layout."},
+                {"note", blind_(s) + "; here is the page's layout."},
                 {"layers", std::move(on)}};
   }
   const fs::path drawn = s.dir / std::format("page-{}.png", step.n);
@@ -6167,7 +6625,7 @@ Controller::AgentHost::t_view_asset(Session& s, Step& step, const Json& args,
   }
   if (!s.backend->sees()) {
     told["shown"] = false;
-    told["note"] = "You cannot see pictures: only its name and size.";
+    told["note"] = blind_(s) + ". Only its name and size.";
     return told;
   }
   VALTZ_ASSIGN(fs::path drawn, _c.rendered_frame_(s.project, *id, 0, 0, 0));
@@ -9762,9 +10220,8 @@ Controller::AgentHost::t_model_options(Session&, Step&, const Json& args,
 
 // ---- generating -------------------------------------------------------------
 
-Result<Json>
-Controller::AgentHost::t_enhance_prompt(Session& s, Step&, const Json& args,
-                                        std::vector<fs::path>&)
+Result<Controller::AgentHost::EnhanceAsk>
+Controller::AgentHost::enhance_ask_(Session& s, const Json& args)
 {
   const std::string idea = text_arg(args, "idea");
   if (one_line(idea).empty()) {
@@ -9776,19 +10233,21 @@ Controller::AgentHost::t_enhance_prompt(Session& s, Step&, const Json& args,
   }
   const std::string what = text_arg(args, "for", "picture");
   const std::string style = one_line(text_arg(args, "style"));
-  EnhancePromptRequest req;
+  EnhanceAsk ask;
+  EnhancePromptRequest& req = ask.req;
   req.project = s.project;
   req.style = style;
   // The agent's names for the pictures (<Picture 1>, ...) as the
   // request's row tags -- and back: what the enhancer wrote, in the names
   // the agent's tools take.
-  std::vector<std::pair<std::string, std::string>> in, back;
+  std::vector<std::pair<std::string, std::string>> in;
+  auto& back = ask.back;
   auto name_back = [&](std::size_t k, const std::string& as) {
     back.emplace_back(
         assist::ref_tag(assist::RefKind::Image, static_cast<int>(k)), as);
   };
-  const models::ModelEntry* m = nullptr;
-  std::string tool;
+  const models::ModelEntry*& m = ask.model;
+  std::string& tool = ask.tool;
   if (what == "picture") {
     tool = "generate_image";
     VALTZ_ASSIGN(auto base, maybe_asset(*p, args, "base"));
@@ -9939,9 +10398,60 @@ Controller::AgentHost::t_enhance_prompt(Session& s, Step&, const Json& args,
                       "for is picture, shot, music or voiceover");
   }
   req.prompt = assist::retag(idea, in);
+  ask.what = what;
+  ask.idea = idea;
+  ask.style = style;
+  return ask;
+}
+
+Result<Json>
+Controller::AgentHost::t_enhance_prompt(Session& s, Step&, const Json& args,
+                                        std::vector<fs::path>& shown)
+{
+  VALTZ_ASSIGN(EnhanceAsk a, enhance_ask_(s, args));
+  // Who writes it: this Mac's helper, or -- an external agent, as Valtz
+  // Server says, or any agent asking -- the caller itself, from a brief.
+  const std::string by = text_arg(args, "by",
+                                  s.enhance_by == "client" ? "you"
+                                                           : "helper");
+  if (by == "you") {
+    VALTZ_ASSIGN(EnhanceBrief b, _c.enhance_brief(a.req));
+    Json out = {{"brief", b.id}, {"for", a.what}};
+    if (a.model) {
+      out["written_for"] = a.model->name;
+    }
+    if (!b.skill_text.empty()) {
+      out["skill"] = {{"name", b.skill}, {"text", b.skill_text}};
+    }
+    out["task"] = b.task;
+    if (!b.pictures.empty()) {
+      out["pictures"] = std::format(
+          "{} picture{} shown with this, in the task's order",
+          b.pictures.size(), b.pictures.size() == 1 ? "" : "s");
+      shown.insert(shown.end(), b.pictures.begin(), b.pictures.end());
+    }
+    out["reply_tokens"] = b.max_tokens;
+    out["next"] =
+        "YOU write this prompt: follow the skill (where there is one) and "
+        "the task exactly -- its reply's form too (its JSON object, its "
+        "field names) -- then call apply_enhancement with this `brief` "
+        "and your reply as `reply`. Valtz reads it as it would its own "
+        "enhancer's and hands the prompt back in the fields of " +
+        a.tool + ".";
+    std::lock_guard lk(_mu);
+    while (_briefs.size() >= 64) {
+      _briefs.erase(_briefs.begin());
+    }
+    _briefs[b.id] = std::move(a);
+    return out;
+  }
+  if (by != "helper") {
+    return make_error(Code::InvalidArgument, "by is helper or you");
+  }
+
   // On the helper -- between the agent's own turns, its conversation kept
   // apart under its key (vpipe keeps each context by key).
-  VALTZ_ASSIGN(JobId job, _c.enhance_prompt(std::move(req)));
+  VALTZ_ASSIGN(JobId job, _c.enhance_prompt(a.req));
   if (!wait_job_(s, job)) {
     return make_error(Code::Cancelled, "stopped");
   }
@@ -9955,8 +10465,86 @@ Controller::AgentHost::t_enhance_prompt(Session& s, Step&, const Json& args,
                           : std::string("the enhancer's reply could not be "
                                         "read: write the prompt yourself"));
   }
-  const std::string written =
-      assist::retag(jget<std::string>(reply, "prompt", ""), back);
+  return enhance_written_(a, jget<std::string>(reply, "prompt", ""));
+}
+
+Result<Json>
+Controller::AgentHost::t_apply_enhancement(Session&, Step&, const Json& args,
+                                           std::vector<fs::path>&)
+{
+  const std::string id = text_arg(args, "brief");
+  const std::string reply = text_arg(args, "reply");
+  if (one_line(reply).empty()) {
+    return make_error(Code::InvalidArgument, "the reply is empty");
+  }
+  EnhanceAsk a;
+  {
+    std::lock_guard lk(_mu);
+    const auto it = _briefs.find(id);
+    if (it == _briefs.end()) {
+      return make_error(Code::NotFound,
+                        std::format("no brief '{}': call enhance_prompt "
+                                    "with by: \"you\" for one",
+                                    id));
+    }
+    a = it->second;
+  }
+  auto r = _c.apply_enhancement(id, reply);
+  if (!r.ok()) {
+    return make_error(Code::InvalidArgument,
+                      std::format("the reply could not be read as the task "
+                                  "asks ({}): write it again in its form",
+                                  r.error().message));
+  }
+  return enhance_written_(a, r->prompt);
+}
+
+Result<Json>
+Controller::AgentHost::t_prompt_skill(Session&, Step&, const Json& args,
+                                      std::vector<fs::path>&)
+{
+  const std::string named = text_arg(args, "model");
+  VALTZ_ASSIGN(const models::ModelEntry* m, catalog_named_(named));
+  const std::string use = text_arg(args, "use");
+  Json skills = Json::array();
+  for (const auto& k : _c.prompt_skills(*m)) {
+    const auto u = jget<std::string>(k, "use", "");
+    if (!use.empty() && u != use) {
+      continue;
+    }
+    const auto name = jget<std::string>(k, "skill", "");
+    Json e = {{"use", u}, {"skill", name},
+              {"text", _c.prompt_skill_text(*m, name)}};
+    if (jget(k, "expander", false)) {
+      e["expander"] = true;
+    }
+    skills.push_back(std::move(e));
+  }
+  Json out = {{"model", m->id}, {"name", m->name}, {"skills", skills}};
+  out["note"] =
+      skills.empty()
+          ? "Its makers publish no prompt-writing skill: write its prompt "
+            "as its tool's description says (enhance_prompt with by: "
+            "\"you\" gives Valtz's own instructions for it)."
+          : "Each `use`: generate (from words), edit (an edit's), first (a "
+            "clip opening on a picture). A skill names the request's facts "
+            "Valtz would add -- the mode, length, references by the model's "
+            "names, the reply's form: enhance_prompt with by: \"you\" "
+            "gives them for one prompt, with the skill.";
+  return out;
+}
+
+
+Json
+Controller::AgentHost::enhance_written_(const EnhanceAsk& a,
+                                        const std::string& prompt) const
+{
+  const std::string& what = a.what;
+  const std::string& idea = a.idea;
+  const std::string& style = a.style;
+  const std::string& tool = a.tool;
+  const models::ModelEntry* m = a.model;
+  const std::string written = assist::retag(prompt, a.back);
   Json out = {{"for", what}};
   if (m) {
     out["written_for"] = m->name;
@@ -11229,8 +11817,8 @@ Controller::AgentHost::t_view_frames(Session& s, Step& step, const Json& args,
   if (!s.backend->sees()) {
     return Json{{"shown", false},
                 {"seconds", secs(seconds)},
-                {"note", "You cannot see pictures: describe_clip tells a "
-                         "clip in words, get_composition the timeline."}};
+                {"note", blind_(s) + ". describe_clip tells a clip in "
+                         "words, get_composition the timeline."}};
   }
   std::vector<double> times;
   if (args.contains("times") && args["times"].is_array()) {
@@ -12712,6 +13300,40 @@ Controller::AgentHost::t_generate_video(Session& s, Step& step,
     }
     carried["as"] = std::move(as);
   }
+  // Its FRAME alone -- its own DiT not here -- runs only on a DiT given
+  // apart: the one here turned on, said (else Start says what to get).
+  Json given_dit;
+  if (tr.ok() && _c._store->info(*m).frame &&
+      !jget(tr->tuning, "hyperflow_flash", false) &&
+      !jget(tr->tuning, "pi_h3", false)) {
+    const auto keys = frame_dits_here(_c._catalog, *_c._store, *m);
+    if (!keys.empty()) {
+      Json more = targs;
+      Json opts = Json::array();
+      if (more.contains("options")) {
+        if (more["options"].is_array()) {
+          for (const auto& o : more["options"]) {
+            opts.push_back(o);
+          }
+        } else {
+          opts.push_back(more["options"]);
+        }
+      }
+      opts.push_back(Json{{keys.front(), true}});
+      more["options"] = std::move(opts);
+      if (auto again = tuned_(*m, more, false, cont, first.has_value());
+          again.ok()) {
+        tr = std::move(again);
+        const auto* w = option_words(keys.front());
+        given_dit = {
+            {"options", w ? w->label : keys.front()},
+            {"note", std::format("{}'s own DiT is not here (its "
+                                 "configuration alone): made on {}, the "
+                                 "DiT given apart that is",
+                                 m->name, w ? w->label : keys.front())}};
+      }
+    }
+  }
   VALTZ_ASSIGN(const Tuned tuned, std::move(tr));
   // Its length, as the model makes lengths -- guided, what comes after
   // the tail it redoes (that marked out where it lands).
@@ -12887,6 +13509,9 @@ Controller::AgentHost::t_generate_video(Session& s, Step& step,
                       "look: give favor or options to make it otherwise "
                       "(the person asked so).";
     r["made_as_before"] = std::move(carried);
+  }
+  if (!given_dit.is_null()) {
+    r["runs_on_dit"] = std::move(given_dit);
   }
   double start = 0;
   std::optional<AssetId> from;
@@ -13965,7 +14590,7 @@ Controller::AgentHost::render_program_(Session& s, Step& step,
   // Shown as it is drawn: the picture, or a clip's start, middle, end.
   if (!s.backend->sees()) {
     r["shown"] = false;
-    note += "You cannot see pictures: only what the page said.";
+    note += blind_(s) + ". Only what the page said.";
   } else {
     VALTZ_ASSIGN(fs::path file, p->media_path(out->asset));
     if (frames == 0) {

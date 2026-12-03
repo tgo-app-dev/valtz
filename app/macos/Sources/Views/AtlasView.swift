@@ -31,22 +31,31 @@ struct AtlasLayout {
     /// Each edge's ends, as node places.
     let ends: [(Int, Int)]
 
-    init(_ g: AtlasDTO) {
+    /// `placed`: where a loose asset was put (AppModel.atlasPlaced) --
+    /// its card there, not in the grid under the graph.
+    init(_ g: AtlasDTO, placed: [String: CGPoint] = [:]) {
         graph = g
         var f: [CGRect] = []
         f.reserveCapacity(g.nodes.count)
         var idx: [String: Int] = [:]
         var byAsset: [String: Int] = [:]
         var maxX: CGFloat = 0
+        var maxY: CGFloat = 0
         let starts = Self.starts(g)
         for (i, n) in g.nodes.enumerated() {
             let w = n.isAsset ? Self.assetWidth : Self.opWidth
             let x = Self.margin + (n.column < starts.count
                 ? starts[n.column] : Self.x(column: n.column))
-            let r = CGRect(x: x, y: Self.margin + n.row * Self.slot,
+            var r = CGRect(x: x, y: Self.margin + n.row * Self.slot,
                            width: w, height: n.height * Self.slot)
+            // Put by hand (dragged, made where it was clicked): there,
+            // whatever the core's layout says.
+            if let at = placed[Self.placeKey(n)] {
+                r.origin = CGPoint(x: max(0, at.x), y: max(0, at.y))
+            }
             f.append(r)
             maxX = max(maxX, r.maxX)
+            maxY = max(maxY, r.maxY)
             idx[n.id] = i
             if n.isAsset, let a = n.asset { byAsset[a] = i }
         }
@@ -58,8 +67,13 @@ struct AtlasLayout {
             return (a, b)
         }
         size = CGSize(width: maxX + Self.margin,
-                      height: g.height * Self.slot + 2 * Self.margin)
+                      height: max(g.height * Self.slot + 2 * Self.margin,
+                                  maxY + Self.margin))
     }
+
+    /// What a node's place by hand is kept under: an asset's node its
+    /// asset (as made on the Atlas), any other its own id.
+    static func placeKey(_ n: AtlasNodeDTO) -> String { n.asset ?? n.id }
 
     /// Where each column starts, by its kind's width: a layer's chain
     /// is several op columns side by side.
@@ -234,7 +248,10 @@ struct AtlasMotion {
 extension AppModel {
     /// The graph read again when the project wrote something since it
     /// was (its revision), off the main thread.
-    func reloadAtlas(force: Bool = false) {
+    /// `then`: run once the graph read is shown (a node just made
+    /// selected in it).
+    func reloadAtlas(force: Bool = false,
+                     then: (@MainActor (AppModel) -> Void)? = nil) {
         guard let core, let projectId else {
             atlas = nil
             return
@@ -253,7 +270,13 @@ extension AppModel {
                 return
             }
             self.atlasRead = g.revision
-            self.showAtlas(AtlasLayout(g))
+            if self.atlasPlacedProject != projectId {
+                self.atlasPlacedProject = projectId
+                self.atlasPlaced = Self.readAtlasPlaced(
+                    core.viewState(projectId)["view"] as? [String: Any]
+                        ?? [:])
+            }
+            self.showAtlas(AtlasLayout(g, placed: self.atlasPlaced))
             // What it showed may be gone.
             if let e = self.atlasExpanded, self.asset(id: e) == nil {
                 self.atlasExpanded = nil
@@ -264,6 +287,7 @@ extension AppModel {
             if let s = self.atlasSelected, self.atlas?.index[s] == nil {
                 self.atlasSelected = nil
             }
+            then?(self)
         }
     }
 
@@ -617,6 +641,7 @@ extension AppModel {
         case "generate-audio": String(localized: "Generate Song")
         case "generate-speech": String(localized: "Speak")
         case "enhance-prompt": String(localized: "Enhance Prompt")
+        case "bind-prompt": String(localized: "Bind References")
         case "transcribe-audio": String(localized: "Transcribe")
         case "summarize-video": String(localized: "Summarize Video")
         case "separate-audio": String(localized: "Separate")
@@ -635,7 +660,8 @@ extension AppModel {
         case "generate-video": "film"
         case "generate-audio": "music.note"
         case "generate-speech": "waveform"
-        case "enhance-prompt": "sparkles"
+        case "enhance-prompt": "wand.and.sparkles"
+        case "bind-prompt": "link"
         case "transcribe-audio": "text.bubble"
         case "summarize-video": "text.below.photo"
         case "separate-audio": "slider.vertical.3"
@@ -693,12 +719,6 @@ struct AtlasView: View {
                 }
             }
             .animation(AppModel.motion, value: model.atlasExpanded)
-        }
-        .overlay(alignment: .bottomTrailing) {
-            if model.atlas.map({ !$0.graph.nodes.isEmpty }) == true,
-               model.atlasExpanded == nil {
-                zoomBar.padding(14)
-            }
         }
         // The title bar's ground: the graph scrolled up goes UNDER the
         // bar, as the editor's stage stays below it -- the window's
@@ -859,33 +879,6 @@ struct AtlasView: View {
         model.atlasGlide(to: CGPoint(x: x, y: y))
     }
 
-    /// Zoom: out, the zoom (a click: 100%), in, the whole graph in view.
-    private var zoomBar: some View {
-        HStack(spacing: 2) {
-            Button { model.atlasZoom(by: 1 / 1.25) } label: {
-                Image(systemName: "minus.magnifyingglass")
-            }
-            .help("Zoom Out")
-            Button { model.setAtlasZoom(1) } label: {
-                Text(verbatim: "\(Int((model.atlasZoom * 100).rounded()))%")
-                    .monospacedDigit()
-                    .frame(minWidth: 40)
-            }
-            .help("Actual Size")
-            Button { model.atlasZoom(by: 1.25) } label: {
-                Image(systemName: "plus.magnifyingglass")
-            }
-            .help("Zoom In")
-            Button { model.atlasFit() } label: {
-                Image(systemName: "arrow.up.left.and.down.right.magnifyingglass")
-            }
-            .help("Zoom to Fit")
-        }
-        .buttonStyle(.borderless)
-        .padding(.horizontal, 8)
-        .padding(.vertical, 5)
-        .glassEffect(.regular, in: Capsule())
-    }
 }
 
 /// The graph in its scroll view, drawn at the motion's PHASE
@@ -920,6 +913,18 @@ private struct AtlasStage: View, @preconcurrency Animatable {
         let id: String
     }
 
+    /// A node being dragged: where the pointer has it.
+    private func dragged(_ f: [CGRect], _ g: AtlasLayout,
+                         _ z: CGFloat) -> [CGRect] {
+        guard let d = model.atlasNodeDrag, let i = g.index[d.id] else {
+            return f
+        }
+        var out = f
+        out[i] = f[i].offsetBy(dx: d.offset.width / z,
+                               dy: d.offset.height / z)
+        return out
+    }
+
     /// Where the node opened out was last drawn: it folds away there.
     private final class PanelPlace {
         var at: CGPoint = .zero
@@ -929,7 +934,7 @@ private struct AtlasStage: View, @preconcurrency Animatable {
         let g = layout
         let z = zoom
         let t = drawn()
-        let frames = motion.frames(g, t)
+        let frames = dragged(motion.frames(g, t), g, z)
         let moving = t < 1
         // Centred where it is smaller than the viewport: as its size goes.
         let inset = AtlasLayout.inset(motion.drawnSize(g.size, t), zoom: z,
@@ -969,6 +974,15 @@ private struct AtlasStage: View, @preconcurrency Animatable {
                 onZoom: { f, p in
                     model.setAtlasZoom(model.atlasZoom * f,
                                        at: model.atlasViewportPoint(p))
+                },
+                menu: { [inset, z] p in
+                    let at = CGPoint(x: (p.x - inset.width) / z,
+                                     y: (p.y - inset.height) / z)
+                    return AppModel.AtlasNewKind.allCases.map { k in
+                        (k.menuTitle, k.symbol, {
+                            model.atlasNew(k, at: at)
+                        })
+                    }
                 })
                 .frame(minWidth: content.width, maxWidth: .infinity,
                        minHeight: content.height, maxHeight: .infinity)
@@ -1007,8 +1021,27 @@ private struct AtlasStage: View, @preconcurrency Animatable {
                     .frame(width: f.width * z, height: f.height * z)
                     .scaleEffect(fresh ? 0.9 + 0.1 * t : 1)
                     .opacity(fresh ? Double(t) : 1)
+                    .shadow(color: .black.opacity(
+                                model.atlasNodeDrag?.id == s.id ? 0.25 : 0),
+                            radius: 10, y: 4)
                     .offset(x: inset.width + f.minX * z,
                             y: inset.height + f.minY * z)
+                    .zIndex(model.atlasNodeDrag?.id == s.id ? 5 : 0)
+                    // DRAGGED, it moves: kept where it is let go -- or,
+                    // an asset let go on a destination, placed on it.
+                    .gesture(DragGesture(minimumDistance: 4,
+                                         coordinateSpace: .named("atlas"))
+                        .onChanged { v in
+                            model.atlasNodeDrag = AtlasNodeDrag(
+                                id: s.id, offset: v.translation)
+                        }
+                        .onEnded { [inset, z] v in
+                            let p = CGPoint(
+                                x: (v.location.x - inset.width) / z,
+                                y: (v.location.y - inset.height) / z)
+                            model.atlasNodeMoved(s.id, by: v.translation,
+                                                 pointer: p)
+                        })
             }
             // A link into a generate node not run: its ⓧ cuts it.
             ForEach(cuts(g, frames, seen: seen), id: \.id) { c in
@@ -1042,6 +1075,7 @@ private struct AtlasStage: View, @preconcurrency Animatable {
             .offset(x: at.x, y: at.y)
             .zIndex(10)
         }
+        .coordinateSpace(.named("atlas"))
     }
 
     /// The motion's progress as drawn now, noted for the next one: a
@@ -1299,6 +1333,8 @@ struct AtlasAssetNode: View {
         }
         .background(Color.valtzPanel)
         .clipShape(RoundedRectangle(cornerRadius: u(10), style: .continuous))
+        // Found by the title bar's search: lit, the current one brighter.
+        .background { model.atlasFound(node.id, corner: u(10)) }
         .overlay {
             RoundedRectangle(cornerRadius: u(10), style: .continuous)
                 .strokeBorder(border, lineWidth: max(0.5, u(
@@ -1325,11 +1361,8 @@ struct AtlasAssetNode: View {
         .onHover { hovering = $0 }
         .onTapGesture { click() }
         .contextMenu { menu }
-        .onDrag {
-            NSItemProvider(object: (AppModel.assetPrefix + asset.id)
-                as NSString)
-        }
-        // A destination takes an asset dropped on it.
+        // (A drag MOVES it: AtlasStage; let go on a destination, it is
+        // placed there.) A destination takes an asset dropped on it.
         .onDrop(of: destination != nil ? [UTType.text] : [],
                 isTargeted: $targeted) { providers in
             drop(providers)
@@ -1371,7 +1404,8 @@ struct AtlasAssetNode: View {
         ZStack {
             if asset.kind == "text" {
                 Color(nsColor: .textBackgroundColor)
-                Text(verbatim: String((asset.text ?? asset.name).prefix(240)))
+                Text(verbatim: String(AppModel.tagsNamed(
+                    asset.text ?? asset.name).prefix(240)))
                     .font(.custom("Georgia", size: u(11)))
                     .foregroundStyle(.primary)
                     .lineLimit(6)
@@ -1539,7 +1573,12 @@ struct AtlasAssetNode: View {
         case "video": return "film"
         case "audio": return "waveform"
         case "image": return "photo"
-        case "text": return a.isPrompt ? "text.quote" : "doc.text"
+        case "text":
+            return a.bound != nil ? "link"
+                : a.isPrompt ? "text.quote"
+                : a.isAgentTranscript ? "bubble.left.and.text.bubble.right"
+                : (a.tags ?? []).contains("program") ? "curlybraces"
+                : "doc.text"
         default: return "doc"
         }
     }
@@ -1554,6 +1593,20 @@ struct AtlasAssetNode: View {
     }
 
     /// "Picture · 1024 × 768", "Clip · 5.2 s", "Timeline · 3 layers".
+    /// What a text that is no prompt is.
+    static func textKind(_ a: AssetDTO) -> String {
+        let tags = a.tags ?? []
+        if a.isAgentTranscript { return String(localized: "Agent Session") }
+        if tags.contains("program") { return String(localized: "Program") }
+        if tags.contains("tune") { return String(localized: "Tune") }
+        switch a.op {
+        case "transcribe-audio": return String(localized: "Transcript")
+        case "summarize-video": return String(localized: "Video Summary")
+        case "track-beats": return String(localized: "Beats")
+        default: return String(localized: "Text")
+        }
+    }
+
     static func subtitle(_ a: AssetDTO) -> String {
         if a.isComposition {
             let count = (a.layers ?? []).filter { !$0.isEmpty }.count
@@ -1570,11 +1623,18 @@ struct AtlasAssetNode: View {
             }
             return layers
         }
+        if a.isPrompt, let b = a.bound, !b.isEmpty {
+            return b.count == 1
+                ? String(localized: "Prompt · bound with 1 reference")
+                : String(localized: "Prompt · bound with \(String(b.count)) references")
+        }
         if a.isPrompt { return String(localized: "Prompt") }
         if a.isMarkupAsset { return String(localized: "Markup") }
-        guard let info = a.info else {
-            return a.kind == "text" ? String(localized: "Text") : ""
-        }
+        // Words that are no prompt: what they are, never a picture's
+        // size (a transcript's info is no picture's).
+        if a.kind == "text" { return textKind(a) }
+        if a.kind == "refmod" { return String(localized: "RefMod") }
+        guard let info = a.info else { return "" }
         switch a.kind {
         case "video":
             let s = InspectorView.duration(info.pictureSeconds ?? 0)
@@ -1677,6 +1737,7 @@ struct AtlasOpNode: View {
         .background(Color.valtzPanel.opacity(0.85),
                     in: RoundedRectangle(cornerRadius: u(8),
                                          style: .continuous))
+        .background { model.atlasFound(node.id, corner: u(8)) }
         .overlay {
             RoundedRectangle(cornerRadius: u(8), style: .continuous)
                 .strokeBorder(selected ? Color.accentColor
@@ -1915,6 +1976,10 @@ struct AtlasExpanded: View {
     let asset: AssetDTO
     @State private var image: CGImage?
     @State private var drawing = false
+    @State private var renaming = false
+    @State private var newName = ""
+    @FocusState private var naming: Bool
+    @State private var control = AtlasTextControl()
 
     var body: some View {
         ZStack {
@@ -1923,6 +1988,12 @@ struct AtlasExpanded: View {
                 .onTapGesture { close() }
             VStack(alignment: .leading, spacing: 12) {
                 header
+                if asset.kind == "text" {
+                    AtlasPromptToolbar(model: model, control: control,
+                                       text: asset.text ?? "",
+                                       row: asset.bound ?? [],
+                                       editable: editable)
+                }
                 content
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(asset.kind == "text"
@@ -1930,6 +2001,8 @@ struct AtlasExpanded: View {
                                 : Color.black,
                                 in: RoundedRectangle(cornerRadius: 8))
                     .clipShape(RoundedRectangle(cornerRadius: 8))
+                    // Set a little into the panel.
+                    .atlasSunken()
                 if let pb = model.atlasPlayback {
                     AtlasTransport(playback: pb)
                         .frame(maxWidth: .infinity)
@@ -1938,10 +2011,13 @@ struct AtlasExpanded: View {
             }
             .padding(16)
             .frame(maxWidth: 980, maxHeight: 760)
-            .background(Color.valtzPanel,
-                        in: RoundedRectangle(cornerRadius: 14,
-                                             style: .continuous))
-            .shadow(color: .black.opacity(0.3), radius: 24, y: 8)
+            // The panel's shadow its ground's alone: on the whole view it
+            // fell from everything in it -- round the text, a glow.
+            .background {
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(Color.valtzPanel)
+                    .shadow(color: .black.opacity(0.3), radius: 24, y: 8)
+            }
             .padding(36)
         }
         .task(id: "\(asset.id)-\(asset.modified)") { await load() }
@@ -1956,29 +2032,79 @@ struct AtlasExpanded: View {
             Image(systemName: AtlasAssetNode.symbol(asset))
                 .foregroundStyle(.secondary)
             VStack(alignment: .leading, spacing: 1) {
-                Text(verbatim: asset.name)
-                    .font(.title3.weight(.semibold))
-                    .lineLimit(1)
+                // Its name, and a pencil right after it: renamed here.
+                HStack(spacing: 6) {
+                    if renaming {
+                        TextField("Name", text: $newName)
+                            .textFieldStyle(.roundedBorder)
+                            .font(.title3.weight(.semibold))
+                            .focused($naming)
+                            .onSubmit { rename() }
+                            .onExitCommand { renaming = false }
+                            .onChange(of: naming) { _, now in
+                                if !now && renaming { rename() }
+                            }
+                            .frame(maxWidth: 420)
+                    } else {
+                        Text(verbatim: asset.name)
+                            .font(.title3.weight(.semibold))
+                            .lineLimit(1)
+                        InfoEditButton(help: "Rename") {
+                            newName = asset.name
+                            renaming = true
+                            naming = true
+                        }
+                        .disabled(model.agentHolds)
+                    }
+                }
                 Text(verbatim: AtlasAssetNode.subtitle(asset))
                     .font(.callout)
                     .foregroundStyle(.secondary)
             }
             Spacer()
-            if asset.kind == "text" { MarkdownToggle(model: model) }
-            Button("Open in Editor") { model.atlasOpenInEditor(asset.id) }
-            Button { close() } label: {
-                Image(systemName: "xmark")
+            if asset.kind != "text" {
+                Button("Open in Editor") { model.atlasOpenInEditor(asset.id) }
             }
-            .keyboardShortcut(.cancelAction)
-            .help("Close")
+            // A prompt is edited here; one that cannot be -- something
+            // made from it, or made itself -- stays as it is, its copy
+            // what is edited.
+            if asset.isPrompt {
+                AtlasCircleButton(
+                    symbol: fixed ? "square.and.pencil"
+                                  : "plus.square.on.square",
+                    help: fixed
+                        ? String(localized: "Duplicate to Edit: something was made from this prompt, or it was made, so it stays as it is -- a copy of it, its words to change")
+                        : String(localized: "Duplicate: a copy of this prompt, its words and all")) {
+                    duplicate()
+                }
+                .disabled(model.agentHolds)
+            }
+            AtlasCircleButton(symbol: "xmark",
+                              help: String(localized: "Close")) { close() }
+                .keyboardShortcut(.cancelAction)
+        }
+    }
+
+    /// Its words typed in here: a prompt nothing was made from.
+    private var editable: Bool { model.atlasPromptEditable(asset) }
+    private var fixed: Bool { model.atlasPromptFixed(asset) }
+
+    private func rename() {
+        renaming = false
+        let n = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !n.isEmpty && n != asset.name {
+            model.renameAsset(asset.id, n)
         }
     }
 
     @ViewBuilder
     private var content: some View {
         if asset.kind == "text" {
-            AtlasTextView(text: asset.text ?? "",
-                          markdown: model.promptMarkdown)
+            AtlasTextView(asset: asset.id, text: asset.text ?? "",
+                          markdown: model.promptMarkdown,
+                          editable: editable, control: control) { words in
+                model.atlasSetPromptText(asset.id, words)
+            }
         } else if let pb = model.atlasPlayback, !pb.sound {
             AtlasPlayerView(player: pb.player, controls: false)
         } else if let image {
@@ -2001,6 +2127,15 @@ struct AtlasExpanded: View {
         let (from, op) = madeFrom
         let into = goesInto
         VStack(alignment: .leading, spacing: 6) {
+            // A bound prompt: the references it carries, in order.
+            if let b = asset.bound, !b.isEmpty, op != "bind-prompt" {
+                HStack(spacing: 6) {
+                    Text("Bound with")
+                        .font(.callout.weight(.medium))
+                        .foregroundStyle(.secondary)
+                    chips(b)
+                }
+            }
             if !from.isEmpty || op != nil {
                 HStack(spacing: 6) {
                     Text(op.map { AppModel.atlasOpTitle($0) }
@@ -2083,6 +2218,33 @@ struct AtlasExpanded: View {
         model.atlasExpanded = nil
     }
 
+    /// A copy of the prompt, opened in its place.
+    private func duplicate() {
+        guard let core = model.core, let project = model.projectId else {
+            return
+        }
+        let r = core.duplicatePrompt(project: project, asset: asset.id)
+        guard r.ok, let id = r["asset"] as? String else {
+            model.flash(r.message, level: .error)
+            return
+        }
+        // Beside the one it copies, where that one was put.
+        if let at = model.atlasPlaced[asset.id] {
+            model.atlasPlaced[id] = CGPoint(x: at.x,
+                                            y: at.y + 2 * AtlasLayout.slot)
+            model.noteView(["atlasPlaced": model.atlasPlaced.mapValues {
+                [Double($0.x), Double($0.y)]
+            }])
+        }
+        model.reloadAssets()
+        model.reloadAtlas(force: true) { m in
+            m.atlasExpanded = id
+            if let n = m.atlas?.assetNode[id] {
+                m.atlasSelected = m.atlas?.graph.nodes[n].id
+            }
+        }
+    }
+
     private func load() async {
         model.atlasPlayback?.close()
         model.atlasPlayback = nil
@@ -2132,12 +2294,76 @@ struct AtlasExpanded: View {
 /// reads, its markers hidden (PromptEditor.paintMarkdown), or as typed:
 /// the editor's switch, MarkdownToggle. Read only; selectable.
 struct AtlasTextView: NSViewRepresentable {
+    /// Whose words: another asset's are put in whatever is typed.
+    var asset: String = ""
     let text: String
     let markdown: Bool
+    /// A prompt nothing was made from: typed in, its words kept as the
+    /// typing pauses (`changed`) and as it is left.
+    var editable = false
+    /// What a toolbar acts on: this view, once made.
+    var control: AtlasTextControl? = nil
+    var changed: (String) -> Void = { _ in }
 
-    final class Coordinator {
+    @MainActor
+    final class Coordinator: NSObject, NSTextViewDelegate {
+        var asset: String?
         var text: String?
         var markdown: Bool?
+        var changed: (String) -> Void = { _ in }
+        var pending: Task<Void, Never>?
+        /// What was typed and not yet kept.
+        var typed: String?
+
+        /// Its own tags being made badges: the change that makes them
+        /// is not typing.
+        var badging = false
+
+        func textDidChange(_ n: Notification) {
+            guard let tv = n.object as? NSTextView, !badging else { return }
+            // Tags typed, pasted, put in by the toolbar or a template:
+            // made badges, one undoable change.
+            if !tv.hasMarkedText(),
+               !AppModel.refTags(in: tv.string).isEmpty {
+                badging = true
+                AtlasTextView.badgeTags(tv, undoable: true)
+                badging = false
+            }
+            typed = AtlasTextView.plain(tv.attributedString())
+            restyle(tv)
+            pending?.cancel()
+            pending = Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(600))
+                if !Task.isCancelled { self?.keep() }
+            }
+        }
+
+        func textDidEndEditing(_ n: Notification) { keep() }
+
+        func textViewDidChangeSelection(_ n: Notification) {
+            guard let tv = n.object as? NSTextView,
+                  tv.window?.firstResponder === tv else { return }
+            restyle(tv)
+        }
+
+        /// Its Markdown drawn as it reads, the markers shown where the
+        /// caret is -- the Prompt Editor's way; not while an input method
+        /// composes.
+        func restyle(_ tv: NSTextView) {
+            guard !tv.hasMarkedText() else { return }
+            PromptEditor.styleParagraphs(tv)
+            PromptEditor.paintMarkdown(tv, on: markdown ?? true,
+                                       caret: tv.selectedRange())
+        }
+
+        func keep() {
+            pending?.cancel()
+            pending = nil
+            guard let t = typed else { return }
+            typed = nil
+            text = t
+            changed(t)
+        }
     }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -2151,23 +2377,105 @@ struct AtlasTextView: NSViewRepresentable {
             tv.isSelectable = true
             tv.drawsBackground = false
             tv.isRichText = false
+            tv.allowsUndo = true
             tv.textContainerInset = NSSize(width: 14, height: 14)
             tv.font = PromptEditor.font
+            tv.delegate = context.coordinator
+            control?.view = tv
+            AtlasTextControl.shown = control
         }
         return sv
     }
 
     func updateNSView(_ sv: NSScrollView, context: Context) {
         let c = context.coordinator
-        guard let tv = sv.documentView as? NSTextView,
-              c.text != text || c.markdown != markdown else { return }
+        c.changed = changed
+        guard let tv = sv.documentView as? NSTextView else { return }
+        if let control, control.view !== tv { control.view = tv }
+        if tv.isEditable != editable { tv.isEditable = editable }
+        // Another asset: what was typed for the last one kept first.
+        if c.asset != asset {
+            c.keep()
+            c.asset = asset
+            c.text = nil
+        }
+        // Being typed in: the words come back as they were kept.
+        if c.typed != nil, c.markdown == markdown { return }
+        guard c.text != text || c.markdown != markdown else { return }
         c.text = text
         c.markdown = markdown
-        if tv.string != text { tv.string = text }
+        if Self.plain(tv.attributedString()) != text {
+            tv.string = text
+            Self.badgeTags(tv, undoable: false)
+        }
         PromptEditor.styleParagraphs(tv)
         // No caret: every marker hidden.
+        let typing = editable && tv.window?.firstResponder === tv
         PromptEditor.paintMarkdown(
-            tv, on: markdown, caret: NSRange(location: NSNotFound, length: 0))
+            tv, on: markdown,
+            caret: typing ? tv.selectedRange()
+                          : NSRange(location: NSNotFound, length: 0))
+    }
+
+    static func dismantleNSView(_ sv: NSScrollView,
+                                coordinator: Coordinator) {
+        coordinator.keep()
+    }
+
+    /// Its REFERENCE PLACEHOLDERS ("<valtz_ref_img_0>": the row's first
+    /// picture) drawn as badges -- "Image 1", counted from 1 as a person
+    /// counts, in grey: linked to no row here -- each an attachment
+    /// standing for its tag (`plain` gives the tag back).
+    static func badgeTags(_ tv: NSTextView, undoable: Bool) {
+        guard let storage = tv.textStorage else { return }
+        let found = AppModel.refTags(in: storage.string)
+        guard !found.isEmpty else { return }
+        var sel = tv.selectedRange()
+        if !undoable { storage.beginEditing() }
+        for t in found.reversed() {
+            let attrs = t.range.location < storage.length
+                ? storage.attributes(at: t.range.location, effectiveRange: nil)
+                : [:]
+            let piece = NSMutableAttributedString(attachment: RefTagAttachment(
+                kind: t.kind, index: t.index,
+                image: PromptTextView.refTagChip(
+                    kind: t.kind, index: t.index, bound: false, thumb: nil,
+                    tint: .systemGray)))
+            piece.addAttributes(attrs.filter { $0.key != .attachment },
+                                range: NSRange(location: 0, length: 1))
+            if undoable {
+                guard tv.shouldChangeText(in: t.range,
+                                          replacementString: piece.string)
+                else { continue }
+            }
+            storage.replaceCharacters(in: t.range, with: piece)
+            if sel.location >= t.range.upperBound {
+                sel.location -= t.range.length - 1
+            }
+        }
+        if undoable {
+            tv.didChangeText()
+        } else {
+            storage.endEditing()
+        }
+        tv.setSelectedRange(NSRange(
+            location: min(sel.location, storage.length), length: 0))
+    }
+
+    /// The words as kept: each badge its tag again.
+    static func plain(_ s: NSAttributedString) -> String {
+        var out = ""
+        let ns = s.string as NSString
+        s.enumerateAttribute(.attachment,
+                             in: NSRange(location: 0, length: s.length)) {
+            value, range, _ in
+            if let a = value as? RefTagAttachment {
+                out += a.tag
+            } else {
+                out += ns.substring(with: range)
+            }
+        }
+        return out
     }
 }
 
@@ -2189,6 +2497,9 @@ struct AtlasBackdrop: NSViewRepresentable {
     /// StageScroll's pan: the graph moved by dx, dy points, y up.
     var onPan: (CGFloat, CGFloat) -> Void
     var onZoom: (CGFloat, CGPoint) -> Void
+    /// A right-click's menu, at a point of what the scroll view holds
+    /// from its top left: the items it offers (titles and actions).
+    var menu: (CGPoint) -> [(String, String, () -> Void)] = { _ in [] }
 
     func makeNSView(context: Context) -> Ground { Ground() }
 
@@ -2197,6 +2508,7 @@ struct AtlasBackdrop: NSViewRepresentable {
         v.onDrag = onDrag
         v.onPan = onPan
         v.onZoom = onZoom
+        v.items = menu
     }
 
     final class Ground: NSView {
@@ -2204,7 +2516,22 @@ struct AtlasBackdrop: NSViewRepresentable {
         var onDrag: (CGSize?) -> Void = { _ in }
         var onPan: (CGFloat, CGFloat) -> Void = { _, _ in }
         var onZoom: (CGFloat, CGPoint) -> Void = { _, _ in }
+        var items: (CGPoint) -> [(String, String, () -> Void)] = { _ in [] }
         private var monitor: Any?
+
+        /// A right-click on the ground: what may be made there, where it
+        /// was clicked.
+        override func menu(for e: NSEvent) -> NSMenu? {
+            let p = convert(e.locationInWindow, from: nil)
+            let at = CGPoint(x: p.x, y: isFlipped ? p.y : bounds.height - p.y)
+            let list = items(at)
+            guard !list.isEmpty else { return nil }
+            let m = NSMenu()
+            for (title, symbol, act) in list {
+                m.addItem(MenuAction.item(title, symbol: symbol, run: act))
+            }
+            return m
+        }
         private var pressedAt: NSPoint?
         private var dragging = false
 

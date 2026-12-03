@@ -478,12 +478,31 @@ struct Turn: Keyable {
     }
 }
 
+/// A clip's clipped EDGES (core media/keyframes.h Clip): top, right,
+/// bottom, left, each a share of the picture's height or width -- keyed
+/// on their own.
+struct EdgeClip: Keyable {
+    var edges: [Double] = [0, 0, 0, 0]
+    var isIdentity: Bool { edges.allSatisfy { $0 == 0 } }
+    static func lerp(_ a: Self, _ b: Self, _ t: Double) -> Self {
+        EdgeClip(edges: (0..<4).map { a.edges[$0] + (b.edges[$0] - a.edges[$0]) * t })
+    }
+    static func zip(_ p: Self, _ a: Self, _ b: Self, _ n: Self,
+                    _ f: (Double, Double, Double, Double) -> Double) -> Self {
+        EdgeClip(edges: (0..<4).map {
+            f(p.edges[$0], a.edges[$0], b.edges[$0], n.edges[$0])
+        })
+    }
+}
+
 /// Which track a key control works on: a clip's adjustments, where its
 /// frames lie (offsets and scales), or how they are turned.
 /// A clip's tracks -- and the parts of any picture's look a held Bypass
 /// leaves out of what the stage shows.
 enum KeyTrack: Hashable, Sendable {
     case adjust, place, turn
+    /// The crop's clipped edges.
+    case clip
     /// The selected layer's sound (`AppModel.layerSound`): the Audio
     /// panel's -- its keys linear, as the core reads them.
     case sound
@@ -495,19 +514,24 @@ enum KeyTrack: Hashable, Sendable {
 struct ClipCrop: Equatable, Sendable {
     var place = Keyframes<CropSpec>()
     var turn = Keyframes<Turn>()
+    var edge = Keyframes<EdgeClip>()
     var pad: [Double] = [0, 0, 0, 1]
 
     /// One key each at the first frame.
     static let start = ClipCrop(place: Keyframes(start: CropSpec()),
-                                turn: Keyframes(start: Turn()))
+                                turn: Keyframes(start: Turn()),
+                                edge: Keyframes(start: EdgeClip()))
 
-    var isEmpty: Bool { place.isEmpty && turn.isEmpty }
-    var isIdentity: Bool { place.isIdentity && turn.isIdentity }
+    var isEmpty: Bool { place.isEmpty && turn.isEmpty && edge.isEmpty }
+    var isIdentity: Bool {
+        place.isIdentity && turn.isIdentity && edge.isIdentity
+    }
 
     /// The crop at `frame`.
     func value(at frame: Int) -> CropSpec {
         var c = place.value(at: frame) ?? CropSpec()
         c.rotate = turn.value(at: frame)?.degrees ?? 0
+        c.clip = edge.value(at: frame)?.edges ?? [0, 0, 0, 0]
         c.pad = pad
         return c
     }
@@ -515,9 +539,12 @@ struct ClipCrop: Equatable, Sendable {
     /// From a clip's "crop" modifier: its keys, its rotate keys (or each
     /// key's own rotation, as a crop keyed whole was), its background.
     init(place: Keyframes<CropSpec> = Keyframes(),
-         turn: Keyframes<Turn> = Keyframes(), pad: [Double] = [0, 0, 0, 1]) {
+         turn: Keyframes<Turn> = Keyframes(),
+         edge: Keyframes<EdgeClip> = Keyframes(),
+         pad: [Double] = [0, 0, 0, 1]) {
         self.place = place
         self.turn = turn
+        self.edge = edge
         self.pad = pad
     }
 
@@ -526,7 +553,15 @@ struct ClipCrop: Equatable, Sendable {
         place = Keyframes(keys, interps: m.keyInterps) { d in
             var c = CropSpec(d)
             c.rotate = 0
+            c.clip = [0, 0, 0, 0]
             return c
+        }
+        // The clip: its own track, else each key's own (a still's flat
+        // crop).
+        edge = Keyframes(m.clipKeys ?? keys,
+                         interps: m.clipKeys != nil ? m.clipInterps
+                                                    : m.keyInterps) { d in
+            EdgeClip(edges: CropEdge.allCases.map { d[$0.key] ?? 0 })
         }
         // A crop keyed whole: the turn goes on as the placement does.
         turn = Keyframes(m.rotateKeys ?? keys,
@@ -563,6 +598,14 @@ struct ClipCrop: Equatable, Sendable {
             "rotate_keys": turn.keys.map { k -> [String: Any] in
                 var d: [String: Any] = ["frame": Double(k.frame),
                                         "rotate": k.value.degrees]
+                if k.interp != .linear { d["interp"] = k.interp.rawValue }
+                return d
+            },
+            "clip_keys": edge.keys.map { k -> [String: Any] in
+                var d: [String: Any] = ["frame": Double(k.frame)]
+                for (i, e) in CropEdge.allCases.enumerated() {
+                    d[e.key] = k.value.edges[i]
+                }
                 if k.interp != .linear { d["interp"] = k.interp.rawValue }
                 return d
             },
@@ -609,7 +652,7 @@ struct ClipLook: Equatable, Sendable {
            let p = core.cropPlacement(c, width: Int(ext.width),
                                       height: Int(ext.height)) {
             let canvas = CGRect(origin: .zero, size: p.canvas)
-            img = img.transformed(by: p.transform)
+            img = p.clipped(img).transformed(by: p.transform)
                 .composited(over: CIImage(color: CIColor(cgColor: p.pad))
                     .cropped(to: canvas))
                 .cropped(to: canvas)

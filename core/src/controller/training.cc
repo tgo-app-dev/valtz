@@ -496,6 +496,7 @@ Controller::train_lora(const Json& req)
   spec.id = JobId::make();
   spec.op = std::string(engine::kOpTrainLora);
   spec.model.id = m->id;
+  fit_parts_(*m);
   spec.model.dir = info.path();
   // Its previews named by when it began: a resumed run's follow the
   // run's before them, in order.

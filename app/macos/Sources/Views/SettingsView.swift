@@ -35,12 +35,13 @@ struct SettingsView: View {
     /// settings it finds there (SettingsMarks).
     private var rows: [SettingsResult] {
         model.settingsSearch.isEmpty
-            ? SettingsPage.allCases.map { SettingsResult(.page($0)) }
+            ? SettingsPage.listed.map { SettingsResult(.page($0)) }
             : SettingsPlace.results(model.settingsSearch, model)
     }
 
     var body: some View {
         NavigationSplitView {
+            VStack(spacing: 0) {
             ScrollView {
                 VStack(spacing: 0) {
                     ForEach(rows, id: \.self) { r in
@@ -48,6 +49,8 @@ struct SettingsView: View {
                                    selected: selected(r)) {
                             pick(r)
                         }
+                        .tourTarget(r.setting == nil
+                                    ? "settings.\(r.place.raw)" : "")
                     }
                     if rows.isEmpty {
                         Text("No Results")
@@ -64,6 +67,27 @@ struct SettingsView: View {
             .focusEffectDisabled()
             .onKeyPress(.upArrow) { step(-1) }
             .onKeyPress(.downArrow) { step(1) }
+            // Support Us, docked at the foot apart from the settings --
+            // clear of the window's rounded corner.
+            Divider()
+                .padding(.horizontal, 16)
+            // The intro, played again from here (DESIGN §10e): its tour's
+            // last step points at it.
+            SidebarRow(result: SettingsResult(.page(.intro)), query: "",
+                       selected: place == .page(.intro)) {
+                go(.page(.intro))
+            }
+            .tourTarget("settings.intro")
+            .padding(.horizontal, 10)
+            .padding(.top, 6)
+            SidebarRow(result: SettingsResult(.page(.support)), query: "",
+                       selected: place == .page(.support)) {
+                go(.page(.support))
+            }
+            .tourTarget("settings.support")
+            .padding(.horizontal, 10)
+            .padding(.bottom, 18)
+            }
             .navigationSplitViewColumnWidth(Self.sidebarWidth)
             .background(SidebarWidthKeeper(width: Self.sidebarWidth))
             .background(UnifiedToolbar())
@@ -78,9 +102,12 @@ struct SettingsView: View {
                 case .page(.upscaling): UpscalingView(model: model)
                 case .page(.resampling): TemporalResamplingView(model: model)
                 case .page(.fleet): FleetView(model: model) { go($0) }
+                case .page(.server): ServerView(model: model)
                 case .page(.storage): StorageView(model: model)
                 case .page(.permissions): PermissionsView(model: model)
                 case .page(.experimental): ExperimentalView(model: model)
+                case .page(.intro): IntroSettingsView()
+                case .page(.support): SupportView()
                 case .fleetOffload: FleetOffloadView(model: model)
                 case .fleetSharing: FleetSharingView(model: model)
                 }
@@ -205,8 +232,17 @@ struct SettingsView: View {
 
 enum SettingsPage: String, CaseIterable, Identifiable, Hashable {
     case general, capabilities, helper, upscaling, resampling, fleet,
-         storage, permissions, experimental
+         server, storage, permissions, experimental
+    /// Intro and Support Us: docked at the sidebar's foot, apart from the
+    /// settings.
+    case intro, support
     var id: String { rawValue }
+
+    /// The settings pages, the sidebar's list -- Intro and Support Us
+    /// docked under it.
+    static var listed: [SettingsPage] {
+        allCases.filter { $0 != .support && $0 != .intro }
+    }
 
     var title: String {
         switch self {
@@ -216,9 +252,12 @@ enum SettingsPage: String, CaseIterable, Identifiable, Hashable {
         case .upscaling: String(localized: "Upscaling")
         case .resampling: String(localized: "Temporal Resampling")
         case .fleet: String(localized: "Fleet")
+        case .server: String(localized: "Valtz Server")
         case .storage: String(localized: "Storage")
         case .permissions: String(localized: "Permissions")
         case .experimental: String(localized: "Experimental")
+        case .intro: String(localized: "Intro")
+        case .support: String(localized: "Support Us")
         }
     }
 
@@ -230,9 +269,12 @@ enum SettingsPage: String, CaseIterable, Identifiable, Hashable {
         case .upscaling: "arrow.up.left.and.arrow.down.right"
         case .resampling: "film.stack.fill"
         case .fleet: "point.3.connected.trianglepath.dotted"
+        case .server: "server.rack"
         case .storage: "internaldrive.fill"
         case .permissions: "hand.raised.fill"
         case .experimental: "flask.fill"
+        case .intro: "play.rectangle.fill"
+        case .support: "heart.fill"
         }
     }
 
@@ -244,9 +286,12 @@ enum SettingsPage: String, CaseIterable, Identifiable, Hashable {
         case .upscaling: .green
         case .resampling: .mint
         case .fleet: .teal
+        case .server: .cyan
         case .storage: .blue
         case .permissions: .indigo
         case .experimental: .orange
+        case .intro: .yellow
+        case .support: .red
         }
     }
 
@@ -265,12 +310,18 @@ enum SettingsPage: String, CaseIterable, Identifiable, Hashable {
             String(localized: "How Render Interpolated makes a clip at the rate its timeline shows it — slowed down, or on a timeline of more frames a second — the frames in between made by RIFE: which release, and how it reads the motion.")
         case .fleet:
             String(localized: "The Valtz Macs of this network as one: a job this Mac cannot run, or not now, goes to a member that can, and this Mac takes theirs when it is free.")
+        case .server:
+            String(localized: "Valtz for agents and harnesses on this Mac or your network: an MCP server they operate Valtz through, and an inference provider they think and make media on.")
         case .storage:
             String(localized: "What Valtz keeps on the internal SSD, and on any external drive its folders are on: models, projects and the cache, each sized.")
         case .permissions:
             String(localized: "What Valtz may ask macOS to use — the camera, the microphone, the Mac's sound, your folders — whether it is allowed now, and where Valtz needs it.")
         case .experimental:
             String(localized: "What is still being built: switched on here to try it. It may change, or go.")
+        case .intro:
+            String(localized: "The welcome, the models set up for what you make, and a tour of Valtz's controls -- shown at the first launch, and here again whenever you like.")
+        case .support:
+            String(localized: "Valtz and vpipe are made in the open. A star on GitHub helps others find them.")
         }
     }
 }
@@ -773,6 +824,18 @@ private struct GeneralSettings: View {
                         .tag(AppModel.PromptHistory.shared)
                 }
                 .settingsMark(String(localized: "Prompt history"))
+                // How a clip's length is picked (AppModel.clipLengthStyle).
+                Picker(selection: $model.clipLengthStyle) {
+                    Text("Presets").tag(AppModel.ClipLengthStyle.presets)
+                    Text("Slider").tag(AppModel.ClipLengthStyle.slider)
+                } label: {
+                    Text("Clip length")
+                    Text(model.clipLengthStyle == .presets
+                         ? "A few lengths in seconds -- 2, 3, 5, 10, 15 -- beside a field for any other."
+                         : "A slider that stops at each length the video model makes (every 17 frames for MiniMax H3), up to 30 seconds -- whole seconds before a video model is here. The field beside it takes any other.")
+                }
+                .settingsMark(String(localized: "Clip length"),
+                              String(localized: "Slider"))
             } header: {
                 Text("Prompt Box")
                     .settingsMark(String(localized: "Prompt Box"))
@@ -1055,6 +1118,103 @@ private struct WiredLimitSection: View {
             Text("The helper, the agent and the picture, video and sound models run from wired memory, which macOS cannot compress or swap out. A lower limit leaves more memory to other apps; past it, a model reads its weights from disk as it runs, more slowly. Automatic is three quarters of this Mac's memory, at most what its GPU keeps resident.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
+        }
+    }
+}
+
+/// SUPPORT US: a star on GitHub for vpipe and Valtz, and where Valtz is
+/// online.
+/// Settings › Intro: when the intro was last played, how it ended, and
+/// Replay Intro -- which closes Settings, as the tour opens them first.
+private struct IntroSettingsView: View {
+    private var intro: Onboarding { Onboarding.shared }
+
+    var body: some View {
+        Form {
+            Section { SettingsHeader(page: .intro) }
+            Section {
+                LabeledContent {
+                    if let d = intro.lastPlayed {
+                        Text(d, format: .dateTime.year().month().day()
+                            .hour().minute())
+                    } else {
+                        Text("Not yet on this Mac")
+                            .foregroundStyle(.secondary)
+                    }
+                } label: {
+                    Text("Last Played")
+                    if let o = intro.lastOutcome {
+                        Text(verbatim: o)
+                    }
+                }
+                .settingsMark(String(localized: "Last Played"))
+                LabeledContent {
+                    Button {
+                        Onboarding.shared.replayAsked()
+                    } label: {
+                        Label("Replay Intro", systemImage: "play.circle")
+                    }
+                    .buttonStyle(.bordered)
+                    .help("Show the welcome and the tour again")
+                    .tourTarget("intro.replay")
+                } label: {
+                    Text("Replay Intro")
+                    Text("The welcome, the setup and the tour, from the start. Settings closes, as the tour opens it first. Also in the Help menu.")
+                }
+                .settingsMark(String(localized: "Replay Intro"))
+            }
+        }
+        .formStyle(.grouped)
+    }
+}
+
+private struct SupportView: View {
+    private static let vpipe = URL(string: "https://github.com/tgo-app-dev/vpipe")!
+    private static let valtz = URL(string: "https://github.com/tgo-app-dev/valtz")!
+    private static let site = URL(string: "https://vpipe.ai/valtz")!
+
+    var body: some View {
+        Form {
+            Section { SettingsHeader(page: .support) }
+            Section {
+                star(Self.valtz, "Valtz",
+                     String(localized: "This app: the editor, its models and the agent."))
+                star(Self.vpipe, "vpipe",
+                     String(localized: "The engine Valtz runs its models on."))
+            } header: {
+                Text("Give Us a Star on GitHub")
+            }
+            Section {
+                LabeledContent {
+                    Link(destination: Self.site) {
+                        Label {
+                            Text(verbatim: "vpipe.ai/valtz")
+                        } icon: {
+                            Image(systemName: "arrow.up.right.square")
+                        }
+                    }
+                } label: {
+                    Text("Valtz online")
+                    Text("News, guides and releases")
+                }
+            } header: {
+                Text("Online Resources")
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    private func star(_ url: URL, _ name: String,
+                      _ about: String) -> some View {
+        LabeledContent {
+            Link(destination: url) {
+                Label("Star on GitHub", systemImage: "star.fill")
+            }
+            .buttonStyle(.bordered)
+            .help(url.absoluteString)
+        } label: {
+            Text(verbatim: name)
+            Text(verbatim: about)
         }
     }
 }

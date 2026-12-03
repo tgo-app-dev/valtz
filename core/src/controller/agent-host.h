@@ -82,6 +82,59 @@ public:
   // A member's session over: its context let go.
   void close_served(const std::string& from, const std::string& key);
 
+  // ---- an EXTERNAL agent's session (DESIGN §9e: Valtz as an MCP
+  // server). An agent elsewhere -- Claude Code, Codex -- calls Valtz's
+  // tools one at a time; each call is a STEP of a session of its own,
+  // as the internal agent's are: shown in the Agent chat, reviewed as
+  // `review` asks, holding the project while it acts (never while it is
+  // merely connected: the person works on meanwhile), its pictures
+  // landing where they are asked to. Its model is the client's: no turn
+  // is ever taken here.
+  // `enhance_by`: who writes its enhance_prompt's prompts -- "client"
+  // (the client itself, from a brief: the model's skill and the task) or
+  // "helper" (this Mac's).
+  Result<std::string> start_external(ProjectId, const std::string& client,
+                                     const std::string& skills,
+                                     bool review,
+                                     const std::string& enhance_by =
+                                         "client");
+  struct ExternalCall {
+    Json                               result;
+    std::vector<std::filesystem::path> shown;   // pictures to show it
+    bool                               failed = false;
+  };
+  // One call, blocking -- the person's word first where it reviews; given
+  // up (`cancel`) while it waits or waits for pictures. What landed
+  // since, and what the person said to it in the chat, come with it.
+  Result<ExternalCall> external_call(const std::string& id,
+                                     const std::string& tool,
+                                     const Json& args,
+                                     const std::atomic<bool>& cancel);
+  // Its client gone: the session stopped, its transcript written.
+  void end_external(const std::string& id);
+  // The session's project and state ({} where it is gone).
+  Json external_state(const std::string& id) const;
+
+  // ---- a turn for the INFERENCE PROVIDER (DESIGN §9e): a harness's
+  // conversation on `model` -- always this Mac's -- its context kept by
+  // `key` between requests (the conversation's head), `params` laid on
+  // the helper's (sampling, thinking, the provider's per-model memory
+  // knobs, the reply's budget as "max_new_tokens").
+  struct ProviderTurn {
+    const models::ModelEntry* model = nullptr;
+    Json                      params = Json::object();
+    std::string               key;
+    int                       reply_tokens = 0;   // 0: the agent's
+  };
+  Result<agent::Reply> provider_turn(
+      const ProviderTurn&, const std::vector<agent::Message>& messages,
+      const std::vector<agent::ToolSpec>& tools,
+      const std::function<void(std::string_view)>& on_text,
+      const std::function<void(const Json&)>& live_speed,
+      const std::atomic<bool>& cancel);
+  // The context it kept under `key` let go.
+  void provider_forget(const std::string& key);
+
   void shutdown();
 
   // ---- a session
@@ -201,6 +254,14 @@ public:
     std::map<AssetId, Shots>            shots;
     // Shots HELD until the one they carry on from lands (their steps).
     std::set<int>                       held;
+    // An EXTERNAL agent's (start_external): its client's name, and one
+    // call at a time.
+    bool                                external = false;
+    std::string                         client;
+    // Who writes enhance_prompt's prompts where the call does not say:
+    // "helper" (this Mac's), or "client" (an external agent's own).
+    std::string                         enhance_by = "helper";
+    std::mutex                          call_mu;
     // The person's question it asked (ask_user), and the answer.
     std::optional<std::string>          answer;
     std::string                         writing;
@@ -322,6 +383,10 @@ private:
   // first kShownAttached of them. On the session's thread, before the
   // message joins the conversation.
   void show_attached_(Session& s, agent::Message& m);
+  // "You cannot see pictures" -- and, where the model's vision tower is a
+  // download of its own (catalog `eyes`: a GGUF's), how it gets one: the
+  // agent downloads it itself, or a gated one the person does.
+  std::string blind_(const Session& s) const;
   // The tokens the conversation takes now, as its next turn would be
   // handed it: the last turn's count and an estimate of what came since
   // (all estimated before any) -- what the app's ring shows.
@@ -476,8 +541,47 @@ private:
   // tool's `favor` and `options` may ask of it, and what is not here.
   Result<Json> t_model_options(Session&, Step&, const Json&,
                                std::vector<std::filesystem::path>&);
+  // A model DOWNLOADED at the person's word (Controller::download_model),
+  // what it needs beside it with it: refused whole for a gated one (the
+  // person's token never goes through a model), one this Mac's memory
+  // cannot run, a disk without room. Each download's job kept in
+  // `_fetches`: the session told as it lands.
+  Result<Json> t_download_model(Session&, Step&, const Json&,
+                                std::vector<std::filesystem::path>&);
+  // The downloads running, how far, and the session's that ended.
+  Result<Json> t_download_status(Session&, Step&, const Json&,
+                                 std::vector<std::filesystem::path>&);
+  // A download paused, or cancelled (Controller::stop_download).
+  Result<Json> t_stop_download(Session&, Step&, const Json&,
+                               std::vector<std::filesystem::path>&);
+  // A catalog model by its id or name, loosely -- any task's, here or
+  // not (model_for_ is a task's).
+  // The plan of a download_model / download_plan call (Controller::
+  // download_plan): `model`, its `choose` and `with` named loosely.
+  Result<Json> plan_for_(const Json& args) const;
+  Result<Json> t_download_plan(Session&, Step&, const Json&,
+                               std::vector<std::filesystem::path>&);
+  Result<const models::ModelEntry*> catalog_named_(
+      const std::string& named) const;
   // The PROMPT ENHANCER (Controller::enhance_prompt) on the agent's words:
   // the fields of the tool that makes it, and what to look at in them.
+  // An enhance_prompt's call read: the request and what its prompt is
+  // for -- the tool it goes to, its model, the agent's names to put back
+  // -- and the reply put in that tool's fields with what to look at.
+  struct EnhanceAsk {
+    EnhancePromptRequest                             req;
+    std::string                                      what, idea, style, tool;
+    const models::ModelEntry*                        model = nullptr;
+    std::vector<std::pair<std::string, std::string>> back;
+  };
+  Result<EnhanceAsk> enhance_ask_(Session&, const Json& args);
+  Json enhance_written_(const EnhanceAsk&, const std::string& prompt) const;
+  // The briefs handed to a client (by: "you"), by id: what each was for.
+  std::map<std::string, EnhanceAsk> _briefs;
+  Result<Json> t_apply_enhancement(Session&, Step&, const Json&,
+                                   std::vector<std::filesystem::path>&);
+  Result<Json> t_prompt_skill(Session&, Step&, const Json&,
+                              std::vector<std::filesystem::path>&);
   Result<Json> t_enhance_prompt(Session&, Step&, const Json&,
                                 std::vector<std::filesystem::path>&);
   Result<Json> t_wait_for_generations(Session&, Step&, const Json&,
@@ -745,6 +849,16 @@ private:
   std::mutex                                       _start_mu;
   std::map<std::string, std::shared_ptr<Session>>  _sessions;
   std::map<JobId, Landing>                         _landings;
+  // Downloads a session asked for (download_model): by job, kept as they
+  // end for download_status.
+  struct Fetch {
+    std::string session;
+    std::string model;
+    std::string name;
+    std::string state;  // downloading | landed | failed | stopped
+    std::string error;
+  };
+  std::map<JobId, Fetch>                           _fetches;
   // Shots HELD (generate_video `continues` a shot still being made): each
   // asked for once the shot it carries on from lands.
   struct Held {

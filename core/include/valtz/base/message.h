@@ -72,6 +72,11 @@ inline constexpr Message kPromptInUse{
     "is. Edit a copy."};
 inline constexpr Message kNotAPrompt{
     "core.not_a_prompt", "“{name}” is not a prompt."};
+inline constexpr Message kNotATune{
+    "core.not_a_tune", "“{name}” is not a saved tune."};
+inline constexpr Message kTuneOtherModel{
+    "core.tune_other_model",
+    "“{name}” was saved for {model}: choose that model to load it."};
 inline constexpr Message kModelNotInstalled{
     "core.model_not_installed",
     "{model} is not installed. Download it from Models."};
@@ -146,6 +151,11 @@ inline constexpr Message kRegenerateNotHere{
     "core.regenerate_not_here",
     "{model} cannot regenerate clips here yet: get Open-H3-Regenerate-2K "
     "and its latent upscaler in Settings › Capabilities."};
+inline constexpr Message kNeedsDit{
+    "core.needs_dit",
+    "{model}'s weights are not here, only its configuration: choose "
+    "HyperFlow H3 Flash or pi-H3 in Favor's Custom, or drop a DiT on its "
+    "Tune panel -- or download {model} in Settings › Capabilities."};
 inline constexpr Message kOutOfMemory{
     "core.out_of_memory",
     "Not enough memory: this needs about {need}, and {have} is "
@@ -231,6 +241,16 @@ inline constexpr Message kFleetNoRoom{
 inline constexpr Message kFleetOnlyNoMember{
     "core.fleet_only_no_member",
     "It is set to run on the fleet only, and no member can take it now."};
+inline constexpr Message kRunOnNoMember{
+    "core.run_on_no_member",
+    "{member} cannot take it now: it is busy, not taking jobs, gone, or "
+    "has not got what it needs."};
+inline constexpr Message kRunOnNoSplit{
+    "core.run_on_no_split",
+    "{model} is not split with another Mac."};
+inline constexpr Message kRunOnUnknown{
+    "core.run_on_unknown",
+    "\"{run_on}\" is not where a job runs: here, member:<id> or split."};
 inline constexpr Message kFleetUnknownTask{
     "core.fleet_unknown_task", "“{name}” is no fleet task or model."};
 inline constexpr Message kFleetUnknownPolicy{
@@ -281,6 +301,19 @@ inline constexpr Message kSplitPiH3{
     "core.split_pi_h3",
     "Made whole: this Mac's vpipe or the paired Mac's does not split "
     "pi-H3 -- update both."};
+inline constexpr Message kSplitPack{
+    "core.split_pack",
+    "Made whole: {model} runs from its compressed copy here, and this "
+    "Mac's vpipe does not split a compressed copy -- update it, or split "
+    "from its original."};
+inline constexpr Message kSplitPackThere{
+    "core.split_pack_there",
+    "Made whole: {member} runs {model} from its compressed copy, and one "
+    "Mac's vpipe does not split a compressed copy -- update both."};
+inline constexpr Message kSplitPackMismatch{
+    "core.split_pack_mismatch",
+    "Made whole: {model} runs from its compressed copy on one Mac and "
+    "its original on {member} -- a split needs the same copy on both."};
 inline constexpr Message kSplitFlash{
     "core.split_flash",
     "Made whole: this Mac's vpipe or the paired Mac's does not split "
@@ -481,6 +514,19 @@ inline constexpr Message kGenerateKeyframes{
     "core.generate_keyframes",
     "{model} reads pictures alone, its first frame and its last: its row "
     "takes {count} at most."};
+inline constexpr Message kGenerateBoundRow{
+    "core.generate_bound_row",
+    "Its references are bound to its prompt, {name}: unlink the prompt to "
+    "change them."};
+inline constexpr Message kGenerateTakesPrompt{
+    "core.generate_takes_prompt",
+    "{name} is not a prompt: an enhancement takes a prompt alone."};
+inline constexpr Message kGenerateNeedsPrompt{
+    "core.generate_needs_prompt",
+    "Link a prompt to it first: it has nothing to work on."};
+inline constexpr Message kGenerateNoModelFor{
+    "core.generate_no_model_for",
+    "Choose the model the prompt is written for first."};
 inline constexpr Message kGenerateNoReferenceModel{
     "core.generate_no_reference_model",
     "No video model that draws on references is here."};
@@ -621,10 +667,12 @@ inline constexpr Message kCaptureRunning{
     "core.capture_running", "A recording is running already."};
 inline constexpr Message kNoCapture{
     "core.no_capture", "No recording is running."};
-inline constexpr Message kOutputRateSet{
-    "core.output_rate_set",
-    "The frame rate is the project timeline's: it changes only while the "
-    "timeline is empty."};
+inline constexpr Message kRateNeedsTimeline{
+    "core.rate_needs_timeline",
+    "Only a timeline of pictures has a frame rate to set."};
+inline constexpr Message kRateOutOfRange{
+    "core.rate_out_of_range",
+    "{rate} fps is not a frame rate a timeline can run at (1 to 240)."};
 inline constexpr Message kOutputColorUnknown{
     "core.output_color_unknown", "{color} is not an output colour space."};
 inline constexpr Message kIntermediateUnknown{
@@ -760,6 +808,9 @@ inline constexpr Message kNotCompressible{
     "core.not_compressible", "{model} cannot be compressed."};
 inline constexpr Message kCompressBits{
     "core.compress_bits", "A model is compressed to 8 or 4 bits."};
+inline constexpr Message kCompressBitsFor{
+    "core.compress_bits_for",
+    "{model} is compressed to {bits} bits only."};
 inline constexpr Message kAlreadyCompressed{
     "core.already_compressed",
     "{model} is compressed already ({bits}-bit): download it again to "

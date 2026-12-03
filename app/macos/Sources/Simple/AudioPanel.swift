@@ -57,13 +57,13 @@ struct AudioPanel: View {
                     NumberSection<ReverbParam>(
                         title: String(localized: "Reverb"), model: model)
                         .frame(width: inner / 4)
-                        .searchMark(model.searchHits.contains(
+                        .searchMark(model.searchLevel(
                             SettingsRow.audioReverb))
                     Divider().padding(.horizontal, Self.gap)
                     NumberSection<SpaceParam>(
                         title: String(localized: "Spatial"), model: model)
                         .frame(width: inner / 4)
-                        .searchMark(model.searchHits.contains(
+                        .searchMark(model.searchLevel(
                             SettingsRow.audioSpace))
                 }
             }
@@ -87,7 +87,7 @@ struct AudioPanel: View {
                 step: 0.5, fine: 0.1, width: 28, stretches: true,
                 help: String(localized: "The sound's gain: 0 dB as it is, −6 dB half the level, up to +12 dB; at the bottom, muted. ⌥ for finer steps; double-click for 0 dB."),
                 onChange: { model.setLayerVolume(Self.gain(atPosition: $0)) })
-                .searchMark(model.searchHits.contains(SettingsRow.audioGain))
+                .searchMark(model.searchLevel(SettingsRow.audioGain))
             FaderColumn(
                 id: "pitch", name: String(localized: "Pitch"),
                 shown: Self.pitchText(here.pitch),
@@ -98,7 +98,7 @@ struct AudioPanel: View {
                 rest: 0, step: 1, fine: 0.1, width: 28, stretches: true,
                 help: String(localized: "Semitones up (+) or down (−), whole ones; ⌥ for tenths. Whether it also follows the speed is set beside the speed, in Trim. Double-click for none."),
                 onChange: { model.setLayerPitch($0) })
-                .searchMark(model.searchHits.contains(SettingsRow.pitch))
+                .searchMark(model.searchLevel(SettingsRow.pitch))
         }
     }
 
@@ -136,7 +136,7 @@ struct AudioPanel: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity,
                alignment: .topLeading)
-        .searchMark(model.searchHits.contains(SettingsRow.audioEq))
+        .searchMark(model.searchLevel(SettingsRow.audioEq))
     }
 
     static let gainFloor = -60.0

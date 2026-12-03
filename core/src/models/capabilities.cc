@@ -28,6 +28,7 @@ resolve_capabilities(const Catalog& cat, const ModelStore& store,
     st.capability = cap;
     const ModelOption* first_fit = nullptr;
     const ModelOption* first_ready = nullptr;
+    const ModelOption* first_whole = nullptr;
     for (const ModelEntry* e : cat.serving(cap)) {
       ModelOption o;
       o.entry = e;
@@ -45,13 +46,25 @@ resolve_capabilities(const Catalog& cat, const ModelStore& store,
       // Ready with what it needs beside it (catalog `requires`: a
       // codec, a voice detector; `requires_one_of`: a text encoder
       // another model carries), not alone.
+      // (A model needed is needed with its weights: a frame alone --
+      // configs, no DiT -- serves none.)
       const bool met = needs_met(cat, *o.entry, [&](const ModelEntry& r) {
-        return store.info(r).state == InstallState::Installed;
+        const auto ri = store.info(r);
+        return ri.state == InstallState::Installed && !ri.frame;
       });
-      if (!first_ready && o.install.state == InstallState::Installed &&
-          met) {
-        first_ready = &o;
+      if (o.install.state == InstallState::Installed && met) {
+        // A whole model before a FRAME (configs alone: it runs only with
+        // a DiT given apart) -- Auto's pick runs as it is.
+        if (!o.install.frame && !first_whole) {
+          first_whole = &o;
+        }
+        if (!first_ready) {
+          first_ready = &o;
+        }
       }
+    }
+    if (first_whole) {
+      first_ready = first_whole;
     }
     if (st.options.empty()) {
       st.availability = Availability::NotOffered;

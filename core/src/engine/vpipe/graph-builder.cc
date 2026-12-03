@@ -2242,6 +2242,17 @@ build_video(const JobSpec& job, const std::optional<RefImage>& first,
   }
   cfg = merged(cfg, declared_of(job, "config"));
   stages.push_back(stage(cfg_stage, cfg_stage, Json::array(), cfg));
+  // Refined: its steps, the refine's as set or the option's default.
+  if (refined && jget(vp, "config_steps", false)) {
+    int own = 0;
+    for (const auto& o : jget(vp, "options", Json::array())) {
+      if (jget<std::string>(o, "key", "") == "refine_steps") {
+        own = jget(o, "default", 0);
+      }
+    }
+    g.preview_steps = steps;
+    g.refine_steps = jget(cfg, "refine_steps", own);
+  }
 
   // Each keyframe VAE-encoded, its latent the anchor.
   auto keyframe = [&](const RefImage& pic, const std::string& id,
@@ -2995,13 +3006,24 @@ namespace {
 
 // text-chat as the helper runs: loaded, kept and decoding as Settings
 // say, its K/V pages alike for every use (one model warm for all).
+// A reply's budget, and room for the reasoning a model writes before it
+// whatever is asked (catalog engine.vpipe.reasoning_tokens: Inkling 2's,
+// whose least effort still reasons): a reply cut in its reasoning has no
+// answer to read.
+int
+reply_budget(const JobSpec& job, int asked)
+{
+  return asked + std::max(0, jget(job.params, "reasoning_tokens", 0));
+}
+
 Json
 helper_chat_config(const JobSpec& job)
 {
   Json chat_cfg = {
     {"hf_dir", job.model.dir.string()},
     {"disable_thinking", jget(job.params, "disable_thinking", true)},
-    {"max_new_tokens", jget(job.params, "max_new_tokens", 1024)},
+    {"max_new_tokens",
+     reply_budget(job, jget(job.params, "max_new_tokens", 1024))},
     // Its MTP head drafting ahead, verified token for token -- greedy or
     // sampled, penalties too (DESIGN §15 0k): the same reply, decoded
     // faster. Where the model has no head, vpipe decodes as ever.
@@ -3147,12 +3169,25 @@ build_agent_turn(const JobSpec& job)
   g.text_sink = "text-sink";
   g.result_sink = "result-sink";
   Json chat_cfg = helper_chat_config(job);
-  chat_cfg["max_new_tokens"] = jget(conv, "max_new_tokens",
-                                    jget(job.params, "max_new_tokens", 2048));
+  chat_cfg["max_new_tokens"] = reply_budget(
+      job, jget(conv, "max_new_tokens",
+                jget(job.params, "max_new_tokens", 2048)));
   // Its live speed beside its words (vpipe's stream_speed: the last
   // prefill piece's, the decode's over its last 128 tokens) -- the chat's
   // meter. A vpipe without it reads no key: no meter.
   chat_cfg["stream_speed"] = true;
+  // The inference provider's stream (DESIGN §9e): the words alone, its
+  // reasoning and tool calls folded out of it (the reply whole carries
+  // them), as the APIs stream a reply.
+  if (jget(job.params, "stream_answer_only", false)) {
+    chat_cfg["stream_answer_only"] = true;
+  }
+  // How hard it thinks, where thinking is asked for (a harness's
+  // reasoning_effort).
+  if (const auto e = jget<std::string>(job.params, "reasoning_effort", "");
+      !e.empty() && !jget(job.params, "disable_thinking", true)) {
+    chat_cfg["reasoning_effort"] = e;
+  }
   Json stages = Json::array();
   stages.push_back(stage("turn", "text-prompt", Json::array(),
                          {{"value", conv}}));

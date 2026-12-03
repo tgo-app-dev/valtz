@@ -55,6 +55,10 @@ struct InstallInfo {
   std::uint64_t         bytes = 0;   // on disk (Partial: so far)
   bool                  linked = false;  // where its link points
   int                   compressed_bits = 0;  // a compressed copy: 8, 4
+  // Its FRAME alone (catalog `frame`, Controller::fit_frames_): its
+  // configs laid by Valtz, its weights not here -- it runs only with
+  // them given apart (a DiT of Custom's).
+  bool                  frame = false;
   // Its OTHER weights, kept beside these (a compress that kept the
   // original): while a compressed copy is in use, the original it was
   // made from (`other_bits` 0); while the original is -- the copy set
@@ -79,6 +83,9 @@ struct InstallInfo {
 
 class ModelStore {
 public:
+  // A frame's mark, in the folder Valtz laid it in.
+  static constexpr const char* kFrameMarker = ".valtz-frame";
+
   // `roots` must not be empty; the first is the download root. The first
   // `owned` are VALTZ'S OWN -- the models folder and those kept after it
   // moved (base/paths.h): what is in them Valtz downloaded, may
@@ -111,6 +118,11 @@ public:
   // Links into `from` -- files moved to `to` -- pointed there.
   void rebase(const std::filesystem::path& from,
               const std::filesystem::path& to);
+
+  // The catalog, where a model may be found inside another's folder
+  // (catalog `inside`: MiniMax H3's text encoder and VAEs in a partition
+  // downloaded whole). Not set: only its own places.
+  void set_catalog(const Catalog* cat) { _catalog = cat; }
 
   // Scans lazily and caches; rescan() after a download or delete.
   InstallInfo info(const ModelEntry&) const;
@@ -152,8 +164,11 @@ private:
   InstallInfo scan_(const ModelEntry&) const;
   InstallInfo scan_roots_(const ModelEntry&,
                           const std::vector<std::filesystem::path>&) const;
+  // `own`: the model's own folder, where its catalog `only` says which
+  // paths in it are this model; a link's or a copy's folder is it whole.
   InstallInfo scan_dir_(const ModelEntry&, const std::filesystem::path&,
-                        InstallInfo best) const;
+                        InstallInfo best, bool own = false) const;
+  InstallInfo scan_inside_(const ModelEntry&) const;
   InstallInfo scan_link_(const ModelEntry&,
                          const std::filesystem::path&) const;
   void save_links_() const;
@@ -165,6 +180,7 @@ private:
   std::unordered_map<std::string,
                      std::map<std::string, std::filesystem::path>>
                                                        _part_links;
+  const Catalog*                                       _catalog = nullptr;
   mutable std::mutex                                   _mu;
   mutable std::unordered_map<std::string, InstallInfo> _cache;
 };

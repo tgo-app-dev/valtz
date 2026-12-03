@@ -12,6 +12,8 @@ struct ValtzApp: App {
     /// The editor's windows, a project each (EditorWindows): the first
     /// one's model made at launch.
     @State private var windows: EditorWindows = {
+        // Before anything of Valtz's is written: a fresh install?
+        Onboarding.noteLaunch()
         EditorWindows.shared.launch()
         return EditorWindows.shared
     }()
@@ -876,7 +878,10 @@ struct ValtzApp: App {
         // The first launch's; after it, the first window as it was left
         // (its frame kept by AppKit), a later one cascaded from the one in
         // front -- and a project opened at the size it was last looked at.
-        .defaultSize(width: 1024, height: 768)
+        // 1126 wide: every title-bar group shown in the editor, the search
+        // too, the navigation bar beside them (1024 folded the search into
+        // its ">>"), in English and Chinese.
+        .defaultSize(width: 1126, height: 768)
         // A window's project is its own: none is brought back by itself
         // at the next launch, which starts with one window.
         .restorationBehavior(.disabled)
@@ -1098,6 +1103,10 @@ struct ValtzApp: App {
                     ShortcutHints.shared.showLatched()
                 }
                 .keyboardShortcut("?", modifiers: .command)
+                // The welcome and the tour again (DESIGN §10e).
+                Button("Replay Intro") {
+                    Onboarding.shared.replayAsked()
+                }
             }
             CommandGroup(before: .sidebar) {
                 Button(model.navOpen ? "Hide Navigation" : "Show Navigation") {
@@ -3017,6 +3026,68 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                             $0.name == arg }) {
                             m.toggleFolder(f.id)
                         }
+                    // "grid:on|off" the panel's thumbnails or list;
+                    // "open:<folder name>" a folder opened in the
+                    // thumbnails, "root" the path bar's Assets.
+                    case "grid": m.assetsGrid = arg == "on"
+                    // "tileplay:<asset name>" a thumbnail's play / pause,
+                    // as its button; "tileclick:x,y" a click posted to
+                    // the window (points from its top left), "tileclick:
+                    // in" one in the playing tile's middle; "tilestate"
+                    // -- each printing the tile player's state.
+                    case "tileplay", "tileclick", "tilestate":
+                        let tp = m.tilePlayer
+                        // The thumbnails in sight first: this hook runs
+                        // before the inspector's own.
+                        if !m.inspectorOpen || m.inspectorTab != .assets {
+                            m.inspectorOpen = true
+                            m.revealInspector(.assets)
+                            try? await Task.sleep(for: .seconds(1))
+                        }
+                        if p[0] == "tileplay",
+                           let a = m.listedAssets.first(where: {
+                               $0.name == arg }), let url = a.url {
+                            tp.toggle(a.id, url: url)
+                        } else if p[0] == "tileclick" {
+                            let xy = arg == "in"
+                                ? tp.tileFrame().map { [$0.midX, $0.midY] }
+                                : arg.split(separator: ",")
+                                    .compactMap { Double($0) }
+                            if let xy, xy.count == 2 {
+                                Self.postClick(x: xy[0], y: xy[1])
+                            }
+                        }
+                        try? await Task.sleep(for: .milliseconds(700))
+                        let name = tp.asset.flatMap { m.asset(id: $0)?.name }
+                        let at = tp.player.map {
+                            String(format: "%.2f", $0.currentTime().seconds)
+                        } ?? "-"
+                        let f = tp.tileFrame().map {
+                            "\(Int($0.minX)),\(Int($0.minY)),\(Int($0.width))x\(Int($0.height))"
+                        } ?? "-"
+                        print("snapshot: tile-play \(step) asset=\((name ?? "-").replacingOccurrences(of: " ", with: "_")) playing=\(tp.playing) at=\(at) progress=\(String(format: "%.2f", tp.progress)) tile=\(f)")
+                    case "open":
+                        m.assetsGridFolder = m.assetFolders.first {
+                            $0.name == arg }?.id
+                    case "root": m.assetsGridFolder = nil
+                    // "sort:<made|name|kind>[:asc|desc]", "folders:top|
+                    // mixed" the panel's sort menu -- each printing the
+                    // order shown.
+                    case "sort", "folders":
+                        var n = m.assetSort
+                        if p[0] == "sort" {
+                            n.key = AssetSort.Key(rawValue: arg) ?? n.key
+                            if p.count > 2 { n.ascending = p[2] == "asc" }
+                        } else {
+                            n.foldersFirst = arg == "top"
+                        }
+                        m.setAssetSort(n)
+                        let s = m.assetSort
+                        let names = m.shownAssetOrder().map { id in
+                            m.asset(id: id)?.name ?? ("[" + (m.assetFolders
+                                .first { $0.id == id }?.name ?? id) + "]")
+                        }
+                        print("snapshot: assets-order \(step) sort=\(s.key.rawValue):\(s.ascending ? "asc" : "desc") folders=\(s.foldersFirst ? "top" : "mixed") order=\(names.joined(separator: "|").replacingOccurrences(of: " ", with: "_"))")
                     case "remove": m.removeAsset(arg)
                     case "remove-stale": m.removeStaleAssets()
                     // "filter:<words>" the list's filter field (none:
@@ -3047,6 +3118,48 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if let m = model, let t = env["VALTZ_SNAPSHOT_INSPECTOR_TAB"],
                let tab = InspectorTab(rawValue: t == "history" ? "assets" : t) {
                 m.revealInspector(tab)
+            }
+            // The inspector's left edge's cursor: the REAL pointer warped
+            // onto it, then 40 points into the editor, then put back --
+            // each printing `snapshot: inspector-edge <step> over= cursor=`.
+            if env["VALTZ_SNAPSHOT_INSPECTOR_EDGE"] != nil {
+                try? await Task.sleep(for: .seconds(1))
+                if let g = InspectorEdgeGrip.GripView.shown,
+                   let w = g.window {
+                    let saved = CGEvent(source: nil)?.location
+                    let top = NSScreen.screens.first?.frame.maxY ?? 0
+                    let r = w.convertToScreen(g.convert(g.bounds, to: nil))
+                    func say(_ step: String) {
+                        let c = NSCursor.current
+                        let n = c == .columnResize ? "resize"
+                            : c == .arrow ? "arrow" : "other"
+                        print("snapshot: inspector-edge \(step) over=\(g.pointerOver) cursor=\(n)")
+                    }
+                    for (step, dx) in [("on", 0.0), ("off", -40.0),
+                                       ("back", 0.0)] {
+                        CGWarpMouseCursorPosition(CGPoint(
+                            x: r.midX + dx, y: top - r.midY))
+                        try? await Task.sleep(for: .milliseconds(50))
+                        if let e = NSEvent.mouseEvent(
+                            with: .mouseMoved, location: w.convertPoint(
+                                fromScreen: NSPoint(x: r.midX + dx,
+                                                    y: r.midY)),
+                            modifierFlags: [], timestamp: 0,
+                            windowNumber: w.windowNumber, context: nil,
+                            eventNumber: 0, clickCount: 0, pressure: 0) {
+                            NSApp.postEvent(e, atStart: false)
+                        }
+                        // Onto it: as its area's entry settles it (the
+                        // window server's, which a warp does not make);
+                        // off it, its watch on the posted move does.
+                        if dx == 0 { g.settle() }
+                        try? await Task.sleep(for: .milliseconds(300))
+                        say(step)
+                    }
+                    if let saved { CGWarpMouseCursorPosition(saved) }
+                } else {
+                    print("snapshot: inspector-edge none")
+                }
             }
             // Canvas Size applied ("1200x700:tl"; the anchor tl, t,
             // tr, l, c, r, bl, b, br; "own": Own Size) and a clip's
@@ -3081,11 +3194,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 m.setTimeline(a, frames: f)
                 try? await Task.sleep(for: .seconds(1.5))
             }
-            // Information › Canvas › Change…, open.
-            if let m = model, env["VALTZ_SNAPSHOT_CANVAS_SIZE"] != nil {
+            // Information's popovers: Canvas Size (a timeline's with its
+            // frame rate), "audio" the sound's, "intermediate" the format,
+            // "color" the colour space.
+            if let m = model, let which = env["VALTZ_SNAPSHOT_CANVAS_SIZE"] {
                 m.revealInspector(.info)
                 try? await Task.sleep(for: .milliseconds(500))
-                m.showsCanvasSize = true
+                switch which {
+                case "audio": m.showsAudioFormat = true
+                case "intermediate": m.showsIntermediate = true
+                case "color": m.showsColorSpace = true
+                default: m.showsCanvasSize = true
+                }
             }
             if let m = model, let spec = env["VALTZ_SNAPSHOT_LAYER_OPS"] {
                 for step in spec.split(separator: ";") {
@@ -3578,7 +3698,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     } ?? .generate
                 }
             }
-            if env["VALTZ_SNAPSHOT_NAV"] != nil { m.toggleNav() }
+            // The navigation bar: shown, as a first launch shows it;
+            // `0` hidden (window points as before it was there).
+            if let v = env["VALTZ_SNAPSHOT_NAV"] { m.navOpen = v != "0" }
             // Adjustments on the picture to edit, before Start
             // ("exposure=0.4,vibrance=0.3"): the model gets them.
             if let spec = env["VALTZ_SNAPSHOT_BASE_ADJUST"] {
@@ -3615,6 +3737,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     guard kv.count == 2 else { continue }
                     if kv[0] == "lock" {
                         m.cropZoomLocked = kv[1] != "off"
+                    } else if let e = ["clipt": CropEdge.top,
+                                       "clipr": .right, "clipb": .bottom,
+                                       "clipl": .left][String(kv[0])],
+                              let pts = Double(kv[1]) {
+                        // A clipped edge's wheel ("clipt:40").
+                        m.nudgeCropClip(e, by: pts * CropEdge.jogPerPoint)
                     } else if let pts = Double(kv[1]) {
                         let f: CropField = switch kv[0] {
                         case "offx": .offsetX
@@ -3629,7 +3757,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     let v = [c.offsetX, c.offsetY, c.scaleX, c.scaleY]
                         .map { String(format: "%.3f", $0) }
                         .joined(separator: ",")
-                    print("snapshot: crop-jog \(step) crop=\(v) locked=\(m.cropZoomLocked)")
+                    let clip = c.clip.map { String(format: "%.4f", $0) }
+                        .joined(separator: ",")
+                    print("snapshot: crop-jog \(step) crop=\(v) clip=\(clip) locked=\(m.cropZoomLocked) clipKeys=\(m.keyFrames(.clip))")
                 }
             }
             // The COLOR panel (ColorMixer.swift), opened: "set:hue@0=0.5,
@@ -4458,6 +4588,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     // A header's name: "hname=<row>" double-clicked
                     // through the view, "type=<text>" typed into what
                     // has the keyboard, "enter" / "esc".
+                    // "x,y>x2,y2": a drag posted to the window, points
+                    // from its top left -- the headers' column's edge.
+                    case "wdrag":
+                        let ends = arg.split(separator: ">").map {
+                            $0.split(separator: ",").compactMap { Double($0) }
+                        }
+                        if ends.count == 2, ends[0].count == 2,
+                           ends[1].count == 2 {
+                            await Self.postDrag(from: (ends[0][0], ends[0][1]),
+                                                to: (ends[1][0], ends[1][1]))
+                        }
+                        FileHandle.standardError.write(Data(
+                            "snapshot: timeline-wdrag nameWidth=\(Int(m.timelineNameWidth))\n".utf8))
                     case "hname":
                         if let r = Int(arg),
                            let pt = TimelineNSView.shown?
@@ -4886,7 +5029,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                         }
                     }
                     m.setKey(f[0] == "crop" ? .place
-                                 : f[0] == "rotate" ? .turn : .adjust,
+                                 : f[0] == "rotate" ? .turn
+                                 : f[0] == "clip" ? .clip : .adjust,
                              at: frame, kv)
                 }
             }
@@ -4903,7 +5047,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                           let how = KeyInterp(rawValue: String(f[1]))
                     else { continue }
                     let track: KeyTrack = name == "crop" ? .place
-                        : name == "rotate" ? .turn : .adjust
+                        : name == "rotate" ? .turn
+                        : name == "clip" ? .clip : .adjust
                     m.setKeyInterp(track, how,
                                    at: what.count > 1 ? Int(what[1]) : nil)
                     func curve<T>(_ k: Keyframes<T>,
@@ -4933,6 +5078,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     case .turn:
                         (keys(m.clipCropKeys.turn),
                          curve(m.clipCropKeys.turn) { $0.degrees })
+                    case .clip:
+                        (keys(m.clipCropKeys.edge),
+                         curve(m.clipCropKeys.edge) { $0.edges[0] })
                     case .sound:
                         (keys(m.layerSound),
                          curve(m.layerSound) { $0.volume })
@@ -5175,6 +5323,147 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                         }
                     case "expand": m.atlasExpanded = named(arg)
                     case "collapse": m.atlasExpanded = nil
+                    case "arrange": m.atlasArrange()
+                    // "move:<asset name or node id>@dx,dy" a node dragged
+                    // so far (screen points) and let go; "dragto:<asset>@
+                    // <destination>" let go over another -- each printing
+                    // `snapshot: atlas-move <step> frame= placed= layers=`.
+                    case "move", "dragto":
+                        let parts = arg.split(separator: "@").map(String.init)
+                        let node = { (x: String) -> String? in
+                            if let id = named(x), let i = m.atlas?.assetNode[id] {
+                                return m.atlas?.graph.nodes[i].id
+                            }
+                            return m.atlas?.index[x] != nil ? x : nil
+                        }
+                        if parts.count == 2, let id = node(parts[0]),
+                           let g = m.atlas, let i = g.index[id] {
+                            let f = g.frames[i]
+                            if kv[0] == "move" {
+                                let d = parts[1].split(separator: ",")
+                                    .compactMap { Double($0) }
+                                if d.count == 2 {
+                                    let by = CGSize(width: d[0], height: d[1])
+                                    let z = m.atlasZoom
+                                    m.atlasNodeMoved(id, by: by, pointer: CGPoint(
+                                        x: f.midX + by.width / z,
+                                        y: f.midY + by.height / z))
+                                }
+                            } else if let to = node(parts[1]),
+                                      let j = g.index[to] {
+                                let t = g.frames[j]
+                                let z = m.atlasZoom
+                                m.atlasNodeMoved(id, by: CGSize(
+                                    width: (t.midX - f.midX) * z,
+                                    height: (t.midY - f.midY) * z),
+                                    pointer: CGPoint(x: t.midX, y: t.midY))
+                            }
+                        }
+                        try? await Task.sleep(for: .seconds(1))
+                        let id = parts.first.flatMap(node)
+                        let f = id.flatMap { m.atlas?.index[$0] }
+                            .map { m.atlas!.frames[$0] }
+                        let comp = parts.count == 2
+                            ? named(parts[1]).flatMap { m.asset(id: $0) } : nil
+                        print("snapshot: atlas-move \(step) frame=\(f.map { "\(Int($0.minX)),\(Int($0.minY))" } ?? "-") placed=\(m.atlasPlaced.count) layers=\(comp.map { String(($0.layers ?? []).count) } ?? "-")")
+                    // The title bar's and the ground's (DESIGN §10a Atlas):
+                    // "new:prompt|timeline|still|sound[@x,y]" made from
+                    // nothing (at a graph point, else the middle in
+                    // sight); "words:<text>" typed into the prompt opened
+                    // large; "dup" its Duplicate; "find:<words>" the
+                    // search through the nodes, "findnext"; "export:
+                    // <file>" the selected asset exported as its own file
+                    // or the first export of its kind -- each printing
+                    // `snapshot: atlas-title <step> selected= expanded=
+                    // placed= text= uses= found= current= export=`.
+                    // The prompt's toolbar: "tb:bold", "tb:insert:img:2",
+                    // "tb:template:<model id>" (printed as words= after).
+                    case "tb":
+                        let t = arg.split(separator: ":").map(String.init)
+                        let c = AtlasTextControl.shown
+                        switch t.first {
+                        case "bold": c?.style(.bold)
+                        case "italic": c?.style(.italic)
+                        case "insert" where t.count > 2:
+                            c?.insert("<valtz_ref_\(t[1])_\((Int(t[2]) ?? 1) - 1)>")
+                        case "template" where t.count > 1:
+                            if let core = m.core {
+                                c?.replaceAll(core.promptOutline(model: t[1],
+                                                                 row: []))
+                            }
+                        default: break
+                        }
+                        try? await Task.sleep(for: .seconds(1.2))
+                        let e = m.atlasExpanded.flatMap { m.asset(id: $0) }
+                        print("snapshot: atlas-tb \(step) view=\((c?.view?.string ?? "-").prefix(120).replacingOccurrences(of: "\n", with: "\\n")) kept=\((e?.text ?? "-").prefix(120).replacingOccurrences(of: "\n", with: "\\n")) editable=\(c?.view?.isEditable ?? false)")
+                    case "new", "words", "dup", "find", "findnext",
+                         "export":
+                        switch kv[0] {
+                        case "new":
+                            let parts = arg.split(separator: "@")
+                            let k: AppModel.AtlasNewKind =
+                                switch parts.first.map(String.init) {
+                                case "timeline": .timeline
+                                case "still": .still
+                                case "sound": .sound
+                                default: .prompt
+                                }
+                            let xy = parts.count > 1
+                                ? parts[1].split(separator: ",")
+                                    .compactMap { Double($0) } : []
+                            m.atlasNew(k, at: xy.count == 2
+                                ? CGPoint(x: xy[0], y: xy[1]) : nil)
+                        case "words":
+                            if let e = m.atlasExpanded {
+                                m.atlasSetPromptText(
+                                    e, arg)
+                            }
+                        case "dup":
+                            if let e = m.atlasExpanded,
+                               let core = m.core, let pid = m.projectId {
+                                let r = core.duplicatePrompt(project: pid,
+                                                             asset: e)
+                                if let id = r["asset"] as? String {
+                                    m.reloadAssets()
+                                    m.reloadAtlas(force: true) { mm in
+                                        mm.atlasExpanded = id
+                                    }
+                                }
+                            }
+                        case "find":
+                            m.searchText = arg
+                        case "findnext": m.stepSearch(1)
+                        default:
+                            if let a = m.atlasSelectedAsset {
+                                let url = URL(fileURLWithPath: arg)
+                                let own = a.url != nil && !a.isComposition
+                                if own, let src = a.url {
+                                    try? FileManager.default.removeItem(
+                                        at: url)
+                                    try? FileManager.default.copyItem(
+                                        at: src, to: url)
+                                } else if let c = ExportChoice.allCases
+                                    .first(where: {
+                                        $0 != .original && $0.kind == a.kind
+                                    }) {
+                                    m.export(a, to: url, as: c)
+                                }
+                            }
+                        }
+                        try? await Task.sleep(for: .seconds(1))
+                        let e = m.atlasExpanded.flatMap { m.asset(id: $0) }
+                        let sel = m.atlasSelectedAsset?.name ?? "-"
+                        let placed = m.atlasPlaced.compactMap { k, v in
+                            m.asset(id: k).map {
+                                "\($0.name)@\(Int(v.x)),\(Int(v.y))"
+                            }
+                        }.sorted().joined(separator: "|")
+                        let cur = m.searchCurrentId.flatMap { id in
+                            m.atlas?.index[id].flatMap {
+                                m.atlas?.graph.nodes[$0].asset
+                            }.flatMap { m.asset(id: $0)?.name } ?? id
+                        } ?? "-"
+                        print("snapshot: atlas-title \(step) selected=\(sel.replacingOccurrences(of: " ", with: "_")) expanded=\((e?.name ?? "-").replacingOccurrences(of: " ", with: "_")) placed=\(placed.replacingOccurrences(of: " ", with: "_")) text=\((e?.text ?? "-").replacingOccurrences(of: " ", with: "_")) uses=\(e?.uses ?? 0) found=\(m.searchMatches.count) current=\(cur.replacingOccurrences(of: " ", with: "_")) export=\(m.canExportAtlasSelection) target=\(m.searchTarget.rawValue) groups=\(m.titleBarGroups.map { "\($0)" }.joined(separator: ","))")
                     case "play": if let id = named(arg) { m.atlasPlay(id) }
                     case "stop": m.atlasStop()
                     case "disconnect":
@@ -6253,6 +6542,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     case "pause", "resume", "stop": m.agentControl(kv[0])
                     case "close": m.agentDismiss()
                     case "editor": m.enterImmersivePrompt()
+                    // A screen of the navigation bar's: "agent" -- the
+                    // Agent's page -- "editor", "atlas", "log".
+                    // A transcript of Assets reopened as Assets' double-click
+                    // does on the Agent's screen: "newest" the newest.
+                    case "openchat":
+                        m.reloadAssets()
+                        let t = m.assets.filter(\.isAgentTranscript)
+                            .sorted { $0.created > $1.created }
+                        if let a = arg == "newest" ? t.first
+                            : t.first(where: { $0.id == arg }) {
+                            m.openAgentChat(transcript: a)
+                        }
+                        FileHandle.standardError.write(Data(
+                            "snapshot: agent-openchat tabs=\(m.agentTabs.count) shown=\(m.agentTabIndex + 1) transcripts=\(t.count) notice=\(m.notice?.text ?? "-")\n".utf8))
+                    case "screen":
+                        if let sc = AppScreen(rawValue: arg) { m.show(sc) }
+                        // What "this page", "this layer" mean to it now.
+                        let st = m.agentStage.map { "\($0.key):\($0.value)" }
+                            .sorted().joined(separator: ",")
+                        FileHandle.standardError.write(Data(
+                            "snapshot: agent-screen \(arg) screen=\(m.screen.rawValue) target=\(m.modality.rawValue) offered=\(m.agentTabOffered) tabs=\(m.agentTabs.count) stage=\(st.isEmpty ? "-" : st)\n".utf8))
                     case "sleep":
                         try? await Task.sleep(for: .seconds(Double(arg) ?? 1))
                     case "try":
@@ -6541,6 +6851,89 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             FileHandle.standardError.write(Data(
                 "snapshot: tabs=\(order.joined(separator: " > "))\n"
                     .utf8))
+        }
+        // THE INTRO (DESIGN §10e), driven: "begin" (as Replay Intro),
+        // "continue", "use:<image|video|voice|music|agent>", "tour"
+        // (Continue to Tour), "skipsetup", "skip" (the bubble's Skip
+        // Step), "chapter" (its Skip Chapter), "key:right|sright" (→ ⇧→
+        // posted), "target" (a click posted at the current target), "off"
+        // (a click posted elsewhere in its window: held back), "esc",
+        // "until:<step id>@<s>", "wait:<s>", "dismiss" -- each printing
+        // `snapshot: intro <step> open= screen= uses= todo= tour=
+        // target= skipped= chip= windows=`.
+        if let spec = env["VALTZ_SNAPSHOT_INTRO"] {
+            let intro = Onboarding.shared
+            for raw in spec.split(separator: ";").map(String.init) {
+                let kv = raw.split(separator: ":", maxSplits: 1)
+                    .map(String.init)
+                let arg = kv.count > 1 ? kv[1] : ""
+                switch kv[0] {
+                case "begin": intro.begin(replay: true)
+                case "continue": intro.continueFromWelcome()
+                case "use":
+                    if let u = Onboarding.UseCase(rawValue: arg) {
+                        intro.toggle(u)
+                    }
+                case "tour": intro.continueToTour(skipped: false)
+                case "skipsetup": intro.continueToTour(skipped: true)
+                case "skip": TourEngine.active?.skip()
+                case "chapter": TourEngine.active?.skipChapter()
+                // "nav": the tour window's navigation bar hidden (or
+                // shown), as ☰ does.
+                case "nav": intro.demo?.toggleNav()
+                // "key:right" / "key:sright": → / ⇧→ posted, as typed.
+                case "key":
+                    if let w = intro.demo?.editorWindow ?? NSApp.keyWindow
+                        ?? NSApp.windows.first(where: { $0.isVisible }),
+                       let ev = NSEvent.keyEvent(
+                           with: .keyDown, location: .zero,
+                           modifierFlags: arg == "sright" ? [.shift] : [],
+                           timestamp: 0, windowNumber: w.windowNumber,
+                           context: nil, characters: "\u{F703}",
+                           charactersIgnoringModifiers: "\u{F703}",
+                           isARepeat: false, keyCode: 124) {
+                        NSApp.postEvent(ev, atStart: false)
+                    }
+                    try? await Task.sleep(for: .milliseconds(300))
+                case "download": intro.downloadRequired()
+                case "around": intro.showAround()
+                case "cancelall": intro.cancelBatch()
+                case "dismiss": intro.dismiss()
+                case "target", "off":
+                    intro.hookClick(onTarget: kv[0] == "target")
+                    try? await Task.sleep(for: .milliseconds(600))
+                case "esc":
+                    // A scripted run is never active: no key window.
+                    if let w = intro.demo?.editorWindow ?? NSApp.keyWindow
+                        ?? NSApp.windows.first(where: { $0.isVisible }),
+                       let ev = NSEvent.keyEvent(
+                           with: .keyDown, location: .zero,
+                           modifierFlags: [], timestamp: 0,
+                           windowNumber: w.windowNumber, context: nil,
+                           characters: "\u{1b}",
+                           charactersIgnoringModifiers: "\u{1b}",
+                           isARepeat: false, keyCode: 53) {
+                        NSApp.postEvent(ev, atStart: false)
+                    }
+                    try? await Task.sleep(for: .milliseconds(300))
+                case "until":
+                    let p2 = arg.split(separator: "@").map(String.init)
+                    let secs = p2.count > 1 ? Double(p2[1]) ?? 10 : 10
+                    for _ in 0..<Int(secs * 10) {
+                        if TourEngine.active?.current?.id == p2[0] { break }
+                        try? await Task.sleep(for: .milliseconds(100))
+                    }
+                case "wait":
+                    try? await Task.sleep(for: .seconds(Double(arg) ?? 1))
+                // "draw:<file.png>": the intro's window if open, else the
+                // tour's target's window -- its child windows (the
+                // tour's layer and bubble) drawn over it, as on screen.
+                case "draw": intro.hookDraw(arg)
+                default: break
+                }
+                try? await Task.sleep(for: .milliseconds(400))
+                print(intro.hookSummary(raw))
+            }
         }
         // ⌘? held ("hold:<s>": its key let go after s seconds;
         // "holdcmd:<s>": ⌘ let go; "menu:<s>": Help › Keyboard
@@ -7116,8 +7509,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let m = model, env["VALTZ_SNAPSHOT_DRAG_READY"] != nil {
             m.stageDragReady = true
         }
+        // The search's target first (VALTZ_SNAPSHOT_SEARCH_TARGET=ui|
+        // layers|assets, its magnifier's menu), then its words; then
+        // VALTZ_SNAPSHOT_SEARCH_STEPS="next;next;prev" its ‹ › -- each
+        // printing `snapshot: search <step> target= matches= current=
+        // timeline= inspector=`.
+        if let m = model, let t = env["VALTZ_SNAPSHOT_SEARCH_TARGET"],
+           let target = SearchTarget(rawValue: t) {
+            m.setSearchTarget(target)
+        }
         if let m = model, let q = env["VALTZ_SNAPSHOT_SEARCH"] {
             m.searchText = q
+            // Found as the field's change finds them (RootView's onChange),
+            // a pass later.
+            try? await Task.sleep(for: .milliseconds(400))
+            let say = { (step: String) in
+                let cur = m.searchCurrentId.map { id in
+                    m.asset(id: id)?.name ?? m.stageStack?.layerStack
+                        .first { l in l.id == id }?.title ?? id
+                } ?? "-"
+                FileHandle.standardError.write(Data(
+                    "snapshot: search \(step) target=\(m.searchTarget.rawValue) matches=\(m.searchMatches.count) current=\(m.searchIndex + 1):\(cur.replacingOccurrences(of: " ", with: "_")) timeline=\(m.timelineOpen) inspector=\(m.inspectorOpen ? m.inspectorTab.rawValue : "-")\n".utf8))
+            }
+            say("query")
+            for step in (env["VALTZ_SNAPSHOT_SEARCH_STEPS"] ?? "")
+                .split(separator: ";").map(String.init) {
+                switch step {
+                case "next": m.stepSearch(1)
+                case "prev": m.stepSearch(-1)
+                default: break
+                }
+                try? await Task.sleep(for: .milliseconds(300))
+                say(step)
+            }
         }
         // The title bar's zoom group: "in,in,out,fit,actual" -- each
         // step printed with the card it leaves (`snapshot: zoom-step`).
@@ -7180,6 +7604,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let m = model, let s = env["VALTZ_SNAPSHOT_SCREEN"],
            let screen = AppScreen(rawValue: s) {
             m.show(screen)
+            // Its animated switch done before anything after it -- and the
+            // capture, which caught the bar and the page apart.
+            try? await Task.sleep(for: .seconds(0.8 * AppModel.animationScale))
+        }
+        // The LOG searched (with VALTZ_SNAPSHOT_SCREEN=log): "wait:<s>;
+        // query:<words>;next;prev" -- the title bar's field, ‹ › -- each
+        // printing `snapshot: log-search <step> rows= query= matches=
+        // current=`.
+        if let m = model, let spec = env["VALTZ_SNAPSHOT_LOG_SEARCH"] {
+            let log = m.logState
+            for step in spec.split(separator: ";").map(String.init) {
+                let kv = step.split(separator: ":", maxSplits: 1)
+                    .map(String.init)
+                let arg = kv.count == 2 ? kv[1] : ""
+                switch kv[0] {
+                case "wait":
+                    try? await Task.sleep(for: .seconds(Double(arg) ?? 1))
+                case "query": log.query = arg
+                case "next": log.nextMatch()
+                case "prev": log.previousMatch()
+                default: break
+                }
+                // The text view finds them a pass later.
+                try? await Task.sleep(for: .milliseconds(400))
+                FileHandle.standardError.write(Data(
+                    "snapshot: log-search \(step) rows=\(log.rows.count) query=\(log.query) matches=\(log.matches) current=\(log.current.map { String($0 + 1) } ?? "-")\n".utf8))
+            }
         }
         // The LoRA TRAINER driven (VALTZ_SNAPSHOT_EXPERIMENTAL=trainer,
         // _SCREEN=trainer): "add:<file|folder>;name:N;trigger:T;steps:N;
@@ -7675,7 +8126,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             })
             @MainActor func rows() -> [SettingsResult] {
                 m.settingsSearch.isEmpty
-                    ? SettingsPage.allCases.map { SettingsResult(.page($0)) }
+                    ? SettingsPage.listed.map { SettingsResult(.page($0)) }
                     : SettingsPlace.results(m.settingsSearch, m)
             }
             for step in spec.split(separator: ";").map(String.init) {
@@ -8486,7 +8937,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 + "promptText=\(m.prompt.replacingOccurrences(of: " ", with: "_").replacingOccurrences(of: "\n", with: "|")) "
                 + "immersive=\(m.promptImmersive) editorEdited=\(m.editorEdited) tabs=\(m.promptTabs.count) activeTab=\(m.activePromptTab) tabTitles=\(m.promptTabs.indices.map { m.promptTabTitle($0).replacingOccurrences(of: " ", with: "_") }.joined(separator: "|")) markdown=\(m.promptMarkdown) "
                 + "promptAsset=\(m.promptAssetId ?? "-") unbound=\(m.unboundRefTags.joined(separator: ",")) refTags=\(AppModel.refTags(in: m.prompt).count) prompts=\(m.assets.filter(\.isPrompt).count) "
-                + "references=\(m.usesReferences) badges=\(m.promptAttachments.map { (m.referenceBadge($0) ?? "-") + ($0.continues ? ($0.fromLatents ? ($0.cleaned ? ">LC" : ">L") : ">") : "") }.joined(separator: ",")) canContinue=\(m.canContinueClip) latentRow=\(m.offersKeepLatents ? (m.keepLatents ? "on" : "off") : "-") guides=\(m.guideLengths.map { "\($0.asked):\($0.frames)" }.joined(separator: ",")) running=\(m.runningModel) clipRows=\(m.activeModality == .video && m.modalityRuns) canStart=\(m.canStart) "
+                + "references=\(m.usesReferences) badges=\(m.promptAttachments.map { (m.referenceBadge($0) ?? "-") + ($0.continues ? ($0.fromLatents ? ($0.cleaned ? ">LC" : ">L") : ">") : "") }.joined(separator: ",")) canContinue=\(m.canContinueClip) latentRow=\(m.offersKeepLatents ? (m.keepLatents ? "on" : "off") : "-") guides=\(m.guideLengths.map { "\($0.asked):\($0.frames)" }.joined(separator: ",")) running=\(m.runningModel) clipRows=\(m.activeModality == .video) lengthStyle=\(m.clipLengthStyle.rawValue) lengthScale=\(m.clipLengthScale.lowest)-\(m.clipLengthScale.highest)/\(m.clipLengthScale.step) clipFrames=\(m.clipFrames) canStart=\(m.canStart) "
                 + "trayLead=\(trayLead) keyframes=\(keyframes) preset=\(preset) "
                 + "songPlan=\(m.songPlan.rawValue) songLength=\(m.songSeconds.map(String.init) ?? "auto") "
                 + "lyrics=\(m.songWords.sections)s/\(m.songWords.lines)l style=\(m.songWords.style.replacingOccurrences(of: " ", with: "_")) "
@@ -9048,6 +9499,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             case .made: "made"
             case .failed: "failed"
             case .gone: "gone"
+            case .enhancing: "writing"
             }
             let seed = x.started.map { "\($0.seed)" + ($0.seedGiven == true ? "!" : "") }
                 ?? (x.seed < 0 ? "random" : String(x.seed))

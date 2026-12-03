@@ -2,19 +2,34 @@ import AppKit
 import CoreImage
 import QuartzCore
 
-/// Where the stage's card may grow as it is zoomed (DESIGN §10): `room`,
-/// the most it takes -- the stage's space -- and `fit`, its fitted size,
-/// the least.
+/// Where the stage's card may grow and shrink as it is zoomed (DESIGN
+/// §10): `room`, the most it takes -- the stage's space -- and `fit`,
+/// its fitted size. Zoomed out past the fit, the card shrinks WITH the
+/// picture -- no ground round it -- down to a quarter of the room.
 struct StageGrowth: Equatable {
     var room: CGSize
     var fit: CGSize
 
+    /// The least the card shrinks to: this share of the room, along the
+    /// axis the picture fills the most.
+    static let leastShare: CGFloat = 0.25
+
     /// The card for what a zoom lays out (`content`, nil fitted): as
-    /// large, between its fitted size and the room.
+    /// large, to the room at most.
     func card(_ content: CGSize?) -> CGSize {
         guard let c = content else { return fit }
-        return CGSize(width: min(room.width, max(fit.width, c.width)),
-                      height: min(room.height, max(fit.height, c.height)))
+        return CGSize(width: min(room.width, c.width),
+                      height: min(room.height, c.height))
+    }
+
+    /// The least zoom, given `zoom` laying out `size`: where the larger
+    /// of its shares of the room is `leastShare`.
+    func leastZoom(_ zoom: CGFloat, laying size: CGSize) -> CGFloat {
+        guard size.width > 0, size.height > 0,
+              room.width > 0, room.height > 0 else { return 0 }
+        let share = max(size.width / room.width,
+                        size.height / room.height)
+        return zoom * Self.leastShare / share
     }
 }
 
@@ -453,9 +468,9 @@ final class CompareCanvas: NSView {
         }
         // Fitted to the card's fitted size: grown by the zoom, the view
         // is that size again by the next layout.
+        // The fitted size itself: zoomed out, the view is smaller.
         let box = growth.map {
-            CGRect(x: 0, y: 0, width: min(bounds.width, $0.fit.width),
-                   height: min(bounds.height, $0.fit.height))
+            CGRect(x: 0, y: 0, width: $0.fit.width, height: $0.fit.height)
         } ?? bounds
         let r = regions(in: box).first ?? box
         let e = extentA
@@ -738,6 +753,16 @@ final class CompareCanvas: NSView {
         cropContent.bounds = content
         cropContent.position = .zero
         cropContent.setAffineTransform(c.transform)
+        // Its clipped edges cut off: a mask over what is kept, in the
+        // content's own pixels (y up, as the transform's).
+        if let clip = c.clip {
+            let mask = cropContent.mask ?? CALayer()
+            mask.backgroundColor = CGColor(gray: 1, alpha: 1)
+            mask.frame = clip
+            cropContent.mask = mask
+        } else {
+            cropContent.mask = nil
+        }
         cropContent.magnificationFilter = filter
         cropSpace.backgroundColor = c.pad
         return r
@@ -948,7 +973,9 @@ final class CompareCanvas: NSView {
         let old = pointsPerPixel
         let ix = center.x + (p.x - r.midX) / old
         let iy = center.y - (p.y - r.midY) / old
-        zoom = min(64, max(0.02, z))
+        // On the stage, out no further than its card's least.
+        let least = growth?.leastZoom(zoom, laying: laidOut) ?? 0
+        zoom = min(64, max(0.02, least, z))
         let new = pointsPerPixel
         center = CGPoint(x: ix - (p.x - r.midX) / new,
                          y: iy + (p.y - r.midY) / new)
@@ -975,12 +1002,12 @@ final class CompareCanvas: NSView {
                   extent: extentA)
     }
 
-    /// How much of the picture a pan or zoom leaves in the view, on each
-    /// axis, in view points: this much, or all of it when it is shorter.
-    static let keepInSight: CGFloat = 64
+    /// How much of the view a pan or zoom leaves the picture in, on each
+    /// axis: this share of it, or all the picture when it is shorter.
+    static let keepInSight: CGFloat = 0.5
 
     /// `center` held where the picture (A's extent: its crop's canvas,
-    /// when it has one) keeps `keepInSight` points in the view -- or,
+    /// when it has one) covers `keepInSight` of the view -- or,
     /// shorter than that on screen, all of it. Along an axis the picture
     /// spans [e0, e1] canvas pixels and the view `v` points: its near
     /// edge may come to `m` points from the view's far side, and no
@@ -1001,7 +1028,7 @@ final class CompareCanvas: NSView {
         func held(_ c: CGFloat, _ e0: CGFloat, _ e1: CGFloat,
                   view v: CGFloat, centred: Bool) -> CGFloat {
             if centred { return (e0 + e1) / 2 }
-            let m = min(Self.keepInSight, (e1 - e0) * ppp, v)
+            let m = min(Self.keepInSight * v, (e1 - e0) * ppp, v)
             let slack = (v / 2 - m) / ppp
             let lo = e0 - slack, hi = e1 + slack
             return lo <= hi ? min(hi, max(lo, c)) : (e0 + e1) / 2

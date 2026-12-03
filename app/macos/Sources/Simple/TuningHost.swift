@@ -24,6 +24,28 @@ protocol TuningHost: AnyObject {
     func resetTuning(to p: Preference)
     /// A word to the person (weights that are none).
     func tuningWarn(_ text: String)
+    /// The model they are for (its catalog id) and the project they may
+    /// be saved in, as a TUNE asset (core Controller::tune_op).
+    var tuningModel: String { get }
+    var tuningProject: String? { get }
+    /// The preset Custom started from.
+    var tuningBase: Preference { get }
+    /// A tune's values put in place of these -- `base` the preset it
+    /// started from -- and settled.
+    func loadTuning(_ t: Tuning, base: Preference?)
+    /// A note to the person (a tune saved).
+    func tuningNote(_ text: String)
+}
+
+/// A tune saved in the project: a text asset tagged "tune", naming its
+/// model (core controller/tunings.cc).
+struct SavedTune: Identifiable, Equatable, Sendable {
+    let id: String
+    let name: String
+    let model: String
+    let modelName: String
+    /// Its model is the one Custom is for: it may be loaded.
+    let matches: Bool
 }
 
 extension TuningHost {
@@ -48,6 +70,62 @@ extension TuningHost {
         }
         let o = info.options.first { $0.key == key }
         settleTuning(t, stepsFollow: o?.fixedSteps != nil)
+    }
+
+    // Tunes: Custom's values saved in the project, loaded back.
+
+    /// The project's tunes, newest first, each marked whether it is this
+    /// model's.
+    func savedTunes() -> [SavedTune] {
+        guard let core = tuningCore, let project = tuningProject,
+              !tuningModel.isEmpty else { return [] }
+        let r = core.assetOp(project: project, "tune",
+                             ["action": "list", "model": tuningModel])
+        guard r.ok else { return [] }
+        return (r["tunes"] as? [[String: Any]] ?? []).compactMap {
+            guard let id = $0["asset"] as? String else { return nil }
+            return SavedTune(id: id, name: $0["name"] as? String ?? "",
+                             model: $0["model"] as? String ?? "",
+                             modelName: $0["model_name"] as? String ?? "",
+                             matches: $0["matches"] as? Bool ?? false)
+        }
+    }
+
+    /// Custom's values as they stand saved as a tune asset, in Assets'
+    /// Tunes folder.
+    @discardableResult
+    func saveTune() -> Bool {
+        guard let core = tuningCore, let project = tuningProject,
+              let info = tuningInfo, !tuningModel.isEmpty else {
+            return false
+        }
+        let r = core.assetOp(project: project, "tune",
+                             ["action": "save", "model": tuningModel,
+                              "preference": tuningBase.rawValue,
+                              "values": info.tuning.json])
+        guard r.ok else {
+            tuningWarn(r.message)
+            return false
+        }
+        let name = r["name"] as? String ?? ""
+        tuningNote(String(localized: "Saved in Assets as “\(name)”"))
+        return true
+    }
+
+    /// A tune's values in place of these -- refused by the core for
+    /// another model's.
+    func loadTune(_ tune: SavedTune) {
+        guard let core = tuningCore, let project = tuningProject,
+              let info = tuningInfo else { return }
+        let r = core.assetOp(project: project, "tune",
+                             ["action": "read", "asset": tune.id,
+                              "model": tuningModel])
+        guard r.ok, let values = r["values"] as? [String: Any] else {
+            tuningWarn(r.message)
+            return
+        }
+        let base = (r["preference"] as? String).flatMap { Preference(rawValue: $0) }
+        loadTuning(Tuning(values, info.options), base: base)
     }
 
     // LoRAs and checkpoints (Custom's list; core models/tuning.h).

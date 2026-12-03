@@ -123,8 +123,24 @@ void
 fake_install(const std::filesystem::path& root, const ModelEntry& e)
 {
   auto dir = root / e.hf_path / e.subdir;
+  // A folder it shares (catalog `only`): weights in its first folder
+  // there (MiniMax H3's partition: transformer/, its VAE: video_vae/).
+  for (const auto& o : e.only) {
+    if (o.find('.') == std::string::npos) {
+      dir /= o;
+      break;
+    }
+  }
   std::filesystem::create_directories(dir);
   std::ofstream(dir / "model.safetensors") << "x";
+  // ...and the files its check says a whole one has (`check.scan`).
+  if (jget(e.check, "scan", false)) {
+    for (const auto& f : jget(e.check, "files", Json::array())) {
+      const auto p = root / e.hf_path / e.subdir / f.get<std::string>();
+      std::filesystem::create_directories(p.parent_path());
+      std::ofstream(p) << "x";
+    }
+  }
 }
 
 }
@@ -1599,6 +1615,21 @@ TEST(models, sol_has_its_flavour_and_h3_a_threshold_a_step)
   CHECK(tau(h3, " 1.25 ") == 1.25);       // one: a number
   CHECK(tau(h3, "0.5,9") == "0.5,4");     // held to 0 ... 4
   CHECK(tau(h3, 2.0) == 2.0);
+  // MAGI-2-preview: Sol on its preview DiT's attention, off in every
+  // preset, its threshold a step too -- starting at 0 (about half its key
+  // blocks exact; its attention already sees the whole clip, so it keeps
+  // more than H3's 1.0 would), a list sent as vpipe's sol_tau_steps.
+  {
+    const ModelEntry& magi = *c->find("magi2-preview");
+    for (const char* f : {"speed", "balanced", "quality"}) {
+      const Json all = tuning_options(magi, t, f, false);
+      CHECK(option(all, "sol_attn")["available"] == true);
+      CHECK(all["values"]["sol_attn"] == false);
+      CHECK(all["values"]["sol_tau"] == 0.0);
+      CHECK(option(all, "sol_tau")["schedule"] == true);
+    }
+    CHECK(tau(magi, "0, 0.25,0.5") == "0,0.25,0.5");
+  }
   // Not numbers, or a list where none is taken: the preset's.
   const Json preset = tuning_options(h3, t, "balanced", false)
                           ["values"]["sol_tau"];
@@ -2082,10 +2113,10 @@ TEST(models, p_h3_image_is_fl2va_under_its_adapter)
 // MiniMax-H3-Image (MiniMaxAI, DESIGN §4x): pictures and edits of up to
 // sixteen pictures on its own audio-less H3 DiT, 6 steps at every
 // preference, up to 8192 a side, conditioned by MiniMax-H3's text encoder
-// -- which FL2VA, Ref2VA or the encoder's own download carries: ready
-// with ANY ONE of them (`requires_one_of`), the first here its encoder
-// (`encoder_from`, the encoder alone first). Custom offers its canvas
-// rule (Generate At) and H3's arithmetic.
+// -- a download of its own since H3 is in parts, found too in a partition
+// downloaded whole (ModelStore's `inside`): ready with it, the first of
+// `encoder_from` here its encoder. Custom offers its canvas rule
+// (Generate At) and H3's arithmetic.
 TEST(models, minimax_h3_image_conditions_on_any_h3_encoder)
 {
   auto c = Catalog::builtin();
@@ -2095,10 +2126,9 @@ TEST(models, minimax_h3_image_conditions_on_any_h3_encoder)
   CHECK(m->family == "minimax-h3" && m->role == "image");
   CHECK(m->has(Capability::TextToImage) && m->has(Capability::ImageEdit));
   CHECK(m->hf_path == "MiniMaxAI/MiniMax-H3-Image");
-  CHECK(m->requires_models.empty());
-  CHECK((m->requires_one_of ==
-         std::vector<std::string>{"minimax-h3-fl2va", "minimax-h3-ref2va",
-                                  "minimax-h3-text-encoder"}));
+  CHECK((m->requires_models ==
+         std::vector<std::string>{"minimax-h3-text-encoder"}));
+  CHECK(m->requires_one_of.empty());
   CHECK(max_edge(*m) == 8192);
   const Json vp = jget(m->engine, "vpipe", Json::object());
   CHECK(jget<std::string>(vp, "shape", "") == "h3-image");
@@ -2116,13 +2146,10 @@ TEST(models, minimax_h3_image_conditions_on_any_h3_encoder)
   CHECK(te->hf_path == "MiniMaxAI/MiniMax-H3" && te->subdir == "text_encoder");
   CHECK(te->fetch_variant == "MiniMaxAI/MiniMax-H3-text-encoder");
 
-  // Ready with any one of them; with none, not.
-  for (const char* one : {"minimax-h3-fl2va", "minimax-h3-ref2va",
-                          "minimax-h3-text-encoder"}) {
-    CHECK(needs_met(*c, *m, [&](const ModelEntry& e) {
-      return e.id == one;
-    }));
-  }
+  // Ready with the encoder; without it, not.
+  CHECK(needs_met(*c, *m, [&](const ModelEntry& e) {
+    return e.id == "minimax-h3-text-encoder";
+  }));
   CHECK(!needs_met(*c, *m, [](const ModelEntry&) { return false; }));
   // `requires` stays every one of them (P-H3-Image's two).
   const ModelEntry* ph3 = c->find("p-h3-image");
@@ -2967,6 +2994,43 @@ TEST(models, a_compressed_copy_is_estimated_and_found)
   CHECK(info.dir == copy);
   CHECK(info.state == InstallState::Installed);
 
+  // MAGI-2-preview (vpipe's MAGI-2 packs): 8 bits alone, its preview DiT,
+  // its refiner and its encoder a pass each -- the preview's routed
+  // experts, 3-D stacks, packed too -- and a pack split only where both
+  // Macs' vpipe lists "magi2-packs".
+  CHECK(krea->compress_bits == std::vector<int>({8, 4}));
+  const auto* magi = c->find("magi2-preview");
+  REQUIRE(magi && magi->compress.size() == 3);
+  CHECK(magi->compress_bits == std::vector<int>({8}));
+  CHECK(magi->compress[0].target == "preview" && magi->compress[0].stacks);
+  CHECK(magi->compress[1].target == "refiner" && !magi->compress[1].stacks);
+  CHECK(magi->compress[2].target == "text_encoder");
+  CHECK(jget<std::string>(jget(jget(magi->engine, "vpipe", Json::object()),
+                               "tensor_parallel", Json::object()),
+                          "packs", "") == "magi2-packs");
+  const fs::path mroot = root / magi->hf_path;
+  write_safetensors(mroot / "preview" / "model.safetensors",
+                    {{"blocks.0.mlp.W_up", {4, 256, 64}},
+                     {"blocks.0.attn.linear_qkv.weight", {256, 64}}});
+  write_safetensors(mroot / "refiner" / "model.safetensors",
+                    {{"blocks.0.mlp.W_up", {4, 256, 64}}});
+  CHECK(compress_part_folder(mroot, "preview") == "preview");
+  const auto m8 = estimate_compressed(mroot, magi->compress, 8);
+  // The preview's stack and matrix at 8 bits; the refiner's 3-D tensor,
+  // its part packing no stacks, as it is.
+  const std::uint64_t pq8 = (4 * 256 * 64 + 256 * 64) * 17 / 16;
+  const std::uint64_t rest = 4 * 256 * 64 * 2;
+  CHECK(m8.written >= pq8 + rest && m8.written < pq8 + rest + 2000);
+  // Widths outside 8 / 4, or none, are not taken.
+  for (const Json& bits : {Json::array({2}), Json::array()}) {
+    Json w = {{"models", Json::array(
+                             {{{"id", "v"}, {"hf_path", "o/v"},
+                               {"compress", {{"bits", bits},
+                                             {"parts", Json::array(
+                                   {{{"target", "dit"}}})}}}}})}};
+    CHECK(!Catalog::parse(w).ok());
+  }
+
   // A compress block on a single-file model, or a part with no target,
   // is not taken.
   Json one = {{"models", Json::array(
@@ -3233,6 +3297,48 @@ TEST(models, ternary_bonsai_is_a_helper_by_name)
   CHECK(listed);
 }
 
+// Inkling 2 Mini: a helper by name only, Unsloth's UD-Q4_K_M fetched with
+// the BF16 projector and the Q8_0 DSpark drafter (vpipe's variant of
+// three), installed when all three are, its GGUF the model's path; it
+// sees, drafts with DSpark, runs at f16, from 32 GB.
+TEST(models, inkling_2_mini_is_a_helper_by_name)
+{
+  auto c = Catalog::builtin();
+  REQUIRE_OK(c);
+  const ModelEntry* m = c->find("inkling-2-mini-q4km");
+  REQUIRE(m);
+  CHECK(m->role == "assistant" && m->by_name);
+  CHECK(m->has(Capability::PromptEnhance) && m->has(Capability::Caption));
+  CHECK(m->fetch_variant ==
+        "GGUF UD-Q4_K_M + mmproj BF16 + DSpark (unsloth)");
+  const Json vp = jget(m->engine, "vpipe", Json::object());
+  CHECK(jget(vp, "mtp", false) == true);
+  CHECK(jget<std::string>(vp, "compute_dtype", "") == "f16");
+  CHECK(!fits_as_assistant(*m, box(24)));
+  CHECK(fits_as_assistant(*m, box(32)) || fits_as_assistant(*m, box(64)));
+  auto root = test::temp_dir("models-inkling");
+  const auto dir = root / m->hf_path;
+  std::filesystem::create_directories(dir);
+  ModelStore store({root});
+  std::ofstream(dir / "Inkling-2-Mini-UD-Q4_K_M.gguf") << "GGUF";
+  std::ofstream(dir / "dspark-Inkling-2-Mini-Q8_0.gguf") << "GGUF";
+  store.rescan();
+  CHECK(store.info(*m).state != InstallState::Installed);
+  std::ofstream(dir / "mmproj-BF16.gguf") << "GGUF";
+  store.rescan();
+  CHECK(store.info(*m).state == InstallState::Installed);
+  CHECK(store.info(*m).path() == dir / "Inkling-2-Mini-UD-Q4_K_M.gguf");
+  CHECK(!pick_assistant(*c, store, box(64)) ||
+        pick_assistant(*c, store, box(64))->id != m->id);
+  bool listed = false;
+  for (const auto& f : c->families()) {
+    for (const auto& x : f.members) {
+      listed = listed || (f.id == "helpers" && x.model == m->id);
+    }
+  }
+  CHECK(listed);
+}
+
 // The llama.cpp GGUFs vpipe a12871d4 reads, offered as the agent's models
 // by name: DeepSeek V4.1 Flash's IQ2_XXS (AtomicChat) -- its n-gram table a
 // record of its own (ISTA-DASLab's), needed beside it and downloaded with
@@ -3269,8 +3375,16 @@ TEST(models, the_agents_ggufs_are_helpers_by_name)
     CHECK(m->file.ends_with("-00001-of-00004.gguf") ||
           m->file.ends_with("-00001-of-00003.gguf"));
     CHECK(!m->beside.empty());
-    CHECK(jget(jget(m->engine, "vpipe", Json::object()), "mtp", true) ==
-          false);
+    // DeepSeek's asks for the DSpark head vpipe finds beside it (the
+    // release's, engine.vpipe.mtp_head); Flash-Next's drafts by DFlash 2.
+    const Json vp = jget(m->engine, "vpipe", Json::object());
+    if (m->id == "deepseek-v4.1-flash-iq2xxs") {
+      CHECK(jget(vp, "mtp", false));
+      CHECK(jget<std::string>(vp, "mtp_head", "") ==
+            "deepseek-v4.1-flash-dspark");
+    } else {
+      CHECK(jget(vp, "mtp", true) == false);
+    }
     // A shard short: a download not finished.
     put(*m, m->beside.size());
     store.rescan();
@@ -3287,8 +3401,10 @@ TEST(models, the_agents_ggufs_are_helpers_by_name)
   const ModelEntry* ds = c->find("deepseek-v4.1-flash-iq2xxs");
   CHECK(ds->requires_models == std::vector<std::string>{table->id});
   // ...and its eyes, the release's vision tower (catalog `eyes`).
+  // ...and its draft head, the release's DSpark (catalog mtp_head).
   CHECK((ds->comes_with ==
-         std::vector<std::string>{table->id, "deepseek-v4.1-flash-vision"}));
+         std::vector<std::string>{table->id, "deepseek-v4.1-flash-vision",
+                                  "deepseek-v4.1-flash-dspark"}));
   CHECK(ds->eyes == "deepseek-v4.1-flash-vision");
   const auto installed = [&](const ModelEntry& x) {
     return store.info(x).state == InstallState::Installed;
@@ -3574,4 +3690,132 @@ TEST(models, relayvsr_takes_its_arithmetic_and_holds_less_on_small_macs)
   CHECK(jget<std::string>(own, "i8_gemm_tier", "") == "accurate");
   // Before M5: no int8, whatever the table says.
   CHECK(!jget(resolve_tuning(m, m4, "balanced", false), "i8_gemm", true));
+}
+
+// MiniMax H3 in FOUR parts (DESIGN §8): its text encoder, the FL2VA and
+// Ref2VA partitions (each its DiT, model index, tokenizer, processor) and
+// its VAE (video and audio, in FL2VA's folder) -- downloaded apart, the
+// shared ones once. A partition downloaded WHOLE before is all of them it
+// carries (`inside`), nothing moved; a link laid in a partition for a
+// part (Controller::fit_parts_) is never that part, nor the partition.
+TEST(models, minimax_h3_is_four_parts)
+{
+  auto c = Catalog::builtin();
+  REQUIRE_OK(c);
+  const auto* te = c->find("minimax-h3-text-encoder");
+  const auto* fl = c->find("minimax-h3-fl2va");
+  const auto* rf = c->find("minimax-h3-ref2va");
+  const auto* va = c->find("minimax-h3-vae");
+  REQUIRE(te && fl && rf && va);
+  // Listed first in its family, in that order.
+  for (const auto& f : c->families()) {
+    if (f.id != "minimax-h3") { continue; }
+    REQUIRE(f.members.size() > 4);
+    CHECK(f.members[0].model == te->id && f.members[1].model == fl->id &&
+          f.members[2].model == rf->id && f.members[3].model == va->id);
+  }
+  CHECK(fl->fetch_variant == "MiniMaxAI/MiniMax-H3-FL2VA-DiT");
+  CHECK(rf->fetch_variant == "MiniMaxAI/MiniMax-H3-Ref2VA-DiT");
+  CHECK(va->fetch_variant == "MiniMaxAI/MiniMax-H3-VAE");
+  for (const auto* p : {fl, rf}) {
+    CHECK((p->requires_models ==
+           std::vector<std::string>{te->id, va->id}));
+    CHECK(p->comes_with == p->requires_models);
+    REQUIRE(p->shares.size() == 3);
+    CHECK(p->shares[0].path == "text_encoder" &&
+          p->shares[0].model == te->id && p->shares[0].at.empty());
+    CHECK(p->shares[1].path == "video_vae" && p->shares[1].at == "video_vae");
+    CHECK(p->shares[2].path == "audio_vae" && p->shares[2].at == "audio_vae");
+    CHECK(std::ranges::find(p->only, "transformer") != p->only.end());
+    CHECK(p->disk_gb < 70);
+  }
+  CHECK(va->subdir == "FL2VA" &&
+        (va->only == std::vector<std::string>{"video_vae", "audio_vae"}));
+  CHECK(te->inside.size() == 2 && va->inside.size() == 2);
+  // The places each one's download, move or delete is about: apart.
+  const auto pl = places_in(*fl, "/m");
+  const auto pv = places_in(*va, "/m");
+  CHECK(std::ranges::find(pl, std::filesystem::path(
+                                  "/m/MiniMaxAI/MiniMax-H3/FL2VA/"
+                                  "transformer")) != pl.end());
+  CHECK((pv == std::vector<std::filesystem::path>{
+             "/m/MiniMaxAI/MiniMax-H3/FL2VA/video_vae",
+             "/m/MiniMaxAI/MiniMax-H3/FL2VA/audio_vae"}));
+
+  const auto write = [](const std::filesystem::path& f) {
+    std::filesystem::create_directories(f.parent_path());
+    std::ofstream(f) << "xxxx";
+  };
+  // A partition as a whole download lays it out.
+  const auto whole = [&](const std::filesystem::path& d) {
+    write(d / "model_index.json");
+    write(d / "transformer" / "model-00001-of-00013.safetensors");
+    write(d / "tokenizer" / "tokenizer.json");
+    write(d / "text_encoder" / "model-00001-of-00014.safetensors");
+    write(d / "video_vae" / "source" / "model.safetensors");
+    write(d / "audio_vae" / "model.safetensors");
+  };
+  {
+    // FL2VA whole: all but Ref2VA, each where it is in it.
+    auto root = test::temp_dir("models-h3-old-fl2va");
+    const auto repo = root / "MiniMaxAI" / "MiniMax-H3";
+    whole(repo / "FL2VA");
+    ModelStore store({root});
+    store.set_catalog(&*c);
+    CHECK(store.info(*fl).state == InstallState::Installed);
+    CHECK(store.info(*fl).bytes == 12);   // its own files alone
+    CHECK(store.info(*te).state == InstallState::Installed);
+    CHECK(store.info(*te).dir == repo / "FL2VA" / "text_encoder");
+    CHECK(store.info(*va).state == InstallState::Installed);
+    CHECK(store.info(*va).dir == repo / "FL2VA");
+    CHECK(store.info(*va).bytes == 8);
+    CHECK(store.info(*rf).state == InstallState::Missing);
+  }
+  {
+    // Ref2VA whole: its encoder and VAE found in it -- never in FL2VA's
+    // folder, which is not there.
+    auto root = test::temp_dir("models-h3-old-ref2va");
+    const auto repo = root / "MiniMaxAI" / "MiniMax-H3";
+    whole(repo / "Ref2VA");
+    ModelStore store({root});
+    store.set_catalog(&*c);
+    CHECK(store.info(*rf).state == InstallState::Installed);
+    CHECK(store.info(*fl).state == InstallState::Missing);
+    CHECK(store.info(*te).dir == repo / "Ref2VA" / "text_encoder");
+    CHECK(store.info(*va).dir == repo / "Ref2VA");
+    // Without the catalog to say where else to look: not found.
+    ModelStore bare({root});
+    CHECK(bare.info(*te).state == InstallState::Missing);
+  }
+  {
+    // In parts: the encoder at the repo's root, the VAE in FL2VA's
+    // folder, Ref2VA its own files -- and the links a partition is laid
+    // with never read as its part, nor as it.
+    auto root = test::temp_dir("models-h3-parts");
+    const auto repo = root / "MiniMaxAI" / "MiniMax-H3";
+    write(repo / "text_encoder" / "model-00001-of-00014.safetensors");
+    write(repo / "FL2VA" / "video_vae" / "source" / "model.safetensors");
+    write(repo / "FL2VA" / "audio_vae" / "model.safetensors");
+    write(repo / "Ref2VA" / "model_index.json");
+    write(repo / "Ref2VA" / "transformer" /
+          "model-00001-of-00013.safetensors");
+    std::filesystem::create_directory_symlink("../text_encoder",
+                                              repo / "Ref2VA" /
+                                                  "text_encoder");
+    std::filesystem::create_directory_symlink("../FL2VA/video_vae",
+                                              repo / "Ref2VA" / "video_vae");
+    ModelStore store({root});
+    store.set_catalog(&*c);
+    CHECK(store.info(*te).dir == repo / "text_encoder");
+    CHECK(store.info(*va).state == InstallState::Installed);
+    CHECK(store.info(*va).dir == repo / "FL2VA");
+    CHECK(store.info(*rf).state == InstallState::Installed);
+    CHECK(store.info(*rf).bytes == 8);
+    // The VAE's folder is FL2VA's, but FL2VA is not there.
+    CHECK(store.info(*fl).state == InstallState::Missing);
+    // The VAE alone (no FL2VA folder of its own files): still only it.
+    std::filesystem::remove_all(repo / "text_encoder");
+    store.rescan();
+    CHECK(store.info(*te).state == InstallState::Missing);
+  }
 }

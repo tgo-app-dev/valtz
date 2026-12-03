@@ -41,6 +41,10 @@
 #include "valtz/media/movie.h"
 #include "valtz/media/probe.h"
 #include "valtz/media/procedural.h"
+#include "valtz/serve/http.h"
+#include "valtz/serve/mcp.h"
+#include "valtz/serve/settings.h"
+#include "valtz/base/paths.h"
 
 #include <algorithm>
 #include <atomic>
@@ -155,6 +159,8 @@ usage()
       "  new <project.valtz> [name]\n"
       "  info <project.valtz>\n"
       "  paths\n"
+      "  onboarding plan [image] [video] [voice] [music] [agent]   (the "
+      "intro's setup: starters, downloads, room)\n"
       "  locations [projects|models|cache <dir>|--default [--move|--keep|\n"
       "         --drop]]   (Settings > General > Storage: where the projects,\n"
       "         models and cache are kept -- the models moved there, or kept\n"
@@ -246,6 +252,13 @@ usage()
       "         height=,seconds=,seed=,plan=; tune <node> k=v,... (Favor's\n"
       "         Custom, as --tune); start <node> [--no-wait];\n"
       "         duplicate <node>; remove <node>\n"
+      "  tunes <project.valtz> [list [<model-id>]]  (Favor's Custom\n"
+      "         values saved as TUNE assets: each one's model)\n"
+      "  tunes <project.valtz> save <model-id> [--speed|--quality]\n"
+      "         [--tune k=v,...] [--lora f[:s]] [--name N]  (Custom as\n"
+      "         settled for that model, kept in the Tunes folder)\n"
+      "  tunes <project.valtz> show <asset-id> [<model-id>]  (its values;\n"
+      "         refused for another model's)\n"
       "  auto   (what the model field's Auto picks, per modality and op)\n"
       "  ext [list]           (extension packages found at launch: each\n"
       "         one's state, what it brings, what was withheld and why)\n"
@@ -265,7 +278,7 @@ usage()
       "         own canvas -- with --layer, that layer placed on the\n"
       "         stack's frame (0 is layer 0). Applied when a model reads\n"
       "         it or it is exported; none clears it)\n"
-      "  keys <project.valtz> <comp-id> adjust|crop|rotate|speed|audio\n"
+      "  keys <project.valtz> <comp-id> adjust|crop|rotate|clip|speed|audio\n"
       "       [--layer L] [--follow-speed on|off]\n"
       "       [--room pre_delay=S,size=0..1]\n"
       "       [--field bass_mono=Hz,crossfeed=0..1] [<frame>:k=v,...]...\n"
@@ -274,7 +287,9 @@ usage()
       "         next, adjust, crop and rotate; adjust keys as for\n"
       "         adjust; crop keys offset_x,\n"
       "         offset_y, scale_x, scale_y (pad_* in any is its\n"
-      "         background); rotate keys rotate=degrees; speed keys\n"
+      "         background); rotate keys rotate=degrees; clip keys\n"
+      "         clip_t,clip_r,clip_b,clip_l=0..1 (each edge's share cut\n"
+      "         off, a pixel kept each way); speed keys\n"
       "         rate=1.5; audio keys volume=0..4,pitch=semitones,\n"
       "         eq_0..eq_9=dB, reverb_mix=0..1 (dry .. all room),\n"
       "         reverb_decay=RT60 s, reverb_damping=0..1, pan=-1..1,\n"
@@ -293,6 +308,8 @@ usage()
       "          (Canvas Size: the stack on a canvas W x H, anchored at\n"
       "          tl t tr l c r bl b br -- c by default; own: its own)\n"
       "  timeline <project.valtz> <comp-id> <frames>  (0: its layers')\n"
+      "  rate <project.valtz> <comp-id> <fps>  (25, 30000/1001: a\n"
+      "         timeline's frame rate; what it holds kept where it plays)\n"
       "  program <file.js> -o <out.png|out.mov> [--size WxH]\n"
       "          [--seconds s] [--fps n] [--seed n] [--asset <file>]...\n"
       "          (a PROGRAM drawn: JavaScript in a sandboxed WKWebView --\n"
@@ -432,7 +449,7 @@ usage()
       "        the row, as the model takes them unless given)\n"
       "  prompts <project.valtz>  (the prompts: each made from, how much)\n"
       "  prompt <project.valtz> add <text> [--name N] | show <id>\n"
-      "         | set <id> <text>\n"
+      "         | set <id> <text> | new | duplicate <id>\n"
       "         | apply <before> <enhanced> [--from <id>] [--for MODEL]\n"
       "           [--name N]  (a suggestion applied, as the app's Apply:\n"
       "           the words before it kept -- the box's prompt --from --\n"
@@ -442,7 +459,9 @@ usage()
       "         the reference row -- <valtz_ref_img_0> the first picture,\n"
       "         _vid_ a clip, _aud_ a sound -- and each model told its\n"
       "         own names for them; set is refused once something was\n"
-      "         made from it. @<id> in place of any prompt uses it;\n"
+      "         made from it -- duplicate it, and change the copy; new: an\n"
+      "         empty one, \"Prompt 1\", to set. @<id> in place of any\n"
+      "         prompt uses it;\n"
       "         --prompt-name N on generate, video and audio names the\n"
       "         prompt captured, as --name here: the person's name, kept\n"
       "         as its words change)\n"
@@ -652,6 +671,21 @@ usage()
       "  interpolator use <model-id> | auto   the one Render\n"
       "          Interpolated runs (auto: the best installed, 4.25 first)\n"
       "  intent <text> [--image name]...\n"
+      "  serve [--show-token] | serve set <key>=<value>,... | serve token\n"
+      "        | serve run [--project <pkg>] [--port N] [--lan]\n"
+      "            [--mcp-only | --provider-only]\n"
+      "        VALTZ AS A SERVER (Settings > Valtz Server): the MCP server\n"
+      "        and the inference provider -- set: mcp, provider, port, lan,\n"
+      "        mcp_review, mcp_tools (full|chat), mcp_enhance\n"
+      "        (client|helper: who writes enhance_prompt's prompts),\n"
+      "        mcp_procedural (client|helper: who writes make_program's\n"
+      "        programs),\n"
+      "        default_model,\n"
+      "        any_model, thinking (off|on), media, results (server|front)\n"
+      "        (saved; the app listens as they say at its next launch);\n"
+      "        run: listening here until interrupted\n"
+      "  mcp [--port N] [--host H]   an MCP client's stdio bridge to the\n"
+      "        server Valtz runs (Codex: command = valtzctl, args = [mcp])\n"
       "  fleet [status] [--json] | fleet browse [--seconds N]\n"
       "        | fleet create|join <name> [--discoverable]\n"
       "        | fleet set [name=N] [discoverable=on|off]\n"
@@ -715,6 +749,10 @@ usage()
       "  download <model-id> [--hf-token] [--from <source>]\n"
       "          [--pause-after <s> | --cancel-after <s>]\n"
       "        | download <model-id> --cancel\n"
+      "        | download <model-id> --plan [--choose <id>,...]\n"
+      "            [--with <id>,...]   what it needs to run here, its\n"
+      "            choices, extras, alternatives and add-ons (a video\n"
+      "            model's 2K pass): nothing downloaded\n"
       "          (--hf-token: asks for a Hugging Face access token, not\n"
       "          echoed, for a GATED model -- used for this download only,\n"
       "          kept nowhere; without it, $HF_TOKEN, or vpipe asks when\n"
@@ -2480,6 +2518,137 @@ main(int argc, char** argv)
     return 0;
   }
 
+  // An MCP client's STDIO bridge (DESIGN §9e): the messages it writes,
+  // a line each, POSTed to the server Valtz runs -- its answers, and the
+  // progress it streams, written back a line each. No controller: the
+  // app (or `valtzctl serve run`) holds the project.
+  if (cmd == "mcp") {
+    const auto paths = AppPaths::standard();
+    Json saved = Json::object();
+    {
+      std::ifstream in(paths.support / "serve.json");
+      if (in) {
+        saved = Json::parse(in, nullptr, false);
+      }
+    }
+    const auto st = serve::serve_settings_from_json(
+        saved.is_object() ? saved : Json::object());
+    int port = st.port;
+    std::string host = "127.0.0.1";
+    for (std::size_t i = 0; i + 1 < args.size(); ++i) {
+      if (args[i] == "--port") {
+        port = std::atoi(args[i + 1].c_str());
+      } else if (args[i] == "--host") {
+        host = args[i + 1];
+      }
+    }
+    std::mutex out_mu;
+    auto put = [&](const Json& j) {
+      std::lock_guard lk(out_mu);
+      std::cout << to_text(j) << "\n" << std::flush;
+    };
+    std::mutex sid_mu;
+    std::string sid;
+    auto forward = [&](const std::string& line) {
+      const Json msg = Json::parse(line, nullptr, false);
+      if (msg.is_discarded()) {
+        put(serve::mcp_error(nullptr, -32700, "parse error"));
+        return;
+      }
+      serve::Headers h = {{"Authorization", "Bearer " + st.token},
+                          {"Content-Type", "application/json"},
+                          {"Accept", "application/json, text/event-stream"}};
+      {
+        std::lock_guard lk(sid_mu);
+        if (!sid.empty()) {
+          h["Mcp-Session-Id"] = sid;
+        }
+      }
+      std::string sse;
+      bool streamed = false;
+      auto r = serve::http_call(host, port, "POST", "/mcp", h, line,
+                                [&](std::string_view piece) {
+                                  streamed = true;
+                                  sse.append(piece);
+                                  // Each event as it completes.
+                                  std::size_t e;
+                                  while ((e = sse.find("\n\n")) !=
+                                         std::string::npos) {
+                                    std::string ev = sse.substr(0, e);
+                                    sse.erase(0, e + 2);
+                                    const auto d = ev.find("data: ");
+                                    if (d != std::string::npos) {
+                                      const Json j = Json::parse(
+                                          ev.substr(d + 6), nullptr, false);
+                                      if (!j.is_discarded()) {
+                                        put(j);
+                                      }
+                                    }
+                                  }
+                                  return true;
+                                });
+      if (!r.ok() || r->status == 401 || (r->status >= 400 && !streamed &&
+                                          sse.find('{') != 0)) {
+        if (msg.contains("id")) {
+          put(serve::mcp_error(
+              msg["id"], -32000,
+              !r.ok() ? std::format("Valtz is not listening on {}:{} -- "
+                                    "open Valtz and switch on Settings > "
+                                    "Valtz Server > MCP Server, or run "
+                                    "`valtzctl serve run` ({})",
+                                    host, port, r.error().message)
+              : r->status == 401
+                  ? std::string("Valtz refused the token: the one in its "
+                                "settings changed")
+                  : std::format("Valtz answered {}: {}", r->status, sse)));
+        }
+        return;
+      }
+      if (const auto it = r->headers.find("mcp-session-id");
+          it != r->headers.end()) {
+        std::lock_guard lk(sid_mu);
+        sid = it->second;
+      }
+      // A JSON answer (not streamed): written whole.
+      if (!sse.empty() && sse.find("data: ") == std::string::npos) {
+        const Json j = Json::parse(sse, nullptr, false);
+        if (j.is_array()) {
+          for (const auto& x : j) {
+            put(x);
+          }
+        } else if (!j.is_discarded()) {
+          put(j);
+        }
+      }
+    };
+    std::vector<std::thread> calls;
+    std::string line;
+    bool first = true;
+    while (std::getline(std::cin, line)) {
+      if (one_line(line).empty()) {
+        continue;
+      }
+      // initialize first and alone: the session it makes is the others'.
+      if (first) {
+        first = false;
+        forward(line);
+        continue;
+      }
+      calls.emplace_back([&forward, line] { forward(line); });
+    }
+    for (auto& t : calls) {
+      t.join();
+    }
+    std::lock_guard lk(sid_mu);
+    if (!sid.empty()) {
+      (void)serve::http_call(host, port, "DELETE", "/mcp",
+                             {{"Authorization", "Bearer " + st.token},
+                              {"Mcp-Session-Id", sid}},
+                             "", {}, 5000);
+    }
+    return 0;
+  }
+
   // The prompt as a song's words: no controller needed.
   if (cmd == "song") {
     if (args.empty()) {
@@ -2666,6 +2835,7 @@ main(int argc, char** argv)
                     cmd == "read-speed" || cmd == "tp-bench" ||
                     cmd == "far-bench" ||
                     cmd == "auto" || cmd == "agent" ||
+                    (cmd == "serve" && !args.empty() && args[0] == "run") ||
                     (cmd == "micro" && !args.empty() && args[0] == "ask") ||
                     // A generate node run.
                     (cmd == "gen" && args.size() > 1 && args[1] == "start") ||
@@ -2701,8 +2871,16 @@ main(int argc, char** argv)
   // in the fleet for it, as --fleet is.
   const bool copying = cmd == "download" && std::ranges::any_of(
       args, [](const std::string& a) { return a.starts_with("fleet:"); });
+  // "--run-on here|split|member:<id or name>": where a generation runs,
+  // as Start's menu asks (GenerateImageRequest::run_on) -- in the fleet.
+  std::string run_on;
+  if (auto it = std::ranges::find(args, std::string("--run-on"));
+      it != args.end() && it + 1 != args.end()) {
+    run_on = *(it + 1);
+    args.erase(it, it + 2);
+  }
   const bool in_fleet = std::erase(args, std::string("--fleet")) > 0 ||
-                        copying;
+                        copying || !run_on.empty();
   cfg.fleet = in_fleet || cmd == "fleet";
   if (cmd == "fleet") {
     cfg.with_engine = args.empty() || args[0] == "serve" ||
@@ -2802,6 +2980,124 @@ main(int argc, char** argv)
     }
   } save_at_exit{c, !unsaved};
 
+  if (cmd == "serve") {
+    const bool show = std::erase(args, std::string("--show-token")) > 0;
+    auto masked = [&](Json j) {
+      if (!show && j.contains("token")) {
+        j["token"] = j["token"].get<std::string>().empty() ? "" : "vz-...";
+      }
+      return j;
+    };
+    if (args.empty() || args[0] == "status") {
+      const Json s = c.serve_settings();
+      std::cout << to_text(masked(s), 2) << "\n";
+      // Is something listening there (the app)?
+      const int port = jget(s, "port", serve::kDefaultPort);
+      auto h = serve::http_call("127.0.0.1", port, "GET", "/health", {}, "",
+                                {}, 2000);
+      std::cout << (h.ok() && h->status == 200
+                        ? std::format("listening at http://127.0.0.1:{}\n",
+                                      port)
+                        : std::format("nothing listens at 127.0.0.1:{}\n",
+                                      port));
+      return 0;
+    }
+    if (args[0] == "token") {
+      auto t = c.serve_new_token();
+      if (!t.ok()) {
+        return fail(t.error());
+      }
+      std::cout << *t << "\n";
+      return 0;
+    }
+    if (args[0] == "set" && args.size() >= 2) {
+      Json j = Json::object();
+      std::stringstream ss(args[1]);
+      for (std::string kv; std::getline(ss, kv, ',');) {
+        const auto eq = kv.find('=');
+        if (eq == std::string::npos) {
+          return usage();
+        }
+        const std::string k = kv.substr(0, eq), v = kv.substr(eq + 1);
+        if (v == "on" || v == "true") {
+          j[k] = true;
+        } else if (v == "off" || v == "false") {
+          j[k] = false;
+        } else if (!v.empty() &&
+                   std::ranges::all_of(v, [](char ch) {
+                     return std::isdigit(static_cast<unsigned char>(ch));
+                   })) {
+          j[k] = std::atoi(v.c_str());
+        } else {
+          j[k] = v;
+        }
+      }
+      if (auto st = c.set_serve_settings(j); !st.ok()) {
+        return fail(st.error());
+      }
+      std::cout << to_text(masked(c.serve_settings()), 2) << "\n";
+      return 0;
+    }
+    if (args[0] == "run") {
+      Json over = {{"mcp", true}, {"provider", true}};
+      std::optional<ProjectId> pid;
+      for (std::size_t i = 1; i < args.size(); ++i) {
+        if (args[i] == "--port" && i + 1 < args.size()) {
+          over["port"] = std::atoi(args[++i].c_str());
+        } else if (args[i] == "--lan") {
+          over["lan"] = true;
+        } else if (args[i] == "--mcp-only") {
+          over["provider"] = false;
+        } else if (args[i] == "--provider-only") {
+          over["mcp"] = false;
+        } else if (args[i] == "--project" && i + 1 < args.size()) {
+          const fs::path pkg = args[++i];
+          auto p = fs::exists(pkg)
+                       ? open_or_fail(c, pkg)
+                       : c.create_project(pkg, pkg.stem().string());
+          if (!p.ok()) {
+            return fail(p.error());
+          }
+          pid = *p;
+        }
+      }
+      if (pid) {
+        c.serve_front_project(*pid);
+      }
+      if (auto st = c.serve_open(over); !st.ok()) {
+        return fail(st.error());
+      }
+      const Json state = c.serve_state();
+      std::fprintf(stderr,
+                   "Valtz server at %s (MCP %s, provider %s) -- token %s\n"
+                   "  MCP: %s/mcp\n  OpenAI: %s/v1   Anthropic: %s\n"
+                   "Interrupt to stop.\n",
+                   jget<std::string>(state, "url", "").c_str(),
+                   jget(state, "mcp", false) ? "on" : "off",
+                   jget(state, "provider", false) ? "on" : "off",
+                   show ? jget<std::string>(c.serve_settings(), "token", "")
+                              .c_str()
+                        : "(valtzctl serve --show-token)",
+                   jget<std::string>(state, "url", "").c_str(),
+                   jget<std::string>(state, "url", "").c_str(),
+                   jget<std::string>(state, "url", "").c_str());
+      static std::atomic<bool> interrupted{false};
+      std::signal(SIGINT, [](int) { interrupted.store(true); });
+      std::signal(SIGTERM, [](int) { interrupted.store(true); });
+      while (!interrupted.load()) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        Event ev;
+        while (c.events().wait(ev, 0)) {
+          if (ev.kind == "log") {
+            continue;
+          }
+        }
+      }
+      c.serve_close();
+      return 0;
+    }
+    return usage();
+  }
   if (cmd == "hw") {
     std::cout << to_text(Json(c.hardware()), 2) << "\n";
     const auto* a = c.assistant_model();
@@ -2821,7 +3117,11 @@ main(int argc, char** argv)
       std::printf("%s%s\n", f["name"].get<std::string>().c_str(),
                   feats.c_str());
       for (const auto& m : f["members"]) {
-        const auto state = m["state"].get<std::string>();
+        // Its configuration alone (catalog `frame`): runs with a DiT
+        // given apart.
+        const auto state = jget(m, "frame", false)
+                               ? std::string("frame")
+                               : m["state"].get<std::string>();
         const auto src = m["source"].get<std::string>();
         // Compressed in its download's place, or what compressing would
         // take (DESIGN §8b).
@@ -2836,6 +3136,9 @@ main(int argc, char** argv)
                             jget(cm, "bytes", 0.0) / 1e9,
                             jget(cm, "in_use", true) ? "the copy"
                                                      : "the original");
+        } else if (state == "frame") {
+          small = "  (its configuration alone: runs with a DiT given "
+                  "apart -- Custom's HyperFlow H3 Flash, pi-H3, --dit)";
         } else if (const Json cp = jget(m, "compress", Json());
                    cp.is_object()) {
           for (const auto& w : jget(cp, "widths", Json::array())) {
@@ -3410,6 +3713,43 @@ main(int argc, char** argv)
                 p.engine.c_str());
     return 0;
   }
+  // THE INTRO's SETUP (DESIGN §10e): what the uses chosen would download.
+  if (cmd == "onboarding") {
+    std::vector<std::string> uses;
+    for (int i = 2; i < argc; ++i) {
+      if (std::string_view(argv[i]) != "plan") {
+        uses.emplace_back(argv[i]);
+      }
+    }
+    const Json plan = c.onboarding_plan(uses);
+    for (const auto& u : plan["uses"]) {
+      std::printf("%-6s %s%s\n", jget<std::string>(u, "use", "").c_str(),
+                  jget<std::string>(u, "name", "(none here)").c_str(),
+                  jget(u, "ready", false) ? "  (ready)" : "");
+    }
+    for (const auto& it : plan["items"]) {
+      std::string uses_of;
+      for (const auto& x : it["uses"]) {
+        uses_of += (uses_of.empty() ? "" : ",") + x.get<std::string>();
+      }
+      std::printf("  %-12s %-50s %8.2f GB  [%s]%s\n",
+                  jget<std::string>(it, "state", "").c_str(),
+                  jget<std::string>(it, "name", "").c_str(),
+                  jget<double>(it, "needs_bytes", 0) / 1e9, uses_of.c_str(),
+                  jget(it, "gated", false) ? "  GATED" : "");
+    }
+    const Json d = plan["destination"];
+    std::printf("download %.2f GB%s (%.2f GB credited) to %s: %.1f GB free, "
+                "%.1f GB after%s\n",
+                jget<double>(plan, "download_bytes", 0) / 1e9,
+                jget(plan, "estimated", false) ? " (about)" : "",
+                jget<double>(plan, "credited_bytes", 0) / 1e9,
+                jget<std::string>(d, "drive", "?").c_str(),
+                jget<double>(d, "free_bytes", 0) / 1e9,
+                jget<double>(d, "after_bytes", 0) / 1e9,
+                jget(d, "short", false) ? "  -- NOT ENOUGH ROOM" : "");
+    return 0;
+  }
   if (cmd == "locations") {
     const auto print = [&c] {
       const Json l = c.locations();
@@ -3740,7 +4080,7 @@ main(int argc, char** argv)
   };
   if (cmd == "keys") {
     static const std::set<std::string> kinds = {"adjust", "crop", "rotate",
-                                                "speed", "audio"};
+                                                "clip", "speed", "audio"};
     if (args.size() < 3 || !kinds.contains(args[2])) {
       return usage();
     }
@@ -3884,7 +4224,7 @@ main(int argc, char** argv)
                                               ? std::string::npos
                                               : end - at - 7);
       }
-      if (args[2] == "crop" || args[2] == "rotate") {
+      if (args[2] == "crop" || args[2] == "rotate" || args[2] == "clip") {
         k["content_w"] = content.width;
         k["content_h"] = content.height;
       }
@@ -3930,6 +4270,11 @@ main(int argc, char** argv)
             }
           }
         }
+      } else if (args[2] == "clip") {
+        Json t = track;
+        t["clip_keys"] = keys;
+        t["keys"] = Json::array();
+        k.edge = media::keyed_crop_from_json(t).edge;
       } else {
         Json t = track;
         t["rotate_keys"] = keys;
@@ -3937,7 +4282,7 @@ main(int argc, char** argv)
         k.turn = media::keyed_crop_from_json(t).turn;
       }
       k.rate = rate;
-      k.place.rate = k.turn.rate = k.rate;
+      k.place.rate = k.turn.rate = k.edge.rate = k.rate;
       // A track left empty starts at the first frame.
       if (k.place.empty()) {
         media::Crop c0;
@@ -3956,7 +4301,7 @@ main(int argc, char** argv)
     std::cout << to_text(out) << "\n";
     return 0;
   }
-  if (cmd == "canvas" || cmd == "timeline") {
+  if (cmd == "canvas" || cmd == "timeline" || cmd == "rate") {
     if (args.size() < 3) {
       return usage();
     }
@@ -3966,7 +4311,30 @@ main(int argc, char** argv)
       return usage();
     }
     Status st = ok_status();
-    if (cmd == "timeline") {
+    if (cmd == "rate") {
+      // "25", "29.97" or "30000/1001"
+      std::int64_t num = 0, den = 1;
+      const std::string& v = args[2];
+      if (const auto slash = v.find('/'); slash != std::string::npos) {
+        num = std::atoll(v.substr(0, slash).c_str());
+        den = std::atoll(v.substr(slash + 1).c_str());
+      } else if (v.find('.') != std::string::npos) {
+        // An NTSC rate (23.976, 29.97, 59.94) is n x 1000/1001; any other
+        // decimal is taken in thousandths.
+        const double f = std::atof(v.c_str());
+        const double ntsc = f * 1001.0 / 1000.0;
+        if (std::abs(ntsc - std::round(ntsc)) < 1e-3) {
+          num = std::llround(ntsc) * 1000;
+          den = 1001;
+        } else {
+          num = std::llround(f * 1000);
+          den = 1000;
+        }
+      } else {
+        num = std::atoll(v.c_str());
+      }
+      st = c.set_composition_rate(*pid, *aid, Rational(num, den));
+    } else if (cmd == "timeline") {
       st = c.set_timeline(*pid, *aid, std::atoll(args[2].c_str()));
     } else if (args[2] == "own") {
       st = c.reset_canvas(*pid, *aid);
@@ -5653,6 +6021,89 @@ main(int argc, char** argv)
     }
     return 0;
   }
+  if (cmd == "tunes") {
+    // Favor's Custom values SAVED as tune assets (Controller::tune_op).
+    if (args.empty()) {
+      return usage();
+    }
+    auto pid = open_or_fail(c, args[0]);
+    if (!pid.ok()) {
+      return fail(pid.error());
+    }
+    const std::string sub = args.size() > 1 ? args[1] : "list";
+    if (sub == "list") {
+      Json req = {{"action", "list"}};
+      if (args.size() > 2) {
+        req["model"] = args[2];
+      }
+      auto r = c.tune_op(*pid, req);
+      if (!r.ok()) {
+        return fail(r.error());
+      }
+      for (const auto& t : (*r)["tunes"]) {
+        std::printf("%s  %s%s  %s\n",
+                    jget<std::string>(t, "asset", "").c_str(),
+                    jget<std::string>(t, "model", "").c_str(),
+                    jget<bool>(t, "matches", true) ? "" : " (other)",
+                    jget<std::string>(t, "name", "").c_str());
+      }
+      return 0;
+    }
+    if (sub == "show" && args.size() > 2) {
+      Json req = {{"action", "read"}, {"asset", args[2]}};
+      if (args.size() > 3) {
+        req["model"] = args[3];
+      }
+      auto r = c.tune_op(*pid, req);
+      if (!r.ok()) {
+        return fail(r.error());
+      }
+      std::cout << to_text(*r, 2) << "\n";
+      return 0;
+    }
+    if (sub == "save" && args.size() > 2) {
+      const std::string model = args[2];
+      std::string pref = "balanced";
+      std::string name;
+      Json tune = Json::object();
+      for (std::size_t i = 3; i < args.size(); ++i) {
+        if (args[i] == "--speed") {
+          pref = "speed";
+        } else if (args[i] == "--quality") {
+          pref = "quality";
+        } else if (args[i] == "--name" && i + 1 < args.size()) {
+          name = args[++i];
+        } else if (args[i] == "--tune" && i + 1 < args.size()) {
+          tune.update(tune_spec(args[++i]));
+        } else if ((args[i] == "--turbo" || args[i] == "--lora" ||
+                    args[i] == "--dit" || args[i] == "--vae") &&
+                   i + 1 < args.size()) {
+          const std::string flag = args[i];
+          lora_arg(tune, flag, args[++i]);
+        } else {
+          return usage();
+        }
+      }
+      // Saved as the panel saves it: settled for that model.
+      auto settled = c.tuning(model, pref, false, tune, false);
+      if (!settled.ok()) {
+        return fail(settled.error());
+      }
+      Json req = {{"action", "save"},
+                  {"model", model},
+                  {"preference", pref},
+                  {"values", settled->value("values", Json::object())},
+                  {"name", name}};
+      auto r = c.tune_op(*pid, req);
+      if (!r.ok()) {
+        return fail(r.error());
+      }
+      std::printf("%s  %s\n", jget<std::string>(*r, "asset", "").c_str(),
+                  jget<std::string>(*r, "name", "").c_str());
+      return 0;
+    }
+    return usage();
+  }
   if (cmd == "gen") {
     // The Atlas's GENERATE NODES: listed; or one changed -- add <target>
     // <asset...> | link / unlink <node> <asset> | order <node> <asset...>
@@ -5862,12 +6313,25 @@ main(int argc, char** argv)
     return 0;
   }
   if (cmd == "prompt") {
-    if (args.size() < 3) {
+    if (args.size() < 2 || (args.size() < 3 && args[1] != "new")) {
       return usage();
     }
     auto pid = open_or_fail(c, args[0]);
     if (!pid.ok()) {
       return fail(pid.error());
+    }
+    if (args[1] == "new" || args[1] == "duplicate") {
+      auto from = args.size() > 2 ? AssetId::parse(args[2]) : std::nullopt;
+      if (args[1] == "duplicate" && !from) {
+        return usage();
+      }
+      auto a = args[1] == "new" ? c.new_prompt(*pid)
+                                : c.duplicate_prompt(*pid, *from);
+      if (!a.ok()) {
+        return fail(a.error());
+      }
+      std::cout << a->str() << "\n";
+      return 0;
     }
     if (args[1] == "add") {
       std::string name;
@@ -5987,6 +6451,7 @@ main(int argc, char** argv)
       return fail(pid.error());
     }
     GenerateImageRequest req;
+    req.run_on = run_on;
     req.project = *pid;
     if (auto st = prompt_arg(c, *pid, args[1], &req.prompt,
                              &req.prompt_asset);
@@ -6110,6 +6575,7 @@ main(int argc, char** argv)
       return fail(pid.error());
     }
     GenerateVideoRequest req;
+    req.run_on = run_on;
     req.project = *pid;
     int repeat = 1;
     if (auto st = prompt_arg(c, *pid, args[1], &req.prompt,
@@ -6260,6 +6726,7 @@ main(int argc, char** argv)
       return fail(pid.error());
     }
     GenerateAudioRequest req;
+    req.run_on = run_on;
     req.project = *pid;
     if (auto st = prompt_arg(c, *pid, args[1], &req.prompt,
                              &req.prompt_asset);
@@ -7429,6 +7896,10 @@ main(int argc, char** argv)
     // `download` to go on from; cancelled, deleted -- or, --cancel
     // alone, what a paused one left deleted.
     const bool discard = std::erase(args, std::string("--cancel")) > 0;
+    // A download PLANNED (download_plan): what it needs to run, its
+    // choices, extras and alternatives -- nothing downloaded.
+    const bool plan = std::erase(args, std::string("--plan")) > 0;
+    Controller::PlanAsk ask;
     double pause_after = -1;
     double cancel_after = -1;
     std::string from;  // a download source, "" the one chosen
@@ -7440,6 +7911,17 @@ main(int argc, char** argv)
                    args.begin() + static_cast<std::ptrdiff_t>(i) + 2);
       } else if (args[i] == "--from") {
         from = args[i + 1];
+        args.erase(args.begin() + static_cast<std::ptrdiff_t>(i),
+                   args.begin() + static_cast<std::ptrdiff_t>(i) + 2);
+      } else if (args[i] == "--choose" || args[i] == "--with") {
+        auto& into = args[i] == "--choose" ? ask.choose : ask.with;
+        std::string_view list = args[i + 1];
+        while (!list.empty()) {
+          const auto comma = list.find(',');
+          into.emplace_back(list.substr(0, comma));
+          list = comma == std::string_view::npos ? std::string_view()
+                                                 : list.substr(comma + 1);
+        }
         args.erase(args.begin() + static_cast<std::ptrdiff_t>(i),
                    args.begin() + static_cast<std::ptrdiff_t>(i) + 2);
       } else if (args[i] == "--pause-after" || args[i] == "--cancel-after") {
@@ -7458,6 +7940,13 @@ main(int argc, char** argv)
     std::string id = args[0];
     if (const auto* e = c.catalog().find(id); e && !e->versions.empty()) {
       id = c.version_in_use(*e)->id;
+    }
+    if (plan) {
+      ask.source = from;
+      ask.storage = storage;
+      const Json p = c.download_plan(id, ask);
+      std::cout << to_text(p, 2) << "\n";
+      return p.contains("error") ? 1 : 0;
     }
     // What is on disk of it now.
     const auto left = [&c, &id] {

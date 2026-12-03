@@ -91,6 +91,7 @@ enum SettingsPlace: Hashable, Sendable {
              String(localized: "Name generated assets"),
              String(localized: "Prompt Box"),
              String(localized: "Prompt history"),
+             String(localized: "Clip length"), String(localized: "Slider"),
              String(localized: "Pointing Device"),
              String(localized: "Scroll and zoom for"),
              String(localized: "Trackpad"), String(localized: "Mouse"),
@@ -161,6 +162,13 @@ enum SettingsPlace: Hashable, Sendable {
                 + model.interpolators.flatMap {
                     $0.options.map(TuningPanel.title)
                 }
+        case .page(.intro):
+            [String(localized: "Intro"), String(localized: "Replay Intro"),
+             String(localized: "Last Played"), String(localized: "Tour"),
+             String(localized: "Welcome")]
+        case .page(.support):
+            [String(localized: "Support Us"), String(localized: "GitHub"),
+             String(localized: "Star"), String(localized: "Online Resources")]
         case .page(.experimental):
             [String(localized: "Agent"), String(localized: "Procedural"),
              String(localized: "LoRA Trainer"), String(localized: "Training")]
@@ -179,6 +187,24 @@ enum SettingsPlace: Hashable, Sendable {
              String(localized: "Paired With"),
              String(localized: "Over RDMA"),
              String(localized: "Share by GPU"), String(localized: "Unpair")]
+        case .page(.server):
+            [String(localized: "MCP Server"),
+             String(localized: "Inference Provider"),
+             String(localized: "MCP"), String(localized: "API"),
+             String(localized: "Claude Code"), String(localized: "Codex"),
+             String(localized: "opencode"), String(localized: "OpenAI"),
+             String(localized: "Anthropic"), String(localized: "Ollama"),
+             String(localized: "Status"), String(localized: "Port"),
+             String(localized: "Local network"), String(localized: "Token"),
+             String(localized: "Ask before each step"),
+             String(localized: "Tools"),
+             String(localized: "Enhance prompts with"),
+             String(localized: "Default model"),
+             String(localized: "Any model name"),
+             String(localized: "Thinking"), String(localized: "Media"),
+             String(localized: "Keep what is made in"),
+             String(localized: "Connect a Harness"),
+             String(localized: "Each Model")]
         case .page(.storage):
             [String(localized: "Internal SSD"),
              String(localized: "External Drive"), String(localized: "Models"),

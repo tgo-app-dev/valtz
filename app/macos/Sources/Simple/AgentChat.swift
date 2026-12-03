@@ -20,7 +20,11 @@ struct AgentChat: View {
             HStack(alignment: .top, spacing: 8) {
                 AgentHoldNote(model: model)
                 Spacer(minLength: 0)
-                AgentChatClose(model: model)
+                // The Agent's screen is the chat alone: no way out of it
+                // but another tab of the navigation bar.
+                if model.screen != .agent {
+                    AgentChatClose(model: model)
+                }
             }
             .padding(.leading, 18)
             .padding(.trailing, 8)
@@ -38,6 +42,95 @@ struct AgentChat: View {
         .onGeometryChange(for: CGRect.self) {
             $0.frame(in: .global)
         } action: { model.agentChatFrame = $0 }
+    }
+}
+
+/// THE AGENT'S SCREEN (the navigation bar's Agent tab, while Settings ›
+/// Experimental has the Agent on and it has a model to think with): the
+/// Prompt Editor's chat -- its tabs down the card's left, the
+/// conversation, the status row, the input -- as a page of its own,
+/// hanging from the title bar as the Prompt Editor's card hangs from its
+/// toolbar (square, no shadow over it), with no stage, no toolbar of
+/// targets and settings, no (x) to leave it (another tab does). While a
+/// session works and the stage has what it works on, a small preview of
+/// it at the top left, as the Prompt Editor shows it. "This page", "this
+/// layer" are where the person was in the editor as it opened
+/// (AppModel.enterAgentScreen).
+struct AgentScreen: View {
+    @Bindable var model: AppModel
+    @State private var area: CGRect = .null
+
+    /// Its card's widest: a long reply read at a line's length.
+    static let maxWidth: CGFloat = 900
+    /// The preview's least width, the card narrowing for it.
+    static let previewMin: CGFloat = 180
+
+    /// A session at work on what the stage shows.
+    private var previewing: Bool {
+        guard let a = model.agent, !a.ended, a.state != "done",
+              a.state != "failed" else { return false }
+        return model.stageVisible
+    }
+
+    var body: some View {
+        GeometryReader { geo in
+            let preview = previewing
+            // Room for its tabs at the card's left -- and, previewing, for
+            // the small stage left of them.
+            let margin: CGFloat = 40
+            let side = preview
+                ? Self.previewMin + SimpleView.smallInset + 12 : 0
+            let room = geo.size.width - 2 * margin - PromptTabRail.outset
+                - 2 * side
+            let card = max(min(room, Self.maxWidth),
+                           min(geo.size.width - 2 * margin
+                                   - PromptTabRail.outset,
+                               SimpleView.columnWidth))
+            ZStack(alignment: .topLeading) {
+                ComposerStack(model: model,
+                              maxPromptHeight: geo.size.height / 2,
+                              immersive: true, cardWidth: card)
+                    .frame(width: card)
+                    .frame(maxHeight: .infinity, alignment: .top)
+                    .padding(.bottom, 26)
+                    .frame(width: geo.size.width)
+                    .offset(x: PromptTabRail.outset / 2)
+                if preview {
+                    let left = (geo.size.width - card) / 2
+                        - PromptTabRail.outset / 2 - PromptTabRail.outset
+                        - SimpleView.smallInset - 12
+                    let aspect = max(0.2, model.stage.layoutAspect)
+                    let w = max(72, min(left, 320,
+                                        geo.size.height * 0.4 * aspect))
+                    let bar = model.stageHasTransport ? SimpleView.smallBar
+                                                      : 0
+                    Color.clear
+                        .frame(width: w, height: w / aspect + bar)
+                        .anchorPreference(key: StageSlotKey.self,
+                                          value: .bounds) { $0 }
+                        .padding(.leading, SimpleView.smallInset)
+                        .padding(.top, SimpleView.smallInset)
+                        .transition(.opacity)
+                }
+            }
+        }
+        .backgroundPreferenceValue(StageSlotKey.self) { slot in
+            GeometryReader { proxy in
+                if let slot, previewing {
+                    let r = proxy[slot]
+                    ResultStage(model: model, area: area, small: true)
+                        .frame(width: r.width, height: r.height)
+                        .offset(x: r.minX, y: r.minY)
+                        .transition(.opacity)
+                }
+            }
+        }
+        .animation(AppModel.motion, value: previewing)
+        .onGeometryChange(for: CGRect.self) {
+            $0.frame(in: .global)
+        } action: { area = $0 }
+        // Hung from the title bar: nothing of its shadow above it.
+        .clipped()
     }
 }
 

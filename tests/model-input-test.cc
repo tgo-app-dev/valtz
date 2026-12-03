@@ -640,6 +640,60 @@ TEST(model_input, camera_raw_is_developed_upright)
   CHECK(sum / f.size() > 0.05 && sum / f.size() < 0.95);
 }
 
+// A clip's edges cut off before the picture is placed: a green 16x16
+// picture with its top quarter and left half clipped, on its own canvas
+// over blue padding -- the padding where it was cut, the rest green where
+// it was. Held to a pixel each way; keyed on its own track.
+TEST(model_input, a_clip_cuts_the_pictures_edges)
+{
+  auto dir = test::temp_dir("model-input-clip");
+  const auto p = dir / "green.png";
+  REQUIRE(write_image(p, 16, 16, std::vector<Px>(256, kGreen),
+                      CFSTR("public.png")));
+  media::Crop c;
+  c.content = {16, 16};
+  c.clip = {0.25, 0, 0, 0.5};
+  c.pad = {0, 0, 1, 1};
+  CHECK(!c.identity());
+  std::vector<std::uint8_t> out(3 * 16 * 16, 7);
+  REQUIRE_OK(media::decode_planar(p, {16, 16}, 3, media::Fit::Crop, {},
+                                  media::Sample::U8, out.data(), out.size(),
+                                  media::Space::Srgb, c));
+  auto px = [&](int x, int y, int ch) {
+    return int(out[ch * 256 + y * 16 + x]);
+  };
+  CHECK(near(px(12, 10, 1), 255) && near(px(12, 10, 2), 0));  // kept
+  CHECK(near(px(4, 10, 2), 255) && near(px(4, 10, 1), 0));    // left cut
+  CHECK(near(px(12, 1, 2), 255) && near(px(12, 1, 1), 0));    // top cut
+
+  // Read and written; a pixel left each way at most.
+  const auto back = media::crop_from_json(media::to_json(c));
+  CHECK(back.clip == c.clip);
+  const auto held = media::held_clip({0.7, 0, 0.7, 0}, 16, 16);
+  CHECK(std::fabs(held[0] + held[2] - 15.0 / 16) < 1e-9);
+  CHECK(std::fabs(held[0] - held[2]) < 1e-9);
+  const auto pl = media::crop_placement(c, 16, 16);
+  CHECK(pl.clipped && pl.clip_x == 8 && pl.clip_y == 0 &&
+        pl.clip_w == 8 && pl.clip_h == 12);
+
+  // A clip's own track, apart from the placement's and the turn's.
+  media::KeyedCrop k;
+  k.place.keys.push_back({0, media::Crop{.content = {16, 16}}});
+  k.turn.keys.push_back({0, {}});
+  k.edge.keys.push_back({0, media::Clip{{0, 0, 0, 0}}});
+  k.edge.keys.push_back({10, media::Clip{{0.5, 0, 0, 0}}});
+  k.rate = k.place.rate = k.turn.rate = k.edge.rate = {24, 1};
+  CHECK(std::fabs(k.at(5).clip[0] - 0.25) < 1e-12);
+  const auto j = media::to_json(k);
+  CHECK(j.contains("clip_keys") && j["clip_keys"].size() == 2);
+  const auto k2 = media::keyed_crop_from_json(j);
+  CHECK(k2.edge == k.edge);
+  // A still's flat crop: its clip read as the clip track.
+  const auto flat = media::keyed_crop_from_json(media::to_json(c));
+  CHECK(flat.at(0).clip == c.clip);
+  CHECK(flat.place.keys.front().value.clip == (std::array<double, 4>{}));
+}
+
 // The crop is made real in the decode, after the adjustments: an all-
 // green 16x16 picture at half its size on its canvas, offset a quarter
 // left, over blue padding, comes out with the padding round it -- the

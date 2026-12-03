@@ -95,6 +95,13 @@ struct TimelineRow: Equatable, Identifiable {
     /// spans, merged; its layers' ids, bottom first.
     var union: [Range<Int>] = []
     var members: [String] = []
+    /// A MASK of the layer below it; the bottom layer (none below it to
+    /// mask); showing a composition (decomposed from its menu); placed
+    /// (what it shows is set by a drop on its header).
+    var mask = false
+    var bottom = false
+    var composite = false
+    var placed = false
 
     var isFolder: Bool { kind == .folder }
     /// Set in under a folder's header.
@@ -155,13 +162,26 @@ struct TimelineModel: Equatable {
     /// selects, folds and scrubs; nothing is moved, cut, named, shown,
     /// hidden, joined or dropped.
     var readOnly = false
+    /// The headers' column (AppModel.timelineNameWidth).
+    var nameWidth: CGFloat = 168
+    /// The title bar's search for layer names: the rows it found, lit, and
+    /// the current one -- brighter, scrolled into sight.
+    var found: Set<String> = []
+    var foundCurrent: String?
+    /// Nothing on the stage has layers -- a flat picture viewed, nothing
+    /// at all: said in the card.
+    var empty = false
+    /// A still's page shown (from 0), as its headers' menus name it; the
+    /// two layers selected can be merged.
+    var page = 0
+    var mergeable = false
 }
 
 extension AppModel {
     /// What the timeline shows: the active composition when it is on the
     /// stage and runs in time -- a timeline, or a still with pages.
     var timelineAsset: AssetDTO? {
-        guard let s = stageStack, s.isTimeline || s.isPaged,
+        guard let s = stageStack, s.isComposition,
               activeComposition?.id == s.id else { return nil }
         return s
     }
@@ -177,7 +197,7 @@ extension AppModel {
     func scissorsKey(_ e: NSEvent) -> Bool {
         guard timelineOpen, fleetServing == nil, let w = e.window,
               !(w is NSPanel), editorWindow == nil || w === editorWindow,
-              let a = timelineAsset, !a.isPaged else { return false }
+              let a = timelineAsset, !a.isStill else { return false }
         let fr = w.firstResponder
         if fr is NSText || fr is NSTableView || fr is NSOutlineView
             || fr is NSCollectionView || fr is NSControl { return false }
@@ -242,7 +262,7 @@ extension AppModel {
     /// Its switch is offered beside the prompt.
     /// Not while VIEW ONLY: its wish kept for after (setViewOnly).
     var timelineAvailable: Bool {
-        !promptImmersive && !viewOnly && timelineAsset != nil
+        !promptImmersive && !viewOnly
             // A voice-over's take: its card, and Stop, stay in sight.
             && !voiceOverRecording
     }
@@ -255,8 +275,7 @@ extension AppModel {
     /// the prompt swapped in while it goes (its text view took the
     /// keyboard on the way out).
     var composerShowsTimeline: Bool {
-        timelineOpen || (viewOnly && timelineWanted && !promptImmersive
-                         && timelineAsset != nil)
+        timelineOpen || (viewOnly && timelineWanted && !promptImmersive)
     }
 
     /// The timeline in the prompt's place, or the prompt back: the
@@ -324,9 +343,22 @@ extension AppModel {
     }
 
     var timelineModel: TimelineModel {
-        guard let a = timelineAsset else { return TimelineModel() }
+        guard let a = timelineAsset else {
+            var m = TimelineModel()
+            m.empty = true
+            m.nameWidth = timelineNameWidth
+            m.readOnly = true
+            return m
+        }
         var m = timelineLayout(a)
-        m.playhead = a.isPaged ? stagePage : videoFrame
+        m.nameWidth = timelineNameWidth
+        if searchTarget == .layers, !searchMatches.isEmpty {
+            m.found = searchMatchSet
+            m.foundCurrent = searchCurrentId
+        }
+        m.playhead = a.isStill ? stagePage : videoFrame
+        m.page = stagePage
+        m.mergeable = mergeProblem == nil
         // None selected (⌘D): no row lit.
         m.selected = layerNoneSelected ? TimelineModel.noLayer : activeLayer
         if selectedLayers.count > 1 { m.chosen = selectedLayers }
@@ -356,8 +388,8 @@ extension AppModel {
             return memo.model
         }
         var m = TimelineModel()
-        m.paged = a.isPaged
-        m.rate = a.isPaged ? FrameRate(num: 1, den: 1) : stageFrameRate
+        m.paged = a.isStill
+        m.rate = a.isStill ? FrameRate(num: 1, den: 1) : stageFrameRate
         let fps = m.rate.fps
         // Each layer's modifiers, found once (each layer's tracks scanned
         // them all).
@@ -379,7 +411,11 @@ extension AppModel {
                                 keys: [], cuttable: false)
             r.locked = l.locked
             r.separator = l.trackSeparator
-            if a.isPaged {
+            r.mask = l.mask
+            r.bottom = isBottomLayer(l.id)
+            r.composite = showsComposition(l)
+            r.placed = isPlacedLayer(l.id)
+            if a.isStill {
                 let span = a.pageSpan(of: l)
                 r.start = span?.lowerBound ?? 0
                 r.end = span.map { $0.upperBound + 1 } ?? 0
@@ -424,13 +460,13 @@ extension AppModel {
             for (f, w) in Self.keyWays(tracks, dots: dots) {
                 r.ways[r.start + f] = w
             }
-            r.cuttable = !a.isPaged && Self.cuttable(src)
+            r.cuttable = !a.isStill && Self.cuttable(src)
             r.stretchable = a.kind != "audio"
                 && [.picture, .markup, .still].contains(r.kind)
             // A timed source at one speed: its edges drag its marks, as
             // far as its content holds -- a frame of the timeline is
             // `speed / fps` of its seconds.
-            if !a.isPaged, let sp = spans[l.id], sp.timed,
+            if !a.isStill, let sp = spans[l.id], sp.timed,
                let lo = sp.contentIn, let hi = sp.contentOut,
                let speed = sp.speed, speed > 0,
                [.clip, .sound, .composition].contains(r.kind) {
@@ -445,7 +481,7 @@ extension AppModel {
             latest = max(latest, r.end ?? r.start)
             m.rows.append(r)
         }
-        if a.isPaged {
+        if a.isStill {
             m.frames = a.pageCount
         } else {
             m.frames = max(1, a.timeline ?? a.length ?? latest)
@@ -453,7 +489,7 @@ extension AppModel {
         m.rows = timelineFolders(m.rows, frames: m.frames,
                                  folders: a.layerFolders ?? [])
         // A timeline's only (a still's pages have none).
-        if !a.isPaged {
+        if !a.isStill {
             m.transitions = (a.transitions ?? []).map {
                 TimelineTransition(from: $0.from, to: $0.to, kind: $0.kind)
             }
@@ -625,12 +661,12 @@ extension AppModel {
         var t: [[TrackKey]?]
         if layer == active && keyedStage {
             t = [keys(clipAdjustKeys), keys(clipCropKeys.place),
-                 keys(clipCropKeys.turn)]
+                 keys(clipCropKeys.turn), keys(clipCropKeys.edge)]
             if clipOnStage { t += [keys(layerSpeed), keys(layerSound)] }
         } else {
             let crop = AssetDTO.cropKeys(modifier("crop"))
             t = [keys(AssetDTO.adjustKeys(modifier("adjust"))),
-                 keys(crop.place), keys(crop.turn),
+                 keys(crop.place), keys(crop.turn), keys(crop.edge),
                  keys(AssetDTO.speedKeys(modifier("speed"))),
                  keys(AssetDTO.soundKeys(modifier("audio")))]
         }
@@ -674,7 +710,7 @@ extension AppModel {
         // the stage -- left as the timeline is moved: the composition it
         // is back on the stage, there.
         if temporaryPreviewOnStage { endTemporaryPreview() }
-        if timelineAsset?.isPaged == true {
+        if timelineAsset?.isStill == true {
             goToPage(n)
         } else {
             seekVideo(to: n)
@@ -897,7 +933,6 @@ struct TimelineCard: View {
     @State private var peaks: [String: AudioWaveform.TimedPeaks] = [:]
 
     static let transportHeight: CGFloat = 48
-    static let sideWidth: CGFloat = 20
     static let radius: CGFloat = 20
 
     /// Its height with `rows` rows in view.
@@ -912,22 +947,28 @@ struct TimelineCard: View {
         let shape = RoundedRectangle(cornerRadius: Self.radius,
                                      style: .continuous)
         VStack(spacing: 0) {
-            HStack(spacing: 0) {
-                TimelineCanvas(model: m, peaks: peaks, actions: actions(m))
-                    .accessibilityLabel(Text("Timeline"))
-                Rectangle()
-                    .fill(Color(nsColor: .separatorColor))
-                    .frame(width: 0.5)
-                rowButtons
-                    .frame(width: Self.sideWidth)
-            }
-            .frame(height: TimelineNSView.rulerHeight
-                   + CGFloat(model.timelineRows) * TimelineNSView.rowHeight)
-            .overlay(alignment: .topLeading) {
-                corner(m)
-                    .frame(width: TimelineNSView.nameWidth,
-                           height: TimelineNSView.rulerHeight)
-            }
+            TimelineCanvas(model: m, peaks: peaks, actions: actions(m))
+                .accessibilityLabel(Text("Timeline"))
+                .frame(height: TimelineNSView.rulerHeight
+                       + CGFloat(model.timelineRows)
+                           * TimelineNSView.rowHeight)
+                .overlay(alignment: .topLeading) {
+                    corner(m)
+                        .frame(width: m.nameWidth,
+                               height: TimelineNSView.rulerHeight)
+                }
+                // Nothing on the stage has layers: said, where its rows
+                // would be.
+                .overlay {
+                    if m.empty {
+                        Text("Nothing on the stage has layers: a composition, a still or a sound made active shows its layers here.")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 30)
+                            .allowsHitTesting(false)
+                    }
+                }
             Rectangle()
                 .fill(Color(nsColor: .separatorColor))
                 .frame(height: 0.5)
@@ -938,8 +979,8 @@ struct TimelineCard: View {
         .background(shape.fill(Color(nsColor: .textBackgroundColor)))
         .overlay(shape.strokeBorder(Color.primary.opacity(0.08),
                                     lineWidth: 0.5))
-        // Its TOP EDGE dragged: the rows in view, a whole row at a time,
-        // as the buttons on its right step them (up: more).
+        // Its TOP EDGE dragged: the rows in view, a whole row at a time
+        // (up: more).
         .overlay(alignment: .top) {
             TimelineHeightHandle(
                 rows: model.timelineRows,
@@ -1019,12 +1060,38 @@ struct TimelineCard: View {
             dropAsset: { model.dropOnTimeline(asset: $0, above: $1, at: $2) },
             dropFiles: {
                 model.dropFilesOnTimeline($0, above: $1, at: $2)
-            })
+            },
+            setMask: { model.setLayerMask($0, $1) },
+            decompose: { model.decomposeLayer($0) },
+            merge: { model.mergeSelectedLayers() },
+            setPages: { model.setLayerPages($0, $1) },
+            setSource: { model.setLayerSource($0, asset: $1) },
+            setSourceFile: { model.setLayerSource($0, from: $1) },
+            setNameWidth: { model.setTimelineNameWidth($0) })
     }
 
-    /// The scissors, then zoom out, in and to the whole timeline.
+    /// The scissors, then zoom out, in and to the whole timeline -- a
+    /// still's pages added and removed where the scissors are (pages are
+    /// not cut).
     private func corner(_ m: TimelineModel) -> some View {
         HStack(spacing: 0) {
+            if m.paged {
+                TimelineTool(symbol: "", on: false,
+                             drawn: AnyView(PageGlyph(adds: true)),
+                             help: model.stagePages > 1
+                                 ? "Add a page after this one: layers running across it continue there"
+                                 : "Add a page: the picture becomes a page, and layers on it continue on the next") {
+                    model.addPage()
+                }
+                .disabled(m.readOnly || model.isGenerating)
+                TimelineTool(symbol: "", on: false,
+                             drawn: AnyView(PageGlyph(adds: false)),
+                             help: "Remove this page, and the layers only it has") {
+                    model.removePage()
+                }
+                .disabled(m.readOnly || model.isGenerating
+                          || model.stagePages < 2)
+            } else {
             TimelineTool(symbol: "scissors", on: model.timelineCutting,
                          help: m.paged
                              ? "Pages cannot be cut: the scissors cut clips and sounds"
@@ -1034,9 +1101,14 @@ struct TimelineCard: View {
                 model.timelineCutting.toggle()
             }
             .shortcutHint("S")
+            .tourTarget("timeline.scissors")
             .disabled(m.paged || m.readOnly)
-            // The TRACK VIEW: the layers laid in tracks, as a traditional
-            // editor shows them -- or a row each again.
+            }
+            Spacer(minLength: 4)
+            // How the timeline is SHOWN, changing nothing in the project:
+            // the track view, then the zoom. The TRACK VIEW: the layers
+            // laid in tracks, as a traditional editor shows them -- or a
+            // row each again.
             TimelineTool(symbol: "rectangle.compress.vertical",
                          on: model.timelineTracks,
                          help: model.timelineTracks
@@ -1046,7 +1118,7 @@ struct TimelineCard: View {
                     model.timelineTracks.toggle()
                 }
             }
-            Spacer(minLength: 4)
+            .tourTarget("timeline.tracks")
             TimelineTool(symbol: "minus.magnifyingglass", on: false,
                          help: "Zoom out") {
                 model.zoomTimeline(to: model.timelineZoom / 1.6)
@@ -1056,6 +1128,7 @@ struct TimelineCard: View {
                          help: "Zoom in") {
                 model.zoomTimeline(to: model.timelineZoom * 1.6)
             }
+            .tourTarget("timeline.zoomin")
             TimelineTool(symbol: "arrow.left.and.right", on: false,
                          help: "The whole timeline") {
                 model.zoomTimeline(to: 1)
@@ -1065,56 +1138,22 @@ struct TimelineCard: View {
         .padding(.horizontal, 6)
     }
 
-    /// One row more, one fewer: narrow and tall -- each half the side's
-    /// height -- to be found at once.
-    private var rowButtons: some View {
-        VStack(spacing: 3) {
-            RowStepButton(symbol: "chevron.up", help: "One more row",
-                          outward: .top) {
-                model.timelineRows(by: 1)
-            }
-            .disabled(model.timelineRows
-                      >= AppModel.timelineRowRange.upperBound)
-            RowStepButton(symbol: "chevron.down", help: "One row fewer",
-                          outward: .bottom) {
-                model.timelineRows(by: -1)
-            }
-            .disabled(model.timelineRows
-                      <= AppModel.timelineRowRange.lowerBound)
-        }
-        .padding(.vertical, 4)
-        .padding(.horizontal, 3)
-        .frame(maxHeight: .infinity)
-    }
-
-    /// The transport -- |< and >| from event to event -- with where the
-    /// player is on its left and the timeline's length on its right, in
-    /// the composition's own frames (a still's pages).
+    /// The transport -- |< and >| from event to event -- the layer
+    /// tools on its left, and on its right where the player is over the
+    /// timeline's length, "00:00:01:12 / 00:00:05:00", in the
+    /// composition's own frames (a still's "Page 2 of 4"). Both on the
+    /// right: beside the six tools a narrow window had no room for it.
     private func transport(_ m: TimelineModel) -> some View {
         let r = model.videoRate
         let timed = !m.paged
         return ZStack {
             HStack(spacing: 2) {
-                // A blank layer on top; the selected one gone -- as the
-                // Layers section does.
-                TimelineTool(symbol: "rectangle.stack.badge.plus", on: false,
-                             help: "Add a blank layer on top") {
-                    model.addLayer()
-                }
-                .disabled(m.readOnly)
-                TimelineTool(symbol: "rectangle.stack.badge.minus", on: false,
-                             help: "Remove the selected layer") {
-                    model.removeLayer(model.activeLayer)
-                }
-                .disabled(!model.canRemoveLayer(model.activeLayer)
-                          || m.readOnly)
-                Text(verbatim: place(m.playhead, m))
+                layerTools(m)
+                Spacer(minLength: 8)
+                position(m)
                     .font(.callout.monospacedDigit())
-                    .padding(.leading, 10)
-                Spacer()
-                Text(verbatim: length(m))
-                    .font(.callout.monospacedDigit())
-                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .fixedSize()
             }
             .padding(.leading, 10)
             .padding(.trailing, 18)
@@ -1157,6 +1196,7 @@ struct TimelineCard: View {
                     model.playVideo(rate: 1)
                 }
                 .shortcutHint(String(localized: "Space"))
+                .tourTarget("timeline.play")
                 .disabled(!timed)
                 TransportButton(symbol: "forward.fill", help: "Fast forward",
                                 on: r > 1, action: model.fastForward)
@@ -1172,16 +1212,84 @@ struct TimelineCard: View {
         .controlSize(.small)
     }
 
-    /// "00:00:01:12" -- a still's "Page 2".
-    private func place(_ n: Int, _ m: TimelineModel) -> String {
-        m.paged ? String(localized: "Page \(String(n + 1))")
-                : m.rate.timecode(n)
+    /// What the Layers section had beside add and remove: two layers
+    /// merged, the selected put in a folder, the selected a mask of the
+    /// one below, the layers captured as an asset.
+    @ViewBuilder
+    private func layerTools(_ m: TimelineModel) -> some View {
+        let none = model.layerNoneSelected
+        let stack = model.stageStack?.layerStack ?? []
+        let isMask = stack.first { $0.id == model.activeLayer }?.mask == true
+        TimelineTool(symbol: "", on: false, drawn: AnyView(MergeGlyph()),
+                     help: model.mergeProblem.map { LocalizedStringKey($0) }
+                        ?? "Merge the two selected layers into one (⌘-click to select a second)") {
+            model.mergeSelectedLayers()
+        }
+        .disabled(model.mergeProblem != nil || m.readOnly
+                  || model.isGenerating)
+        // Not a picture of the frame (the stage's Grab Frame has the
+        // camera): the layers CAPTURED into a new asset, as they are --
+        // pinned, layers again once dragged back onto the stage.
+        Menu {
+            Button("Capture and Flatten All Layers into a New Asset") {
+                model.captureStage(selectedOnly: false)
+            }
+            Button("Capture and Flatten Selected Layers into a New Asset") {
+                model.captureStage(selectedOnly: true)
+            }
+            .disabled(model.selectedLayers.isEmpty)
+        } label: {
+            // A menu's label is drawn as an image alone: the glyph made
+            // one, a template the menu tints.
+            Image(nsImage: CaptureGlyph.image)
+                .frame(width: 24, height: 22)
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .disabled(m.readOnly || model.isGenerating)
+        .help("Capture the layers and flatten them into a new asset: what they show and their looks, as they are now. Dragged back onto the stage, they are layers to edit again.")
+        TimelineTool(symbol: "", on: isMask, drawn: AnyView(MaskGlyph()),
+                     help: isMask
+                        ? "Release the mask: a layer again"
+                        : "Use as the mask of the layer below: it shows where this layer is bright") {
+            model.setLayerMask(model.activeLayer, !isMask)
+        }
+        .disabled(none || model.isBottomLayer(model.activeLayer)
+                  || m.readOnly || model.isGenerating)
+        TimelineTool(symbol: "folder", on: false,
+                     help: "Put the selected layers in a folder (⌘-click to select several)") {
+            model.groupSelectedLayers()
+        }
+        .disabled(none || m.readOnly || model.isGenerating)
+        // Last, as Photoshop has them: a blank layer on top, the selected
+        // one gone.
+        TimelineTool(symbol: "plus.square", on: false,
+                     help: "Add a blank layer on top") {
+            model.addLayer()
+        }
+        .disabled(m.readOnly)
+        TimelineTool(symbol: "trash", on: false,
+                     help: "Remove the selected layer") {
+            model.removeLayer(model.activeLayer)
+        }
+        .disabled(!model.canRemoveLayer(model.activeLayer)
+                  || m.readOnly || model.layerNoneSelected)
     }
 
-    /// "00:00:05:00" -- a still's "4 pages".
-    private func length(_ m: TimelineModel) -> String {
-        m.paged ? String(localized: "\(String(m.frames)) pages")
-                : m.rate.timecode(m.frames)
+    /// "00:00:01:12 / 00:00:05:00", the length in grey -- a still's
+    /// "Page 2 of 4".
+    @ViewBuilder
+    private func position(_ m: TimelineModel) -> some View {
+        if m.paged {
+            Text("Page \(String(m.playhead + 1)) of \(String(m.frames))")
+        } else {
+            HStack(spacing: 0) {
+                Text(verbatim: m.rate.timecode(m.playhead))
+                Text(verbatim: " / " + m.rate.timecode(m.frames))
+                    .foregroundStyle(.secondary)
+            }
+        }
     }
 }
 
@@ -1251,6 +1359,8 @@ struct TimelineSwitch: View {
 private struct TimelineTool: View {
     let symbol: String
     let on: Bool
+    /// Drawn in the symbol's place: a glyph SF Symbols has not.
+    var drawn: AnyView? = nil
     let help: LocalizedStringKey
     let action: () -> Void
     @State private var hovering = false
@@ -1258,7 +1368,9 @@ private struct TimelineTool: View {
 
     var body: some View {
         Button(action: action) {
-            Image(systemName: symbol)
+            Group {
+                if let drawn { drawn } else { Image(systemName: symbol) }
+            }
                 .font(.system(size: 12))
                 .frame(width: 24, height: 22)
                 .background(RoundedRectangle(cornerRadius: 5).fill(
@@ -1277,42 +1389,125 @@ private struct TimelineTool: View {
     }
 }
 
-/// A row button of the timeline's side: as tall as its half of it.
-/// One of the timeline's row buttons. No shade at rest; hovered, a shade
-/// whole where the two buttons meet and fading out to its OUTER edge (the
-/// up button's top, the down button's bottom) -- so the card's large
-/// round corner, which clips the top one, cuts nothing that shows.
-private struct RowStepButton: View {
-    let symbol: String
-    let help: LocalizedStringKey
-    let outward: VerticalEdge
-    let action: () -> Void
-    @State private var hovering = false
-    @Environment(\.isEnabled) private var enabled
+/// A page added or removed: a portrait page, its bottom right corner
+/// lifted, a + or a − on it.
+private struct PageGlyph: View {
+    let adds: Bool
 
     var body: some View {
-        Button(action: action) {
-            Image(systemName: symbol)
-                .font(.system(size: 10, weight: .semibold))
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background {
-                    if hovering && enabled {
-                        LinearGradient(
-                            colors: [Color.primary.opacity(0),
-                                     Color.primary.opacity(0.14)],
-                            startPoint: outward == .top ? .top : .bottom,
-                            endPoint: outward == .top ? .bottom : .top)
-                    }
-                }
-                .contentShape(Rectangle())
+        Canvas { c, _ in
+            let l: CGFloat = 2.5, t: CGFloat = 1, r: CGFloat = 12.5
+            let b: CGFloat = 15, curl: CGFloat = 4
+            var page = Path()
+            page.move(to: CGPoint(x: l, y: t))
+            page.addLine(to: CGPoint(x: r, y: t))
+            page.addLine(to: CGPoint(x: r, y: b - curl))
+            page.addLine(to: CGPoint(x: r - curl, y: b))
+            page.addLine(to: CGPoint(x: l, y: b))
+            page.closeSubpath()
+            let line = StrokeStyle(lineWidth: 1.2, lineCap: .round,
+                                   lineJoin: .round)
+            c.stroke(page, with: .foreground, style: line)
+            // The corner turned up: its back, folded over the page.
+            var flap = Path()
+            flap.move(to: CGPoint(x: r, y: b - curl))
+            flap.addLine(to: CGPoint(x: r - curl + 0.5, y: b - curl + 0.5))
+            flap.addLine(to: CGPoint(x: r - curl, y: b))
+            flap.closeSubpath()
+            c.fill(flap, with: .foreground)
+            c.stroke(flap, with: .foreground, style: line)
+            var mark = Path()
+            let mid = CGPoint(x: (l + r) / 2, y: 6.75)
+            mark.move(to: CGPoint(x: mid.x - 2.75, y: mid.y))
+            mark.addLine(to: CGPoint(x: mid.x + 2.75, y: mid.y))
+            if adds {
+                mark.move(to: CGPoint(x: mid.x, y: mid.y - 2.75))
+                mark.addLine(to: CGPoint(x: mid.x, y: mid.y + 2.75))
+            }
+            c.stroke(mark, with: .foreground,
+                     style: StrokeStyle(lineWidth: 1.3, lineCap: .round))
         }
-        .buttonStyle(.plain)
-        .foregroundStyle(enabled ? Color.primary : Color.secondary)
-        .opacity(enabled ? 1 : 0.5)
-        .help(help)
-        .accessibilityLabel(Text(help))
-        .onHover { hovering = $0 }
+        .frame(width: 15, height: 16)
     }
+}
+
+/// Photoshop's layer mask: a rectangle with a round hole in it. SF
+/// Symbols has only a square one (circle.square).
+private struct MaskGlyph: View {
+    var body: some View {
+        RoundedRectangle(cornerRadius: 2)
+            .subtracting(Path(ellipseIn:
+                CGRect(x: 4, y: 2, width: 7, height: 7)))
+            .frame(width: 15, height: 11)
+    }
+}
+
+/// Merge Down: two pages lying one over the other, drawn in an oblique
+/// projection, an arrow from the upper into the lower.
+private struct MergeGlyph: View {
+    var body: some View {
+        Canvas { c, _ in MergeGlyph.draw(in: &c) }
+            .frame(width: 16, height: 16)
+    }
+
+    /// The glyph in a 16 x 16 box: the upper page an outline, the lower
+    /// one filled.
+    static func draw(in c: inout GraphicsContext) {
+        func page(_ y: CGFloat) -> Path {
+            var p = Path()
+            p.move(to: CGPoint(x: 4.5, y: y))
+            p.addLine(to: CGPoint(x: 15.25, y: y))
+            p.addLine(to: CGPoint(x: 11.5, y: y + 4))
+            p.addLine(to: CGPoint(x: 0.75, y: y + 4))
+            p.closeSubpath()
+            return p
+        }
+        c.stroke(page(0.75), with: .foreground,
+                 style: StrokeStyle(lineWidth: 1.2, lineJoin: .round))
+        c.fill(page(11.25), with: .foreground)
+        var shaft = Path()
+        shaft.move(to: CGPoint(x: 8, y: 6.25))
+        shaft.addLine(to: CGPoint(x: 8, y: 8))
+        c.stroke(shaft, with: .foreground, lineWidth: 1.4)
+        var head = Path()
+        head.move(to: CGPoint(x: 5.25, y: 7.5))
+        head.addLine(to: CGPoint(x: 10.75, y: 7.5))
+        head.addLine(to: CGPoint(x: 8, y: 10.25))
+        head.closeSubpath()
+        c.fill(head, with: .foreground)
+    }
+}
+
+/// Capture: the merge glyph's right half -- the pages and the arrow
+/// going down into them -- and a + beside it: something new made of the
+/// layers.
+private struct CaptureGlyph: View {
+    var body: some View {
+        Canvas { c, _ in
+            var half = c
+            half.clip(to: Path(CGRect(x: 0, y: 0, width: 9, height: 16)))
+            half.translateBy(x: -7, y: 0)
+            MergeGlyph.draw(in: &half)
+            var plus = Path()
+            plus.move(to: CGPoint(x: 12, y: 8))
+            plus.addLine(to: CGPoint(x: 17, y: 8))
+            plus.move(to: CGPoint(x: 14.5, y: 5.5))
+            plus.addLine(to: CGPoint(x: 14.5, y: 10.5))
+            c.stroke(plus, with: .foreground,
+                     style: StrokeStyle(lineWidth: 1.4, lineCap: .round))
+        }
+        .frame(width: 18, height: 16)
+    }
+
+    /// The glyph as a template image, drawn once.
+    @MainActor static let image: NSImage = {
+        let r = ImageRenderer(content: CaptureGlyph()
+            .foregroundStyle(Color.black))
+        r.scale = 2
+        let img = r.nsImage ?? NSImage(size: NSSize(width: 18, height: 16))
+        img.isTemplate = true
+        return img
+    }()
 }
 
 /// The timeline's top edge as a handle: the up-and-down cursor over it, a
@@ -1545,6 +1740,18 @@ struct TimelineActions {
     var renameFolder: (String, String) -> Void = { _, _ in }
     var dropAsset: (String, String?, Int) -> Bool = { _, _, _ in false }
     var dropFiles: ([URL], String?, Int) -> Bool = { _, _, _ in false }
+    /// The Layers section's, ported: a layer the mask of the one below
+    /// or not; a composition's layers in its place; the two selected
+    /// merged; on which of a still's pages; what it shows -- an asset, a
+    /// file -- dropped on its header.
+    var setMask: (String, Bool) -> Void = { _, _ in }
+    var decompose: (String) -> Void = { _ in }
+    var merge: () -> Void = {}
+    var setPages: (String, AppModel.LayerPages) -> Void = { _, _ in }
+    var setSource: (String, String) -> Void = { _, _ in }
+    var setSourceFile: (String, URL) -> Void = { _, _ in }
+    /// The headers' column dragged at its edge.
+    var setNameWidth: (CGFloat) -> Void = { _ in }
 }
 
 struct TimelineCanvas: NSViewRepresentable {
@@ -1572,7 +1779,13 @@ struct TimelineCanvas: NSViewRepresentable {
 /// they were dropped.
 @MainActor
 final class TimelineNSView: NSView {
-    static let nameWidth: CGFloat = 168
+    /// The headers' column's width at first; dragged wider or narrower
+    /// at its edge (TimelineModel.nameWidth, AppModel.timelineNameWidth):
+    /// longer names, or more of the time.
+    static let defaultNameWidth: CGFloat = 168
+    static let nameWidthRange: ClosedRange<CGFloat> = 120...420
+    /// The headers' column, as the model has it.
+    var nameWidth: CGFloat { model.nameWidth }
     static let rulerHeight: CGFloat = 26
     static let rowHeight: CGFloat = 22
     /// A key's dot, across: where a frame's cell is narrower, the key is
@@ -1638,6 +1851,8 @@ final class TimelineNSView: NSView {
         /// A header pressed -- a layer's, or a folder's with its layers
         /// -- `moving` once it has gone 3 points, to `spot`.
         case reorder(row: Int, downY: CGFloat, spot: Spot, moving: Bool)
+        /// The headers' column's edge dragged: its width from `from`.
+        case split(downX: CGFloat, from: CGFloat)
     }
     /// Where a header dragged goes: the gap above row `gap` (the rows'
     /// count: under the last), or INTO the folder of row `into`.
@@ -1688,7 +1903,7 @@ final class TimelineNSView: NSView {
 
     // MARK: Geometry
 
-    private var trackWidth: CGFloat { max(1, bounds.width - Self.nameWidth) }
+    private var trackWidth: CGFloat { max(1, bounds.width - nameWidth) }
 
     /// Points a frame: the whole timeline across the tracks, times the
     /// zoom -- a frame at most 48 points wide (a page 600; a millisecond
@@ -1703,11 +1918,11 @@ final class TimelineNSView: NSView {
     private var scale: CGFloat { scale(zoom: model.zoom) }
 
     private func x(_ frame: Double) -> CGFloat {
-        Self.nameWidth + CGFloat(frame) * scale - scrollX
+        nameWidth + CGFloat(frame) * scale - scrollX
     }
 
     private func frame(at x: CGFloat) -> Double {
-        Double((x - Self.nameWidth + scrollX) / scale)
+        Double((x - nameWidth + scrollX) / scale)
     }
 
     /// A frame is a CELL of the time, `scale` wide, from x(f) to x(f + 1):
@@ -1780,7 +1995,7 @@ final class TimelineNSView: NSView {
         guard let k = lane(at: y) else { return nil }
         let rows = laneRows(k)
         guard rows.count > 1 else { return rows.lowerBound }
-        if let x, x >= Self.nameWidth {
+        if let x, x >= nameWidth {
             var near: (d: CGFloat, i: Int)?
             for i in rows {
                 guard let b = block(i) else { continue }
@@ -1843,16 +2058,27 @@ final class TimelineNSView: NSView {
                 a = z
             } else {
                 let head = Double(old.playhead) + 0.5
-                let px = Self.nameWidth + CGFloat(head) * oldScale - scrollX
-                a = px >= Self.nameWidth && px <= bounds.width
+                let px = nameWidth + CGFloat(head) * oldScale - scrollX
+                a = px >= nameWidth && px <= bounds.width
                     ? (head, px)
-                    : (Double(scrollX / oldScale), Self.nameWidth)
+                    : (Double(scrollX / oldScale), nameWidth)
             }
-            scrollX = CGFloat(a.frame) * scale - (a.x - Self.nameWidth)
+            scrollX = CGFloat(a.frame) * scale - (a.x - nameWidth)
             zoomAnchor = nil
         }
         if model.cutting != old.cutting {
             window?.invalidateCursorRects(for: self)
+        }
+        // The title bar's search's current layer: in sight.
+        if let id = model.foundCurrent, id != old.foundCurrent,
+           let i = model.rows.firstIndex(where: { $0.id == id }) {
+            let top = rowTop(i)
+            if top < Self.rulerHeight {
+                scrollY -= Self.rulerHeight - top
+            } else if top + Self.rowHeight > bounds.height {
+                scrollY += top + Self.rowHeight - bounds.height
+            }
+            scrollY = min(max(0, scrollY), maxScrollY)
         }
         // The row being named gone (undone, removed): its field too.
         if let id = naming, !model.rows.contains(where: { $0.id == id }) {
@@ -1862,7 +2088,7 @@ final class TimelineNSView: NSView {
         // The player's line kept in view as it moves.
         if model.playhead != old.playhead, drag == nil {
             let px = mid(model.playhead)
-            if px < Self.nameWidth || px > bounds.width - 16 {
+            if px < nameWidth || px > bounds.width - 16 {
                 scrollX = CGFloat(model.playhead) * scale - trackWidth * 0.1
                 clampScroll()
             }
@@ -1878,7 +2104,7 @@ final class TimelineNSView: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         let w = bounds.width, h = bounds.height
-        let nameW = Self.nameWidth, rulerH = Self.rulerHeight
+        let nameW = nameWidth, rulerH = Self.rulerHeight
         let tracks = CGRect(x: nameW, y: rulerH, width: w - nameW,
                             height: max(0, h - rulerH))
         NSGraphicsContext.saveGraphicsState()
@@ -1909,8 +2135,8 @@ final class TimelineNSView: NSView {
     /// within a few points share one, their words together.
     private func updateMarkTips() {
         var rects: [CGRect] = [], words: [String] = []
-        let area = CGRect(x: Self.nameWidth, y: Self.rulerHeight,
-                          width: max(0, bounds.width - Self.nameWidth),
+        let area = CGRect(x: nameWidth, y: Self.rulerHeight,
+                          width: max(0, bounds.width - nameWidth),
                           height: max(0, bounds.height - Self.rulerHeight))
         for i in rowsShown(area) {
             let r = model.rows[i]
@@ -1945,8 +2171,8 @@ final class TimelineNSView: NSView {
     private func updateKeyTips() {
         var rects: [CGRect] = []
         if scale < Self.keyDot {
-            let area = CGRect(x: Self.nameWidth, y: Self.rulerHeight,
-                              width: max(0, bounds.width - Self.nameWidth),
+            let area = CGRect(x: nameWidth, y: Self.rulerHeight,
+                              width: max(0, bounds.width - nameWidth),
                               height: max(0, bounds.height - Self.rulerHeight))
             for i in rowsShown(area) {
                 let r = model.rows[i]
@@ -2028,7 +2254,7 @@ final class TimelineNSView: NSView {
             CGRect(x: endX - 0.5, y: area.minY, width: 1,
                    height: area.height).fill()
         }
-        if n == 0 {
+        if n == 0, !model.empty {
             let s = NSAttributedString(
                 string: String(localized: "Drop pictures, clips and sounds here"),
                 attributes: [.font: NSFont.systemFont(ofSize: 12),
@@ -2124,19 +2350,7 @@ final class TimelineNSView: NSView {
     /// A block's colour by what it shows: muted, so the dots, the
     /// waveforms and the player's line stand out on them.
     private static func color(_ k: TimelineRow.Kind) -> NSColor {
-        switch k {
-        case .clip: NSColor(srgbRed: 0.38, green: 0.51, blue: 0.68, alpha: 1)
-        case .sound: NSColor(srgbRed: 0.70, green: 0.55, blue: 0.37, alpha: 1)
-        case .picture: NSColor(srgbRed: 0.54, green: 0.46, blue: 0.66,
-                               alpha: 1)
-        case .markup: NSColor(srgbRed: 0.69, green: 0.63, blue: 0.36,
-                              alpha: 1)
-        case .composition: NSColor(srgbRed: 0.36, green: 0.56, blue: 0.57,
-                                   alpha: 1)
-        case .still: NSColor(srgbRed: 0.45, green: 0.47, blue: 0.65,
-                             alpha: 1)
-        case .blank, .folder: .clear
-        }
+        k.color
     }
 
     /// A bookmark's colour by what it marks: a line spoken, a sound
@@ -2357,7 +2571,7 @@ final class TimelineNSView: NSView {
     private func drawKeyDragMark() {
         guard case .key(_, let from, let to, _, _)? = drag else { return }
         let kx = mid(to)
-        guard kx >= Self.nameWidth, kx <= bounds.width else { return }
+        guard kx >= nameWidth, kx <= bounds.width else { return }
         let place = model.paged ? String(localized: "Page \(String(to + 1))")
                                 : model.rate.timecode(to)
         let by = to == from ? "" : to > from ? "  +\(to - from)"
@@ -2369,7 +2583,7 @@ final class TimelineNSView: NSView {
         ])
         let size = s.size()
         let w = size.width + 10, h = Self.rulerHeight - 8
-        let lx = min(max(kx - w / 2, Self.nameWidth + 2), bounds.width - w - 2)
+        let lx = min(max(kx - w / 2, nameWidth + 2), bounds.width - w - 2)
         let tag = NSBezierPath(roundedRect: CGRect(x: lx, y: 4, width: w,
                                                    height: h),
                                xRadius: h / 2, yRadius: h / 2)
@@ -2542,7 +2756,7 @@ final class TimelineNSView: NSView {
     /// enough to be seen.
     private func drawPlayhead(height h: CGFloat) {
         let px = mid(model.playhead).rounded() + 0.5
-        guard px >= Self.nameWidth, px <= bounds.width else { return }
+        guard px >= nameWidth, px <= bounds.width else { return }
         if model.paged || scale >= 4 {
             NSColor.systemRed.withAlphaComponent(0.06).setFill()
             CGRect(x: x(Double(model.playhead)), y: Self.rulerHeight,
@@ -2584,46 +2798,73 @@ final class TimelineNSView: NSView {
                 NSColor.labelColor.withAlphaComponent(0.05).setFill()
                 rr.fill()
             }
+            // Found by the title bar's search: lit, the current brighter.
+            if model.found.contains(r.id) {
+                NSColor.findHighlightColor.withAlphaComponent(
+                    r.id == model.foundCurrent ? 0.85 : 0.3).setFill()
+                rr.insetBy(dx: 1, dy: 1).fill()
+            }
             if case .reorder(let from, _, _, true)? = drag, from == i {
                 NSColor.labelColor.withAlphaComponent(0.08).setFill()
                 rr.fill()
             }
-            let tint: NSColor = r.visible ? .secondaryLabelColor
-                                          : .tertiaryLabelColor
+            // On the current match's bright highlight, dark glyphs, as
+            // the system's find draws them -- in either appearance.
+            let lit = r.id == model.foundCurrent
+            // (Dynamic colours never compare equal: each says its
+            // black's strength.)
+            let ink = { (c: NSColor, dark: CGFloat) -> NSColor in
+                lit ? NSColor.black.withAlphaComponent(dark) : c
+            }
+            let tint: NSColor = r.visible
+                ? ink(.secondaryLabelColor, 0.55)
+                : ink(.tertiaryLabelColor, 0.3)
             // Shown or hidden, as the Layers section's eye (a folder's:
             // all of its layers).
             if let eye = Self.image(r.visible ? "eye" : "eye.slash",
-                                    r.visible ? .labelColor
-                                              : .tertiaryLabelColor) {
+                                    r.visible ? ink(.labelColor, 0.85)
+                                        : ink(.tertiaryLabelColor, 0.3)) {
                 Self.draw(eye, centredIn: Self.eyeRect(top: top))
             }
             var x = Self.iconX + CGFloat(r.depth) * Self.indent
             if r.isFolder {
                 if let fold = Self.image(r.folded ? "chevron.right"
                                                   : "chevron.down",
-                                         .secondaryLabelColor) {
+                                         ink(.secondaryLabelColor, 0.55)) {
                     Self.draw(fold, centredIn: Self.foldRect(top: top))
                 }
                 x += 12
             }
-            if let img = Self.symbol(r.kind, tint) {
-                Self.draw(img, centredIn: CGRect(x: x, y: top, width: 14,
-                                                 height: Self.rowHeight))
+            // A mask: its own sign -- the transport's, Photoshop's: a
+            // rectangle with a round hole -- where what it shows would be.
+            let sign = CGRect(x: x, y: top, width: 14, height: Self.rowHeight)
+            if r.mask {
+                let box = CGRect(x: sign.midX - 6, y: sign.midY - 4.5,
+                                 width: 12, height: 9)
+                let glyph = NSBezierPath(roundedRect: box, xRadius: 1.5,
+                                         yRadius: 1.5)
+                glyph.append(NSBezierPath(ovalIn: box.insetBy(dx: 3.25,
+                                                              dy: 1.75)))
+                glyph.windingRule = .evenOdd
+                tint.setFill()
+                glyph.fill()
+            } else if let img = Self.symbol(r.kind, tint) {
+                Self.draw(img, centredIn: sign)
             }
             // A layer's lock, at the header's end: shut while it is
             // locked, faintly open while it is not.
             if !r.isFolder,
                let lock = Self.image(r.locked ? "lock.fill" : "lock.open",
-                                     r.locked ? .labelColor
-                                              : .tertiaryLabelColor) {
-                Self.draw(lock, centredIn: Self.lockRect(top: top))
+                                     r.locked ? ink(.labelColor, 0.85)
+                                         : ink(.tertiaryLabelColor, 0.3)) {
+                Self.draw(lock, centredIn: lockRect(top: top))
             }
             let s = NSAttributedString(string: r.title, attributes: [
                 .font: NSFont.systemFont(ofSize: 10.5,
                                          weight: r.isFolder ? .semibold
                                                             : .regular),
-                .foregroundColor: r.visible ? NSColor.labelColor
-                                            : NSColor.secondaryLabelColor,
+                .foregroundColor: r.visible ? ink(.labelColor, 0.85)
+                                            : ink(.secondaryLabelColor, 0.55),
             ])
             // Being named: its field is there instead.
             if r.id != naming {
@@ -2675,7 +2916,7 @@ final class TimelineNSView: NSView {
         }
         if let lock = Self.image(locked ? "lock.fill" : "lock.open",
                                  locked ? .labelColor : .tertiaryLabelColor) {
-            Self.draw(lock, centredIn: Self.lockRect(top: top))
+            Self.draw(lock, centredIn: lockRect(top: top))
         }
         let names = members.sorted { $0.start < $1.start }.map(\.title)
         NSAttributedString(string: names.joined(separator: " · "),
@@ -2700,7 +2941,7 @@ final class TimelineNSView: NSView {
     private func drawSeparatorMark(_ rr: CGRect) {
         NSColor.labelColor.withAlphaComponent(0.45).setFill()
         CGRect(x: 2, y: rr.maxY - 1.5,
-               width: Self.nameWidth - Self.divider - 4, height: 1.5).fill()
+               width: nameWidth - Self.divider - 4, height: 1.5).fill()
     }
 
     /// The headers' columns: the eye, a folder's fold, what a row is
@@ -2716,9 +2957,9 @@ final class TimelineNSView: NSView {
     /// A layer's lock: where a click locks or unlocks it, at the end of
     /// its header.
     private static let lockWidth: CGFloat = 18
-    private static func lockRect(top: CGFloat) -> CGRect {
-        CGRect(x: nameWidth - divider - lockWidth - 1, y: top,
-               width: lockWidth, height: rowHeight)
+    private func lockRect(top: CGFloat) -> CGRect {
+        CGRect(x: nameWidth - Self.divider - Self.lockWidth - 1, y: top,
+               width: Self.lockWidth, height: Self.rowHeight)
     }
 
     /// A folder's fold: where a click folds it shut or opens it.
@@ -2888,7 +3129,7 @@ final class TimelineNSView: NSView {
     /// The key whose dot is under `p` -- shown as a dot, it is dragged
     /// along its block -- the nearest: its row and frame.
     private func keyHit(_ p: CGPoint) -> (row: Int, frame: Int)? {
-        guard scale >= Self.keyDot, p.x >= Self.nameWidth,
+        guard scale >= Self.keyDot, p.x >= nameWidth,
               let i = row(at: p.y, x: p.x), let b = block(i),
               abs(p.y - keyY(b)) <= 6 else { return nil }
         let r = model.rows[i]
@@ -2953,8 +3194,14 @@ final class TimelineNSView: NSView {
         if Self.tracing {
             print("snapshot: timeline-down \(Int(p.x)),\(Int(p.y)) row=\(row(at: p.y, x: p.x).map(String.init) ?? "-")")
         }
+        // The headers' column's edge: dragged, longer names or more time.
+        if atSplit(p) {
+            drag = .split(downX: p.x, from: nameWidth)
+            NSCursor.resizeLeftRight.set()
+            return
+        }
         if p.y < Self.rulerHeight {
-            if p.x >= Self.nameWidth {
+            if p.x >= nameWidth {
                 drag = .scrub
                 scrubX = p.x
                 scrub(p.x)
@@ -2962,7 +3209,7 @@ final class TimelineNSView: NSView {
             return
         }
         let i = row(at: p.y, x: p.x)
-        if p.x < Self.nameWidth {
+        if p.x < nameWidth {
             guard let i else { return }
             let lanes = laneRows(lane(i))
             if lanes.count > 1 {
@@ -2997,7 +3244,7 @@ final class TimelineNSView: NSView {
                 actions.toggleFolded(f)
                 return
             }
-            if !r.isFolder, Self.lockRect(top: rowTop(i)).contains(p) {
+            if !r.isFolder, lockRect(top: rowTop(i)).contains(p) {
                 actions.toggleLocked(r.id)
                 return
             }
@@ -3112,7 +3359,7 @@ final class TimelineNSView: NSView {
             actions.setVisible(ids, !members.contains(where: \.visible))
             return
         }
-        if !model.readOnly, Self.lockRect(top: top).contains(p) {
+        if !model.readOnly, lockRect(top: top).contains(p) {
             actions.setLocked(ids, !members.allSatisfy(\.locked))
             return
         }
@@ -3122,6 +3369,9 @@ final class TimelineNSView: NSView {
     override func mouseDragged(with e: NSEvent) {
         let p = convert(e.locationInWindow, from: nil)
         switch drag {
+        case .split(let downX, let from)?:
+            actions.setNameWidth(from + p.x - downX)
+            NSCursor.resizeLeftRight.set()
         case .scrub?:
             scrubX = p.x
             scrub(p.x)
@@ -3271,7 +3521,7 @@ final class TimelineNSView: NSView {
     /// while the end is not; 0 elsewhere.
     private func scrubScroll(_ x: CGFloat) -> CGFloat {
         let band: CGFloat = 16
-        let left = Self.nameWidth + band
+        let left = nameWidth + band
         let right = bounds.width - band
         let speed = { (out: CGFloat) in min(40, 2 + out / 3) }
         let endShown = self.x(Double(model.frames)) <= bounds.width
@@ -3375,20 +3625,20 @@ final class TimelineNSView: NSView {
                                     y: rowTop(i) + Self.rowHeight / 2))
         }
         guard let b = block(i) else { return nil }
-        return menu(at: CGPoint(x: max(b.midX, Self.nameWidth + 1),
+        return menu(at: CGPoint(x: max(b.midX, nameWidth + 1),
                                 y: b.midY))
     }
 
     private func menu(at p: CGPoint) -> NSMenu? {
         // Read-only: every item of it would change the project.
         if model.readOnly { return nil }
-        if p.x >= Self.nameWidth, p.y >= Self.rulerHeight,
+        if p.x >= nameWidth, p.y >= Self.rulerHeight,
            let n = transition(at: p) {
             return transitionMenu(n)
         }
         guard let i = row(at: p.y, x: p.x) else { return nil }
         let lanes = laneRows(lane(i))
-        if p.x < Self.nameWidth, lanes.count > 1 {
+        if p.x < nameWidth, lanes.count > 1 {
             return trackMenu(lanes)
         }
         let r = model.rows[i]
@@ -3438,6 +3688,55 @@ final class TimelineNSView: NSView {
             [weak self] in self?.actions.toggleLocked(r.id)
         })
         m.addItem(separatorItem(r))
+        // The Layers section's: up and down the stack, the mask, a
+        // composition decomposed, two merged, a still's pages.
+        m.addItem(.separator())
+        m.addItem(Self.item(String(localized: "Move Up")) { [weak self] in
+            self?.actions.moveLayer(r.id, 1)
+        })
+        m.addItem(Self.item(String(localized: "Move Down")) { [weak self] in
+            self?.actions.moveLayer(r.id, -1)
+        })
+        if !r.bottom {
+            let mask = Self.item(r.mask
+                ? String(localized: "Release Mask")
+                : String(localized: "Use as Mask of Layer Below")) {
+                [weak self] in self?.actions.setMask(r.id, !r.mask)
+            }
+            mask.isEnabled = !r.locked
+            m.addItem(mask)
+        }
+        if r.composite {
+            let d = Self.item(String(localized: "Decompose")) {
+                [weak self] in self?.actions.decompose(r.id)
+            }
+            d.toolTip = String(localized: "Replace this layer by the composition's own layers, placed where it shows them")
+            d.isEnabled = !r.locked
+            m.addItem(d)
+        }
+        if model.chosen.count == 2, model.chosen.contains(r.id) {
+            let merge = Self.item(String(localized: "Merge Selected Layers")) {
+                [weak self] in self?.actions.merge()
+            }
+            merge.isEnabled = model.mergeable
+            m.addItem(merge)
+        }
+        if model.paged {
+            m.addItem(.separator())
+            let page = String(model.page + 1)
+            for (title, which) in [
+                (String(localized: "Only on Page \(page)"),
+                 AppModel.LayerPages.thisPage),
+                (String(localized: "From Page \(page) On"), .fromHere),
+                (String(localized: "On Every Page"), .every),
+            ] {
+                let it = Self.item(title) { [weak self] in
+                    self?.actions.setPages(r.id, which)
+                }
+                it.isEnabled = !r.locked
+                m.addItem(it)
+            }
+        }
         m.addItem(.separator())
         let remove = Self.item(String(localized: "Remove Layer")) {
             [weak self] in self?.actions.removeLayer(r.id)
@@ -3504,7 +3803,7 @@ final class TimelineNSView: NSView {
     /// in sight, while they scroll -- once a frame.
     private func scrub(_ px: CGFloat) {
         let last = max(0, model.frames - 1)
-        let x = min(max(px, Self.nameWidth), bounds.width - 1)
+        let x = min(max(px, nameWidth), bounds.width - 1)
         let f = min(max(0, Int(frame(at: x).rounded(.down))), last)
         guard f != scrubbed || drag == nil else { return }
         scrubbed = f
@@ -3534,7 +3833,7 @@ final class TimelineNSView: NSView {
         f.cell?.wraps = false
         f.delegate = self
         f.frame = CGRect(x: x, y: rowTop(i) + 2,
-                         width: Self.nameWidth - x - Self.divider - 2,
+                         width: nameWidth - x - Self.divider - 2,
                          height: Self.rowHeight - 4)
         f.setAccessibilityLabel(String(localized: "Layer name"))
         addSubview(f)
@@ -3605,7 +3904,7 @@ final class TimelineNSView: NSView {
     }
 
     private func zoom(by f: Double, at px: CGFloat) {
-        let at = max(Self.nameWidth, px)
+        let at = max(nameWidth, px)
         zoomAnchor = (frame(at: at), at)
         actions.zoom(model.zoom * f)
     }
@@ -3646,9 +3945,18 @@ final class TimelineNSView: NSView {
         updateCursor()
     }
 
+    /// On the headers' column's edge: a few points either side of it.
+    private func atSplit(_ p: CGPoint) -> Bool {
+        abs(p.x - nameWidth) <= 3 && p.y >= 0
+    }
+
     private func updateCursor() {
+        if drag == nil, let h = hover, atSplit(h) {
+            NSCursor.resizeLeftRight.set()
+            return
+        }
         // Over a locked layer's row: nothing to drag there.
-        if drag == nil, let h = hover, h.x >= Self.nameWidth,
+        if drag == nil, let h = hover, h.x >= nameWidth,
            let i = row(at: h.y, x: h.x), model.rows[i].locked {
             NSCursor.arrow.set()
             return
@@ -3658,13 +3966,13 @@ final class TimelineNSView: NSView {
             return
         }
         if drag == nil, !model.cutting, let h = hover,
-           let i = row(at: h.y, x: h.x), h.x >= Self.nameWidth,
+           let i = row(at: h.y, x: h.x), h.x >= nameWidth,
            atStretchEnd(i, h) || atTrimEdge(i, h) != nil {
             NSCursor.resizeLeftRight.set()
             return
         }
         guard drag == nil, let h = hover, let i = row(at: h.y, x: h.x),
-              h.x >= Self.nameWidth, let b = block(i), b.contains(h) else {
+              h.x >= nameWidth, let b = block(i), b.contains(h) else {
             NSCursor.arrow.set()
             return
         }
@@ -3703,7 +4011,7 @@ final class TimelineNSView: NSView {
 
     private func place(at p: CGPoint) -> (row: Int?, frame: Int) {
         (lane(at: p.y).map { laneRows($0).lowerBound },
-         max(0, snapped(max(Self.nameWidth, p.x))))
+         max(0, snapped(max(nameWidth, p.x))))
     }
 
     /// For the snapshot hooks: `asset` dropped on row `i` at frame `f`,
@@ -3743,6 +4051,23 @@ final class TimelineNSView: NSView {
             needsDisplay = true
         }
         let pb = s.draggingPasteboard
+        // On a layer's header: what it shows -- as the Layers section's
+        // row took a drop.
+        let p = convert(s.draggingLocation, from: nil)
+        if p.x < nameWidth, p.y >= Self.rulerHeight, !model.readOnly,
+           let i = row(at: p.y, x: p.x), laneRows(lane(i)).count == 1,
+           model.rows[i].placed, !model.rows[i].isFolder,
+           !model.rows[i].locked {
+            let id = model.rows[i].id
+            if let a = PromptTextView.draggedAsset(pb) {
+                actions.setSource(id, a)
+                return true
+            }
+            if let f = PromptTextView.fileURLs(pb).first {
+                actions.setSourceFile(id, f)
+                return true
+            }
+        }
         let at = place(of: s)
         let layer = at.row.map { model.rows[$0].id }
         if let id = PromptTextView.draggedAsset(pb) {
@@ -3818,7 +4143,7 @@ final class TimelineNSView: NSView {
             Self.rulerHeight + CGFloat($0) * Self.rowHeight - scrollY
         } ?? rowTop(i) + Self.rowHeight / 2
         let x: CGFloat = eye ? 11 : fold ? Self.iconX + 6
-            : lock ? Self.lockRect(top: 0).midX : 100
+            : lock ? lockRect(top: 0).midX : 100
         let w = convert(CGPoint(x: x, y: y), to: nil)
         return CGPoint(x: w.x, y: win.frame.height - w.y)
     }
@@ -3834,7 +4159,7 @@ final class TimelineNSView: NSView {
 
     func windowPoint(pastSide right: Bool, by: CGFloat) -> CGPoint? {
         guard let win = window else { return nil }
-        let x = right ? bounds.width + by : Self.nameWidth - by
+        let x = right ? bounds.width + by : nameWidth - by
         let w = convert(CGPoint(x: x, y: Self.rulerHeight / 2), to: nil)
         return CGPoint(x: w.x, y: win.frame.height - w.y)
     }
@@ -3856,7 +4181,10 @@ final class TimelineNSView: NSView {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        if window != nil { Self.shown = self }
+        if window != nil {
+            Self.shown = self
+            TourTargets.shared.register(region: self)
+        }
         if let m = commandMonitor { NSEvent.removeMonitor(m) }
         if let o = commandObserver {
             NotificationCenter.default.removeObserver(o)
@@ -4206,5 +4534,41 @@ extension TimelineNSView: NSTextFieldDelegate {
     /// A click away: kept.
     func controlTextDidEndEditing(_ obj: Notification) {
         endNaming(commit: true)
+    }
+}
+
+extension TimelineRow.Kind {
+    /// A block's colour by what it shows (Information's badges take it
+    /// too): muted, so the dots, the waveforms and the player's line
+    /// stand out on them.
+    var color: NSColor {
+        switch self {
+        case .clip: NSColor(srgbRed: 0.38, green: 0.51, blue: 0.68, alpha: 1)
+        case .sound: NSColor(srgbRed: 0.70, green: 0.55, blue: 0.37, alpha: 1)
+        case .picture: NSColor(srgbRed: 0.54, green: 0.46, blue: 0.66,
+                               alpha: 1)
+        case .markup: NSColor(srgbRed: 0.69, green: 0.63, blue: 0.36,
+                              alpha: 1)
+        case .composition: NSColor(srgbRed: 0.36, green: 0.56, blue: 0.57,
+                                   alpha: 1)
+        case .still: NSColor(srgbRed: 0.45, green: 0.47, blue: 0.65,
+                             alpha: 1)
+        case .blank, .folder: .clear
+        }
+    }
+}
+
+/// The intro's tour points at the selected clip's block (its scissors
+/// step): where it lies, right of the headers.
+extension TimelineNSView: TourRegions {
+    func tourRect(_ id: String) -> CGRect? {
+        guard id == "timeline.selected",
+              let i = rowIndex[model.selected], let b = block(i) else {
+            return nil
+        }
+        let r = b.intersection(CGRect(x: nameWidth, y: 0,
+                                      width: max(0, bounds.width - nameWidth),
+                                      height: bounds.height))
+        return r.isNull ? nil : r
     }
 }

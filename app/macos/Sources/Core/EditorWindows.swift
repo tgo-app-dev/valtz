@@ -137,6 +137,8 @@ final class EditorWindows {
     /// A model's window is there: the first one in front, and the
     /// projects asked for before it opened.
     func shown(_ m: AppModel) {
+        // A fresh install's intro, once the first window is there.
+        Onboarding.shared.editorShown()
         // Main already, before its model took it (a new window is ordered
         // in front as SwiftUI makes it): in front now.
         if front == nil || m === asked || m.editorWindow?.isMainWindow == true
@@ -169,6 +171,8 @@ final class EditorWindows {
     func makeFront(_ m: AppModel) {
         guard m !== front else { return }
         front = m
+        // What an MCP client works on (DESIGN §9e): this window's project.
+        m.tellServerFront()
         // What Settings shows of the core -- the helpers, upscalers, the
         // agent's settings -- as another window's Settings may have left
         // them.

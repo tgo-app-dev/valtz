@@ -1,132 +1,5 @@
 import SwiftUI
 
-/// Information › Canvas: the canvas the picture or clip is shown on, and
-/// -- a clip -- how long its timeline runs.
-///
-///   Canvas    its size; Change… opens the Canvas Size popover: a width
-///             and a height, and where the picture stays as the canvas
-///             grows or shrinks around it (the anchor) -- as in an image
-///             editor. What it adds is clear (black in a video).
-///   Length    a clip's timeline, in frames and seconds: longer, and the
-///             clips in it show nothing past their last frame; shorter,
-///             and they are cut. Its own length again: Reset.
-struct CanvasSection: View {
-    @Bindable var model: AppModel
-    let asset: AssetDTO
-    @State private var lengthText = ""
-    @FocusState private var lengthFocused: Bool
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("Canvas").font(.system(size: 11, weight: .semibold))
-            // The inspector's rows: labels right-aligned in one column.
-            Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 8,
-                 verticalSpacing: 4) {
-                GridRow {
-                    Text("Size")
-                        .foregroundStyle(.secondary)
-                        .gridColumnAlignment(.trailing)
-                        .frame(minWidth: 72, alignment: .trailing)
-                    HStack(spacing: 6) {
-                        Text(verbatim: "\(size.width) × \(size.height)")
-                            .monospacedDigit()
-                        Button("Change…") { model.showsCanvasSize = true }
-                            .controlSize(.small)
-                            .popover(isPresented: $model.showsCanvasSize,
-                                     arrowEdge: .leading) {
-                                CanvasSizePopover(
-                                    size: size,
-                                    own: model.ownFrame(of: asset)
-                                ) { w, h, ax, ay in
-                                    model.showsCanvasSize = false
-                                    model.setCanvas(asset, width: w,
-                                                    height: h, anchorX: ax,
-                                                    anchorY: ay)
-                                } reset: {
-                                    model.showsCanvasSize = false
-                                    model.resetCanvas(asset)
-                                }
-                            }
-                    }
-                }
-                if asset.kind == "video" {
-                    GridRow {
-                        Text("Length")
-                            .foregroundStyle(.secondary)
-                            .frame(minWidth: 72, alignment: .trailing)
-                        HStack(spacing: 6) {
-                            TextField("frames", text: $lengthText)
-                                .textFieldStyle(.roundedBorder)
-                                .controlSize(.small)
-                                .frame(width: 60)
-                                .monospacedDigit()
-                                .focused($lengthFocused)
-                                .onSubmit(commitLength)
-                            Text(verbatim: seconds)
-                                .foregroundStyle(.secondary)
-                                .monospacedDigit()
-                            if asset.timeline != nil {
-                                Button("Reset") {
-                                    model.setTimeline(asset, frames: 0)
-                                }
-                                .controlSize(.small)
-                                .help("Its own length again")
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        .onAppear { lengthText = "\(frames)" }
-        .onChange(of: frames) { _, f in
-            if !lengthFocused { lengthText = "\(f)" }
-        }
-    }
-
-    /// The canvas as it is: its own frame, or the size it was given.
-    private var size: (width: Int, height: Int) { model.canvasSize(of: asset) }
-
-    /// The timeline's frames: as set, or its own -- a composition's
-    /// length, a clip's frames.
-    private var frames: Int {
-        asset.timeline ?? (asset.isComposition ? asset.length : nil)
-            ?? asset.info?.frames ?? 0
-    }
-
-    /// What its frames are counted at: a composition's own rate (its
-    /// clip's may be another: 150 frames at 30 fps read as 6.25 s at a
-    /// 24 fps clip's), else the clip's.
-    private var rate: Double {
-        (asset.compositionRate ?? asset.info?.frameRate)?.fps ?? 24
-    }
-
-    private var seconds: String {
-        let fps = rate
-        let s = Double(frames) / max(1, fps)
-        return String(localized: "\(s.formatted(.number.precision(.fractionLength(2)))) s")
-    }
-
-    /// A number of frames, or seconds ("5 s", "2.5s").
-    private func commitLength() {
-        let t = lengthText.trimmingCharacters(in: .whitespaces)
-            .lowercased()
-        let fps = rate
-        var n: Int?
-        if t.hasSuffix("s"), let s = Double(t.dropLast()
-            .trimmingCharacters(in: .whitespaces)) {
-            n = Int((s * fps).rounded())
-        } else if let f = Int(t) {
-            n = f
-        }
-        guard let n, n > 0 else {
-            lengthText = "\(frames)"
-            return
-        }
-        model.setTimeline(asset, frames: n == (asset.info?.frames ?? -1)
-                                            ? 0 : n)
-    }
-}
-
 /// Canvas Size: a width and a height, and the ANCHOR -- which of nine
 /// points of the picture stays where it is while the canvas changes
 /// around it. Own Size and ×2 apply at once: its own frame again, or
@@ -134,11 +7,16 @@ struct CanvasSection: View {
 struct CanvasSizePopover: View {
     let size: (width: Int, height: Int)
     let own: (width: Int, height: Int)
+    /// A timeline's frame rate, set from its pop-up as chosen (what it
+    /// holds keeps its place in time); nil for a still.
+    var rate: FrameRate? = nil
+    var setRate: (([Int64]) -> Void)? = nil
     let apply: (Int, Int, Double, Double) -> Void
     let reset: () -> Void
     @State private var width = ""
     @State private var height = ""
     @State private var anchor = (x: 1, y: 1)  // 0, 1, 2 across and down
+    @State private var fps: [Int64] = [24, 1]
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -156,6 +34,26 @@ struct CanvasSizePopover: View {
                 GridRow(alignment: .top) {
                     Text("Anchor")
                     anchorGrid
+                }
+                if rate != nil, let setRate {
+                    GridRow {
+                        Text("Frame rate")
+                        Picker("Frame rate", selection: Binding(
+                            get: { fps },
+                            set: { fps = $0; setRate($0) })) {
+                            ForEach(OutputFields.rates, id: \.label) { r in
+                                Text(verbatim: r.label + " fps").tag(r.fps)
+                            }
+                            if !OutputFields.rates.contains(where: {
+                                $0.fps == fps }) {
+                                Text(verbatim: OutputFields.rateLabel(fps)
+                                     + " fps").tag(fps)
+                            }
+                        }
+                        .labelsHidden()
+                        .fixedSize()
+                        .help("The timeline's frame rate: its layers and keys keep their place in time")
+                    }
                 }
             }
             HStack {
@@ -185,6 +83,7 @@ struct CanvasSizePopover: View {
         .onAppear {
             width = "\(size.width)"
             height = "\(size.height)"
+            if let rate { fps = [Int64(rate.num), Int64(rate.den)] }
         }
     }
 

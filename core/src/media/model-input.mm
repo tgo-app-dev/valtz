@@ -163,6 +163,18 @@ source_image(const fs::path& src, PixelSize target, bool linear,
   }];
 }
 
+// The content -- its extent at the origin -- less its clipped edges
+// (media/crop.h): what is cut is clear, the rest where it was.
+CIImage*
+clipped_by(CIImage* img, const CropPlacement& p)
+{
+  if (!p.clipped) {
+    return img;
+  }
+  return [img imageByCroppingToRect:CGRectMake(p.clip_x, p.clip_y,
+                                               p.clip_w, p.clip_h)];
+}
+
 // The crop (media/crop.h): the content placed on its canvas -- scaled,
 // turned about its centre, offset -- over the padding colour, and cut to
 // the canvas. The padding is sRGB, straight alpha, as the panel's colour
@@ -175,6 +187,7 @@ apply_crop(CIImage* img, const Crop& crop)
                                           -e.origin.x, -e.origin.y)];
   const CropPlacement p = crop_placement(crop, e.size.width,
                                          e.size.height);
+  img = clipped_by(img, p);
   const Affine& m = p.transform;
   img = [img imageByApplyingTransform:CGAffineTransformMake(
                                           m.a, m.b, m.c, m.d, m.tx, m.ty)];
@@ -202,8 +215,10 @@ place_by_crop(CIImage* img, const Crop& crop)
   const CGRect e = img.extent;
   img = [img imageByApplyingTransform:CGAffineTransformMakeTranslation(
                                           -e.origin.x, -e.origin.y)];
-  const Affine& m =
-      crop_placement(crop, e.size.width, e.size.height).transform;
+  const CropPlacement p = crop_placement(crop, e.size.width,
+                                         e.size.height);
+  img = clipped_by(img, p);
+  const Affine& m = p.transform;
   return [img imageByApplyingTransform:CGAffineTransformMake(
                                            m.a, m.b, m.c, m.d, m.tx, m.ty)];
 }

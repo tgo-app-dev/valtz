@@ -13,6 +13,13 @@
 //   Where it does not reach, the canvas is filled with the background
 //   (padding) colour. Zooming in crops; zooming out pads.
 //
+//   CLIP (2026-11-27). Each EDGE of the content cut off before it is
+//   placed -- top, right, bottom, left, each a share of the content's
+//   own height or width (0 none) -- what is cut showing what lies under
+//   it (the background, or the layers below): the rest stays where it
+//   was, not stretched or moved. At least one pixel of it is kept each
+//   way (held_clip).
+//
 //   TRIM. A clip's mark-in and mark-out, as frame numbers (both kept).
 //
 // Params are flat numbers ("scale_x": 1.2, "pad_a": 0.5), so any reader --
@@ -56,17 +63,30 @@ struct Crop {
   // What fills the canvas where the content does not: sRGB, straight
   // alpha, 0..1.
   std::array<double, 4> pad{0, 0, 0, 1};
+  // Each edge clipped -- top, right, bottom, left -- as a share of the
+  // content's height (top, bottom) or width (right, left); 0 none.
+  std::array<double, 4> clip{0, 0, 0, 0};
 
+  bool clipped() const {
+    return clip[0] != 0 || clip[1] != 0 || clip[2] != 0 || clip[3] != 0;
+  }
   bool identity() const;
   bool operator==(const Crop&) const = default;
 };
+
+// A clip's edges held so that at least one pixel of a `w` x `h` content
+// is left each way: each 0..1, and two opposite edges that would leave
+// less taken back together, by their share (0 x 0: one thousandth).
+std::array<double, 4> held_clip(std::array<double, 4> clip, double w,
+                                double h);
 
 // A zoom held to its range, its sign kept (none at all: the least).
 double held_zoom(double s);
 
 // {"content_w", "content_h", "canvas_w", "canvas_h", "scale_x",
 //  "scale_y", "offset_x", "offset_y", "rotate", "pad_r", "pad_g", "pad_b",
-//  "pad_a"}; {} for the identity. Reading is tolerant: missing keys keep
+//  "pad_a"} -- and "clip_t", "clip_r", "clip_b", "clip_l" while clipped;
+// {} for the identity. Reading is tolerant: missing keys keep
 // their defaults, values are held to sane ranges, and a "scale" (one for
 // both axes) is read as both.
 Json to_json(const Crop&);
@@ -85,6 +105,13 @@ struct CropPlacement {
   // Content pixels -> canvas pixels, in Core Image's frame: origin at
   // the bottom left, y up, the content's extent starting at (0, 0).
   Affine  transform;
+  // What is kept of the content (the clip), in its pixels in that frame,
+  // before the transform: the whole of it unless `clipped`.
+  bool    clipped = false;
+  double  clip_x = 0;
+  double  clip_y = 0;
+  double  clip_w = 0;
+  double  clip_h = 0;
 };
 CropPlacement crop_placement(const Crop&, double w, double h);
 

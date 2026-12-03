@@ -47,7 +47,15 @@ now_ms()
 bool
 is_target(const std::string& t)
 {
-  return t == "image" || t == "video" || t == "audio";
+  return t == "image" || t == "video" || t == "audio" || t == "bind" ||
+         t == "enhance";
+}
+
+// A node that makes a prompt (bind, enhance), not media.
+bool
+makes_prompt(const std::string& t)
+{
+  return t == "bind" || t == "enhance";
 }
 
 // What a target reads in its row: a picture's generation pictures; a
@@ -56,6 +64,13 @@ is_target(const std::string& t)
 bool
 reads(const std::string& target, AssetKind k)
 {
+  if (target == "bind") {
+    return k == AssetKind::Image || k == AssetKind::Video ||
+           k == AssetKind::Audio || k == AssetKind::RefMod;
+  }
+  if (target == "enhance") {
+    return false;
+  }
   if (target == "image") {
     return k == AssetKind::Image;
   }
@@ -72,7 +87,9 @@ defaults()
 {
   return {{"model", ""}, {"preference", "balanced"}, {"custom", false},
           {"tuning", Json::object()}, {"width", 0}, {"height", 0},
-          {"seconds", 0.0}, {"plan", "full"}, {"seed", -1}};
+          {"seconds", 0.0}, {"plan", "full"}, {"seed", -1},
+          // An enhance node's: what the prompt is written for.
+          {"for", "image"}};
 }
 
 }  // namespace
@@ -100,6 +117,22 @@ Controller::generate_nodes(ProjectId pid)
       }
     }
     n["refs"] = std::move(refs);
+    // Given a BOUND prompt, its row is the prompt's references, as they
+    // are now -- for a bind node, the media it binds.
+    if (jget<std::string>(n, "target", "") != "bind") {
+      n.erase("bound");
+      if (auto pa = AssetId::parse(jget<std::string>(n, "prompt", ""))) {
+        const auto bound = bound_references(pid, *pa);
+        if (!bound.empty()) {
+          Json b = Json::array();
+          for (const auto& id : bound) {
+            b.push_back(id.str());
+          }
+          n["refs"] = std::move(b);
+          n["bound"] = true;
+        }
+      }
+    }
   }
   return nodes;
 }
@@ -149,6 +182,66 @@ Controller::generate_node_op(ProjectId pid, const Json& req)
     const std::string target = jget<std::string>(node, "target", "");
     std::optional<AssetId> prompt_asset =
         AssetId::parse(jget<std::string>(node, "prompt", ""));
+    if (makes_prompt(target)) {
+      if (!prompt_asset) {
+        return make_error(Code::InvalidArgument, msg::kGenerateNeedsPrompt);
+      }
+      std::vector<AssetId> media;
+      for (const auto& r : jget(node, "refs", Json::array())) {
+        if (auto a = AssetId::parse(r.get<std::string>())) {
+          media.push_back(*a);
+        }
+      }
+      // (No job for a binding, no seed for either: the fields every
+      // started node has, empty.)
+      Json st = {{"at", now_ms()}, {"job", ""}, {"seed", -1}};
+      Json out;
+      if (target == "bind") {
+        // Made now, in one command with the node's being run.
+        auto undo = command_(pid, "prompt.bind");
+        VALTZ_ASSIGN(AssetId made,
+                     bind_prompt_(*p, pid, *prompt_asset, media));
+        st["asset"] = made.str();
+        out["asset"] = made.str();
+        VALTZ_ASSIGN(Json now, p->generate_nodes());
+        for (auto& n : now) {
+          if (jget<std::string>(n, "id", "") == id) {
+            n["started"] = st;
+            node = n;
+          }
+        }
+        VALTZ_TRY(p->set_generate_nodes(now));
+        out["node"] = node;
+        return out;
+      }
+      // Enhanced as the reply comes (enhance_node_done_).
+      VALTZ_ASSIGN(std::string words, p->read_text(*prompt_asset));
+      EnhancePromptRequest er;
+      er.prompt = words;
+      er.target = jget<std::string>(node, "for", "image");
+      const std::string m = jget<std::string>(node, "model", "");
+      er.model = m.empty() ? "auto" : m;
+      er.project = pid;
+      er.row = media;
+      er.references = media;
+      VALTZ_ASSIGN(JobId job, enhance_prompt(std::move(er)));
+      {
+        std::lock_guard lk(_enhance_nodes_mu);
+        _enhance_nodes[job] = {pid, id, *prompt_asset,
+                               jget<std::string>(node, "for", "image"), m};
+      }
+      auto undo = command_(pid, "gennode.start");
+      st["job"] = job.str();
+      VALTZ_ASSIGN(Json now, p->generate_nodes());
+      for (auto& n : now) {
+        if (jget<std::string>(n, "id", "") == id) {
+          n["started"] = st;
+          node = n;
+        }
+      }
+      VALTZ_TRY(p->set_generate_nodes(now));
+      return Json{{"node", node}, {"job", job.str()}};
+    }
     std::string words;
     if (prompt_asset) {
       VALTZ_ASSIGN(words, p->read_text(*prompt_asset));
@@ -399,9 +492,22 @@ Controller::generate_node_op(ProjectId pid, const Json& req)
     }
     return make_error(Code::NotFound, "no such generate node");
   };
+  // A bound node's row refused, naming its prompt.
+  auto bound_row = [&](const Json& n) -> Status {
+    const auto pa = AssetId::parse(jget<std::string>(n, "prompt", ""));
+    const auto pr = pa ? p->asset(*pa)
+                       : Result<project::Asset>(make_error(Code::NotFound,
+                                                           ""));
+    return make_error(Code::InvalidArgument, msg::kGenerateBoundRow,
+                      {{"name", pr.ok() ? pr->name : std::string()}});
+  };
   // An asset into a node: the text its prompt, the rest its row.
   auto link = [&](Json& n, const project::Asset& a) -> Status {
     const std::string target = jget<std::string>(n, "target", "");
+    if (target == "enhance" && a.kind != AssetKind::Text) {
+      return make_error(Code::InvalidArgument, msg::kGenerateTakesPrompt,
+                        {{"name", a.name}});
+    }
     if (a.kind == AssetKind::Text) {
       const auto had = AssetId::parse(jget<std::string>(n, "prompt", ""));
       if (had && *had == a.id) {
@@ -414,7 +520,23 @@ Controller::generate_node_op(ProjectId pid, const Json& req)
                           {{"name", old.ok() ? old->name : a.name}});
       }
       n["prompt"] = a.id.str();
+      // A bound prompt brings its references: the row, not to be changed
+      // here (generate_nodes reads them afresh).
+      if (target != "bind") {
+        const auto bound = bound_references(pid, a.id);
+        if (!bound.empty()) {
+          Json b = Json::array();
+          for (const auto& id : bound) {
+            b.push_back(id.str());
+          }
+          n["refs"] = std::move(b);
+          n["bound"] = true;
+        }
+      }
       return ok_status();
+    }
+    if (jget(n, "bound", false)) {
+      return bound_row(n);
     }
     if (!reads(target, a.kind)) {
       return make_error(Code::InvalidArgument,
@@ -454,7 +576,8 @@ Controller::generate_node_op(ProjectId pid, const Json& req)
     const std::string target = jget<std::string>(req, "target", "");
     if (!is_target(target)) {
       return make_error(Code::InvalidArgument,
-                        "a generation makes an image, a video or audio");
+                        "a node makes an image, a video, audio, a bound "
+                      "prompt or an enhanced one");
     }
     Json n = defaults();
     n["id"] = Uuid::v7().str();
@@ -510,8 +633,16 @@ Controller::generate_node_op(ProjectId pid, const Json& req)
       const bool prompt = jget<std::string>(*n, "prompt", "") == a.id.str();
       Json& refs = (*n)["refs"];
       const auto before = refs.size();
+      if (!prompt && jget(*n, "bound", false)) {
+        return bound_row(*n).error();
+      }
       if (prompt) {
         n->erase("prompt");
+        // Its bound references go with it.
+        if (jget(*n, "bound", false)) {
+          refs = Json::array();
+          n->erase("bound");
+        }
       } else {
         refs.erase(std::remove(refs.begin(), refs.end(), Json(a.id.str())),
                    refs.end());
@@ -522,6 +653,9 @@ Controller::generate_node_op(ProjectId pid, const Json& req)
       }
       row_changed(*n);
     } else if (action == "order") {
+      if (jget(*n, "bound", false)) {
+        return bound_row(*n).error();
+      }
       // The row reordered: the same assets, each once.
       const Json given = jget(req, "refs", Json::array());
       std::vector<std::string> now, to;

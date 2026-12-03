@@ -312,9 +312,11 @@ shift_layer_keys(std::vector<project::Modifier>& mods,
       if (by > 0) {
         insert_key_frame(k.place, at);
         insert_key_frame(k.turn, at);
+        insert_key_frame(k.edge, at);
       } else {
         remove_key_frame(k.place, at);
         remove_key_frame(k.turn, at);
+        remove_key_frame(k.edge, at);
       }
       if (!(k == was)) {
         m.params = media::to_json(k);
@@ -725,6 +727,7 @@ Controller::move_layer_key(ProjectId pid, AssetId aid,
   check(adjust);
   check(crop.place);
   check(crop.turn);
+  check(crop.edge);
   check(speed);
   check(sound);
   if (!any) {
@@ -744,7 +747,8 @@ Controller::move_layer_key(ProjectId pid, AssetId aid,
     VALTZ_TRY(set_adjustment_keys(pid, aid, adjust, layer));
   }
   const bool place = move(crop.place);
-  if (move(crop.turn) || place) {
+  const bool edge = move(crop.edge);
+  if (move(crop.turn) || place || edge) {
     VALTZ_TRY(set_crop_keys(pid, aid, crop, layer));
   }
   if (move(speed)) {
@@ -1342,7 +1346,8 @@ Controller::merge_layers(ProjectId pid, AssetId aid, const std::string& a_id,
     auto keyed = [&](const std::string& id) {
       const auto k = crop_keys_of(a, id);
       return adjustment_keys_of(a, id).keys.size() > 1 ||
-             k.place.keys.size() > 1 || k.turn.keys.size() > 1;
+             k.place.keys.size() > 1 || k.turn.keys.size() > 1 ||
+             k.edge.keys.size() > 1;
     };
     if (ls[lo].time.offset != ls[hi].time.offset ||
         ls[lo].time.duration != ls[hi].time.duration ||
@@ -1633,7 +1638,7 @@ Controller::fold_canvas_(ProjectId pid, project::Project& p, AssetId aid)
       if (k.rate.num <= 0) {
         k.rate = rate_of_(p, a);
       }
-      k.place.rate = k.turn.rate = k.rate;
+      k.place.rate = k.turn.rate = k.edge.rate = k.rate;
     } else {
       for (auto& key : k.place.keys) {
         key.value = moved(key.value);
@@ -1642,7 +1647,8 @@ Controller::fold_canvas_(ProjectId pid, project::Project& p, AssetId aid)
     // A still's crop is one value, as set_crop writes it; a timeline's
     // or a paged still's, its tracks.
     const bool flat = a.cls == AssetClass::Still && a.pages <= 1 &&
-                      k.place.keys.size() <= 1 && k.turn.keys.size() <= 1;
+                      k.place.keys.size() <= 1 && k.turn.keys.size() <= 1 &&
+                      k.edge.keys.size() <= 1;
     const Json j = flat ? media::to_json(k.at(0)) : media::to_json(k);
     if (j.is_object() && !j.empty()) {
       mods.push_back({"crop", l.id, j});
@@ -1699,6 +1705,132 @@ Controller::set_timeline(ProjectId pid, AssetId aid, std::int64_t frames)
   VALTZ_TRY(p->set_timeline(aid, frames));
   post_("assets.changed", JobId{}, {{"project", pid}, {"asset", aid},
                                     {"reason", "timeline"}});
+  return ok_status();
+}
+
+Status
+Controller::set_composition_rate(ProjectId pid, AssetId aid, Rational rate)
+{
+  auto undo = command_(pid, "composition.rate", aid);
+  project::Project* p = project(pid);
+  if (!p) {
+    return make_error(Code::NotFound, msg::kProjectNotOpen);
+  }
+  VALTZ_ASSIGN(project::Asset a, p->asset(aid));
+  if (!is_timeline(a) || a.kind != AssetKind::Video) {
+    return make_error(Code::InvalidArgument, msg::kRateNeedsTimeline);
+  }
+  const double fps = rate.to_double();
+  if (rate.num <= 0 || rate.den <= 0 || fps < 1 || fps > 240) {
+    return make_error(Code::InvalidArgument, msg::kRateOutOfRange,
+                      {{"rate", std::format("{:g}", fps)}});
+  }
+  const Rational was = rate_of_(*p, a);
+  if (!(was == rate)) {
+    VALTZ_TRY(retime_composition_(*p, aid, was, rate));
+  }
+  // The project's timeline: the project's output runs at its rate.
+  if (project_composition(pid) == aid) {
+    VALTZ_ASSIGN(project::OutputSettings o, p->output());
+    if (!(o.fps == rate)) {
+      o.fps = rate;
+      VALTZ_TRY(p->set_output(o));
+    }
+  }
+  post_("assets.changed", JobId{}, {{"project", pid}, {"asset", aid},
+                                    {"reason", "rate"}});
+  return ok_status();
+}
+
+Status
+Controller::retime_composition_(project::Project& p, AssetId aid,
+                                Rational was, Rational rate)
+{
+  const double from = was.to_double(), to = rate.to_double();
+  if (from <= 0 || to <= 0) {
+    return ok_status();
+  }
+  // A frame at `from` -- a count of them from the timeline's start, or
+  // from a layer's -- the nearest at `to`.
+  const auto at = [&](std::int64_t f, double fr) {
+    return static_cast<std::int64_t>(
+        std::llround(static_cast<double>(f) * to / fr));
+  };
+  // A track's keys -- a look's, a crop's three, a speed's, a sound's,
+  // all {"frame"} in "keys" / "rotate_keys" / "clip_keys" -- at the rate
+  // it was keyed at (the timeline's where it says none), then at `to`.
+  const auto rekey = [&](Json& params) {
+    const auto num = jget<std::int64_t>(params, "rate_num", 0);
+    const auto den = jget<std::int64_t>(params, "rate_den", 0);
+    const double kr = num > 0 && den > 0
+                          ? static_cast<double>(num) /
+                                static_cast<double>(den)
+                          : from;
+    for (const char* k : {"keys", "rotate_keys", "clip_keys"}) {
+      auto it = params.find(k);
+      if (it == params.end() || !it->is_array()) {
+        continue;
+      }
+      for (auto& key : *it) {
+        if (key.is_object() && key.contains("frame") &&
+            key["frame"].is_number()) {
+          key["frame"] =
+              std::max<std::int64_t>(0, at(key["frame"].get<std::int64_t>(),
+                                           kr));
+        }
+      }
+    }
+    if (params.contains("rate_num")) {
+      params["rate_num"] = rate.num;
+      params["rate_den"] = rate.den;
+    }
+  };
+  VALTZ_TRY(p.update_asset(aid, [&](project::Asset& x) -> Status {
+    for (auto& l : x.layers) {
+      // Its start, and its end where it is set (0: its own span, which
+      // its marks and speed measure in seconds already).
+      const std::int64_t start = at(l.time.offset, from);
+      if (l.time.duration > 0) {
+        const std::int64_t end = at(l.time.offset + l.time.duration, from);
+        l.time.duration = std::max<std::int64_t>(1, end - start);
+      }
+      l.time.offset = start;
+    }
+    if (x.timeline_frames > 0) {
+      x.timeline_frames =
+          std::max<std::int64_t>(1, at(x.timeline_frames, from));
+    }
+    for (auto& m : x.modifiers) {
+      if (m.params.is_object()) {
+        rekey(m.params);
+      }
+    }
+    x.rate = rate;
+    return ok_status();
+  }));
+  // Shown elsewhere with marks read at its rate: kept at the old one.
+  VALTZ_ASSIGN(auto all, p.assets());
+  for (const auto& c : all) {
+    if (c.id == aid || c.layers.empty()) {
+      continue;
+    }
+    const bool pins = std::ranges::any_of(c.layers, [&](const auto& l) {
+      return l.source == aid && l.time.rate.num <= 0 &&
+             (l.time.in >= 0 || l.time.out >= 0);
+    });
+    if (!pins) {
+      continue;
+    }
+    VALTZ_TRY(p.update_asset(c.id, [&](project::Asset& x) -> Status {
+      for (auto& l : x.layers) {
+        if (l.source == aid && l.time.rate.num <= 0 &&
+            (l.time.in >= 0 || l.time.out >= 0)) {
+          l.time.rate = was;
+        }
+      }
+      return ok_status();
+    }));
+  }
   return ok_status();
 }
 
@@ -3721,19 +3853,20 @@ Controller::set_project_output(ProjectId pid,
   }
   VALTZ_ASSIGN(project::OutputSettings was, p->output());
   if (!(o.fps == was.fps)) {
-    // The project timeline's rate: changed only while it is empty.
     if (const auto view = project_composition(pid)) {
       VALTZ_ASSIGN(project::Asset c, p->asset(*view));
+      // The project timeline runs at it: what it holds kept where it
+      // plays, in seconds (set_composition_rate).
       if (is_timeline(c) && c.kind == AssetKind::Video) {
-        if (std::ranges::any_of(c.layers, [](const project::Layer& l) {
-              return l.source.has_value();
-            })) {
-          return make_error(Code::InvalidArgument, msg::kOutputRateSet);
+        const double fps = o.fps.to_double();
+        if (o.fps.num <= 0 || o.fps.den <= 0 || fps < 1 || fps > 240) {
+          return make_error(Code::InvalidArgument, msg::kRateOutOfRange,
+                            {{"rate", std::format("{:g}", fps)}});
         }
-        VALTZ_TRY(p->update_asset(c.id, [&](project::Asset& x) -> Status {
-          x.rate = o.fps;
-          return ok_status();
-        }));
+        const Rational was = rate_of_(*p, c);
+        if (!(was == o.fps)) {
+          VALTZ_TRY(retime_composition_(*p, c.id, was, o.fps));
+        }
       }
     }
   }
@@ -4332,7 +4465,7 @@ project::Modifier
 from_first_frame(project::Modifier m, const std::string& layer)
 {
   m.layer = layer;
-  for (const char* track : {"keys", "rotate_keys"}) {
+  for (const char* track : {"keys", "rotate_keys", "clip_keys"}) {
     auto it = m.params.find(track);
     if (it == m.params.end() || !it->is_array()) {
       continue;
@@ -4579,12 +4712,13 @@ Controller::split_layer(ProjectId pid, AssetId aid, const std::string& layer,
     VALTZ_TRY(set_adjustment_keys(pid, aid, a, cut.id));
     VALTZ_TRY(set_adjustment_keys(pid, aid, b, added));
   }
-  if (keyed(crop.place) || keyed(crop.turn)) {
+  if (keyed(crop.place) || keyed(crop.turn) || keyed(crop.edge)) {
     const std::int64_t at = at_cut(crop.rate);
     media::KeyedCrop a = crop;
     media::KeyedCrop b = crop;
     std::tie(a.place, b.place) = cut_track(crop.place, at);
     std::tie(a.turn, b.turn) = cut_track(crop.turn, at);
+    std::tie(a.edge, b.edge) = cut_track(crop.edge, at);
     VALTZ_TRY(set_crop_keys(pid, aid, a, cut.id));
     VALTZ_TRY(set_crop_keys(pid, aid, b, added));
   }
@@ -5230,7 +5364,8 @@ Controller::continued_tail_(ProjectId pid, project::Project& p,
     const auto crop = crop_keys_of(tl, l->id);
     const bool plain =
         md.kind == "adjust"  ? along(adjustment_keys_of(tl, l->id))
-        : md.kind == "crop"  ? along(crop.place) && along(crop.turn)
+        : md.kind == "crop"  ? along(crop.place) && along(crop.turn) &&
+                                   along(crop.edge)
         : md.kind == "audio" ? along(sound_keys_of(tl, l->id))
         : md.kind == "speed" ? along(speed_keys_of(tl, l->id))
                              : false;
@@ -5363,7 +5498,7 @@ Controller::decompose(ProjectId pid, AssetId aid, const std::string& layer)
   const auto crop = crop_keys_of(c, inst.id);
   if (!adj.identity() || !speed_keys_of(c, inst.id).identity() ||
       !sound_keys_of(c, inst.id).identity() || crop.place.keys.size() > 1 ||
-      crop.turn.keys.size() > 1) {
+      crop.turn.keys.size() > 1 || !crop.edge.identity()) {
     return make_error(Code::InvalidArgument, msg::kDecomposeLook);
   }
   if (is_timeline(src) && !is_timeline(c)) {
@@ -5529,6 +5664,9 @@ Controller::decompose(ProjectId pid, AssetId aid, const std::string& layer)
         out.place.keys.push_back({f, place, kc.place.interp_at(at)});
         out.turn.keys.push_back({f, {cr->rotate}, kc.turn.interp_at(at)});
       }
+      // The clip is the content's own: carried as it was.
+      out.edge = kc.edge;
+      out.edge.rate = out.rate;
       out.pad = {0, 0, 0, 0};
       kid_mods.push_back({"crop", n.id, media::to_json(out)});
     }

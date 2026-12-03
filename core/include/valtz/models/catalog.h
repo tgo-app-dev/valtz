@@ -82,6 +82,41 @@ struct ModelEntry {
   // repo can publish several -- MiniMax-H3's FL2VA and Ref2VA partitions.
   // Installed means weights under <root>/<hf_path>/<subdir>.
   std::string              subdir;
+  // The paths in that folder that ARE this model (catalog `only`), where
+  // others share it: MiniMax H3's partitions are each their DiT, model
+  // index, tokenizer and processor, the VAEs in FL2VA's folder being a
+  // model of their own (minimax-h3-vae). Empty: all of it. A path here
+  // that is a link (one Valtz laid: `shares`) is never this model's.
+  std::vector<std::string> only;
+  // Where it may be found besides its own place (catalog `inside`): in
+  // the folder of another model, wherever that one is -- `at` a path in
+  // it -- as a whole download of that one carries it. MiniMax H3's text
+  // encoder and VAEs in a partition downloaded whole (before they were
+  // models of their own). Only a real folder there, never a link.
+  struct Inside {
+    std::string model;
+    std::string at;
+  };
+  std::vector<Inside>      inside;
+  // Folders of ANOTHER model this one's folder must hold to be whole for
+  // the engine (catalog `shares`): `path` in this one, laid as a link to
+  // `at` in that model's folder (Controller::fit_parts_) where it is not
+  // there already. MiniMax H3's partitions: text_encoder, video_vae and
+  // audio_vae, downloaded once for both. Usually `requires` too.
+  struct Share {
+    std::string path;
+    std::string model;
+    std::string at;
+  };
+  std::vector<Share>       shares;
+  // Its FRAME (catalog `frame`): the folder the engine reads it from
+  // laid without its weights -- `files` written (path to JSON: a fixed
+  // config), `copy` copied from the model `from` (folder to its files) --
+  // where it is not here and `from` is (Controller::fit_frames_). MiniMax
+  // H3's partitions: their configs, the text encoder's tokenizer and
+  // processor -- runnable with a DiT given apart (HyperFlow H3 Flash, a
+  // community DiT), refused without one. Empty: none.
+  Json                     frame = Json::object();
   // ONE FILE in the repo that IS this model (catalog `file`): a repo can
   // hold several single-file models side by side -- madebyollin/taehv
   // holds taeh3 and taew2_1, a LoRA repo its adapters. Installed means
@@ -223,13 +258,19 @@ struct ModelEntry {
   // the component ("dit", "text_encoder"), `options` the stage's own
   // keys at any width, `options_4bit` those at 4 bits only -- vpipe's
   // own recipes (prepare-klein-9b-4bit's AWQ, H3's quant_modulation).
-  // Only models whose engine runs the quantized copy have one.
+  // Only models whose engine runs the quantized copy have one. `bits` the
+  // widths it is offered at (8 and 4 unless it says: MAGI-2-preview 8
+  // alone); a part's `stacks` that its 3-D tensors (MAGI-2's routed
+  // experts, [E, 256, I]) are packed too, along their last axis -- for
+  // the estimate, never sent to vpipe.
   struct CompressPart {
     std::string target;
     Json        options = Json::object();
     Json        options_4bit = Json::object();
+    bool        stacks = false;
   };
   std::vector<CompressPart> compress;
+  std::vector<int>          compress_bits;   // offered widths, 8 first
   // What its files ARE, for a folder or file offered for it -- a link,
   // a compressed copy -- to be checked against (catalog `check`;
   // models/model-check.h): `is` {"<file>.json": "<name>" | [names]} --
@@ -356,6 +397,13 @@ private:
 };
 
 void to_json(Json&, const ModelEntry&);
+
+// Where `e`'s OWN files go in a models folder `root`: <root>/<hf_path>
+// [/<subdir>][/<file>] -- or, a folder it shares (catalog `only`), each
+// of its paths there. What another model's download, move or delete must
+// leave alone.
+std::vector<std::filesystem::path>
+places_in(const ModelEntry& e, const std::filesystem::path& root);
 
 // What `e` needs beside it is here: every model of its `requires`, and
 // one of its `requires_one_of` -- `here` says whether a model is.

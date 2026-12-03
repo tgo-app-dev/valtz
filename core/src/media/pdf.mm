@@ -295,10 +295,16 @@ place(CGContextRef ctx, const PdfLayer& l, const Ready& r, CGSize frame)
     if (c.content.width == 0) {
       c.content = r.size;
     }
-    const Affine m =
-        crop_placement(c, r.size.width, r.size.height).transform;
+    const CropPlacement p =
+        crop_placement(c, r.size.width, r.size.height);
+    const Affine& m = p.transform;
     CGContextConcatCTM(ctx, CGAffineTransformMake(m.a, m.b, m.c, m.d,
                                                   m.tx, m.ty));
+    // Its clipped edges cut off (media/crop.h), in its own pixels.
+    if (p.clipped) {
+      CGContextClipToRect(ctx, CGRectMake(p.clip_x, p.clip_y, p.clip_w,
+                                          p.clip_h));
+    }
   } else {
     CGContextTranslateCTM(ctx, (frame.width - r.size.width) / 2,
                           (frame.height - r.size.height) / 2);
@@ -599,6 +605,10 @@ draw_stack(CGContextRef ctx, const PdfLayer& st, bool vectors, int depth)
       const Affine& m = p.transform;
       CGContextConcatCTM(ctx, CGAffineTransformMake(m.a, m.b, m.c, m.d,
                                                     m.tx, m.ty));
+      if (p.clipped) {
+        CGContextClipToRect(ctx, CGRectMake(p.clip_x, p.clip_y, p.clip_w,
+                                            p.clip_h));
+      }
     }
     VALTZ_TRY(draw_layer(ctx, ls.front(), rs.front(), vectors, soft, depth));
   }

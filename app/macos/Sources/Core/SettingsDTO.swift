@@ -140,6 +140,11 @@ struct CapabilityTree: Decodable, Sendable {
         /// there first, and an access token to download it.
         var gated: Bool?
         var isGated: Bool { gated == true }
+        /// Its CONFIGURATION alone (core catalog `frame`: MiniMax H3's
+        /// partitions laid from the text encoder): it runs with a DiT
+        /// given apart, its Download bringing the weights.
+        var frame: Bool?
+        var isFrame: Bool { frame == true }
         /// The download sources carrying its repo (nil: not downloaded --
         /// a quantized variant -- or a core without them).
         var sources: [SourcePath]?
@@ -266,6 +271,9 @@ struct CapabilityTree: Decodable, Sendable {
     struct Compress: Decodable, Sendable {
         var ready: Bool
         var why: String
+        /// The widths offered (8 and 4; MAGI-2-preview 8 alone), whether
+        /// or not `widths` measured them here.
+        var bits: [Int]?
         var widths: [Width]
 
         struct Width: Decodable, Sendable, Identifiable {

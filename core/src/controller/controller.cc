@@ -1,6 +1,7 @@
 #include "valtz/controller/controller.h"
 
 #include "controller/agent-host.h"
+#include "controller/serve-host.h"
 
 #include "valtz/assist/drama3.h"
 #include "valtz/assist/magi2.h"
@@ -185,6 +186,9 @@ constexpr const char* kNamedTag = "named";
 // A prompt MADE FROM another by the assistant (apply_suggestion): its
 // recipe's op; its input "prompt" the words before it.
 constexpr const char* kEnhanceOp = "enhance-prompt";
+// A prompt BOUND with its references (the Atlas's bind node): its words
+// the prompt's, its references the recipe's "reference" inputs.
+constexpr const char* kBindOp = "bind-prompt";
 
 bool
 is_named(const project::Asset& a)
@@ -468,6 +472,7 @@ Controller::create(ControllerConfig cfg)
       : cfg.model_roots;
   c->_store = std::make_unique<models::ModelStore>(
       roots, paths.support / "model-links.json", owned);
+  c->_store->set_catalog(&c->_catalog);
   // A compress a crash stopped (DESIGN §8b): its passes, never marked,
   // never read -- gone. Only one untouched for six hours: another Valtz
   // (the app, valtzctl) may be writing one now.
@@ -615,6 +620,16 @@ Controller::create(ControllerConfig cfg)
   // The agent (DESIGN §9b): its sessions, and the turns it serves for
   // a member's.
   c->_agent = std::make_unique<AgentHost>(*c);
+  // Valtz as a server (DESIGN §9e): its MCP server and inference
+  // provider, listening as Settings say -- the app's; valtzctl's only when
+  // it runs `serve`.
+  c->_serve = std::make_unique<ServeHost>(*c);
+  // The folders made of parts (MiniMax H3's partitions) laid whole: a
+  // part downloaded by another Valtz, or a whole download from before.
+  c->fit_all_parts_();
+  if (c->_cfg.serve) {
+    c->_serve->start_from_settings();
+  }
   VALTZ_LOG_INFO("controller", "valtz {} on {} ({} GB, {} GPU cores{}), "
                  "engine: {}", VALTZ_VERSION, c->_hw.chip, c->_hw.ram_gb(),
                  c->_hw.gpu_cores,
@@ -633,6 +648,10 @@ Controller::shutdown()
 {
   if (_shutting_down.exchange(true)) {
     return;
+  }
+  // The server first: its requests wait on jobs and agent sessions.
+  if (_serve) {
+    _serve->shutdown();
   }
   // The agent's sessions first: a turn in flight is a job of the engine.
   if (_agent) {
@@ -1446,6 +1465,10 @@ Controller::post_(std::string kind, JobId job, Json data,
                  kind == "job.cancelled" || kind == "assist.enhanced")) {
     _agent->on_event(kind, job, data);
   }
+  // The server's jobs waited for, its clips' progress followed.
+  if (_serve && kind.starts_with("job.")) {
+    _serve->on_event(kind, job, data);
+  }
   // A job's events name its project: an app showing several projects at
   // once -- a window each -- keeps each one's jobs apart. (No caller
   // holds the job table's lock here.)
@@ -1807,6 +1830,9 @@ Controller::capability_tree() const
         {"path", installed ? info.path().string() : std::string()},
         {"source", source}, {"license", e->license}, {"notes", e->notes},
         {"gated", e->gated},
+        // Its configuration alone (catalog `frame`): ready with a DiT
+        // given apart; its Download brings the weights.
+        {"frame", info.frame},
         {"origin", e->origin},
         // The parts that can run from Draw Things checkpoints (catalog
         // `check.drawthings`), and the ones linked.
@@ -1897,7 +1923,7 @@ Controller::capability_tree() const
       // installed, compressed already, a link's or vpipe's files).
       if (!e->compress.empty()) {
         const std::string why =
-            !installed                ? "missing"
+            !installed || info.frame  ? "missing"
             : info.compressed_bits > 0 || info.other_bits > 0
                 ? "compressed"
             : info.linked              ? "link"
@@ -1906,7 +1932,7 @@ Controller::capability_tree() const
                                                            : "";
         Json widths = Json::array();
         if (why.empty()) {
-          for (const int bits : {8, 4}) {
+          for (const int bits : e->compress_bits) {
             const auto est = compress_estimate_(*e, info.dir, bits);
             widths.push_back(
                 {{"bits", bits}, {"bytes", est.total},
@@ -1914,7 +1940,9 @@ Controller::capability_tree() const
                                ? est.original - est.total : 0}});
           }
         }
+        // `bits` the widths offered, measured or not (MAGI-2-preview: 8)
         row["compress"] = {{"ready", why.empty()}, {"why", why},
+                           {"bits", e->compress_bits},
                            {"widths", std::move(widths)}};
       }
       // Its last read-speed test, while it is still where it was made.
@@ -3932,6 +3960,7 @@ void
 Controller::rescan_models()
 {
   _store->rescan();
+  fit_all_parts_();
   {
     std::lock_guard lk(_downloads_mu);
     _compress_est.clear();
@@ -3943,6 +3972,7 @@ Result<engine::ModelRef>
 Controller::resolve_model_(const models::ModelEntry& e,
                            bool want_preview) const
 {
+  fit_parts_(e);
   auto inst = _store->info(e);
   if (inst.state != models::InstallState::Installed) {
     return make_error(Code::NotFound, msg::kModelNotInstalled,
@@ -4231,7 +4261,12 @@ Controller::download_model(const std::string& model_id,
                           {{"model", e->name},
                            {"bits", std::to_string(copy_bits)}});
       }
-      dir = _store->compressed_dir(e->id, copy_bits);
+      // In the folder asked for: a compressed copy is found in any of
+      // Valtz's own models folders, the slow one too.
+      dir = storage == "slow"
+                ? paths().models_slow / "compressed" /
+                      std::format("{}-{}bit", e->id, copy_bits)
+                : _store->compressed_dir(e->id, copy_bits);
     }
     VALTZ_ASSIGN(fleet::CopyPlan plan,
                  copy_plan_(*e, member_in, dir, copy_bits, &copy_shared));
@@ -4462,15 +4497,21 @@ Controller::download_model(const std::string& model_id,
     return submitted.error();
   }
   // ...and what comes with it (catalog `comes_with`: DeepSeek's GGUFs'
-  // n-gram table), each a download of its own after it.
+  // n-gram table, Flash-Next's GGUFs' vision projector), each a download
+  // of its own after it. One GATED in the model's own repo takes the
+  // token given for it (the same terms accepted, the same hub): without
+  // it Flash-Next's projector was refused, the model blind.
   std::vector<std::string> with{drafter};
   with.insert(with.end(), e->comes_with.begin(), e->comes_with.end());
   for (const auto& w : with) {
     if (const auto* d = _catalog.find(w);
         d && _store->info(*d).state != models::InstallState::Installed) {
-      // From where the model came, where that carries it.
+      // From where the model came, where that carries it (named only
+      // where the engine offers it: else the one chosen).
       const bool there = !_engine->source_path(source, d->hf_path).empty();
-      (void)download_model(d->id, "", there ? source : "", storage);
+      const bool same = d->gated && d->hf_path == e->hf_path;
+      (void)download_model(d->id, same ? hf_token : std::string(),
+                           there && offered ? source : "", storage);
     }
   }
   return rec.id;
@@ -4579,6 +4620,10 @@ Controller::waiting_(JobId job) const
 void
 Controller::download_ended_(const std::string& model, bool ok, bool stopped)
 {
+  // A part landed: the folders that read it laid whole.
+  if (ok) {
+    fit_all_parts_();
+  }
   std::vector<Waiting> go;
   std::vector<Waiting> fail;
   {
@@ -4798,6 +4843,16 @@ compress_parts(const models::ModelEntry& e, int bits)
 
 }
 
+fs::path
+Controller::compress_dest_(const fs::path& original, const std::string& id,
+                           int bits) const
+{
+  const fs::path root = _store->own_root_of(original);
+  return root.empty()
+             ? _store->compressed_dir(id, bits)
+             : root / "compressed" / std::format("{}-{}bit", id, bits);
+}
+
 models::CompressEstimate
 Controller::compress_estimate_(const models::ModelEntry& e,
                                const fs::path& dir, int bits) const
@@ -4830,6 +4885,15 @@ Controller::compress_model(const std::string& model_id, int bits,
   }
   if (bits != 8 && bits != 4) {
     return make_error(Code::InvalidArgument, msg::kCompressBits);
+  }
+  // A width its engine runs (catalog `compress.bits`: MAGI-2-preview 8).
+  if (std::ranges::find(e->compress_bits, bits) == e->compress_bits.end()) {
+    std::string offered;
+    for (const int b : e->compress_bits) {
+      offered += (offered.empty() ? "" : " / ") + std::to_string(b);
+    }
+    return make_error(Code::InvalidArgument, msg::kCompressBitsFor,
+                      {{"model", e->name}, {"bits", offered}});
   }
   if (models_moving_()) {
     return make_error(Code::Busy, msg::kModelsMoving);
@@ -4872,7 +4936,8 @@ Controller::compress_model(const std::string& model_id, int bits,
   const auto est = compress_estimate_(*e, info.dir, bits);
   constexpr std::uint64_t kSpare = 2'000'000'000ULL;
   std::error_code ec;
-  const auto space = fs::space(_store->download_root(), ec);
+  const fs::path dest = compress_dest_(info.dir, e->id, bits);
+  const auto space = fs::space(_store->own_root_of(info.dir), ec);
   if (!ec && space.available < est.written + kSpare) {
     return make_error(Code::Io, msg::kCompressNoRoom,
                       {{"model", e->name},
@@ -4881,7 +4946,6 @@ Controller::compress_model(const std::string& model_id, int bits,
   }
   // Written beside where it goes, under a name the store does not read,
   // and moved in whole once it passed its check.
-  const fs::path dest = _store->compressed_dir(e->id, bits);
   const fs::path staging =
       dest.parent_path() / std::format(".{}.compressing",
                                        dest.filename().string());
@@ -4900,6 +4964,7 @@ Controller::compress_model(const std::string& model_id, int bits,
   spec.id = JobId::make();
   spec.op = std::string(engine::kOpQuantizeModel);
   spec.model.id = e->id;
+  fit_parts_(*e);
   spec.model.dir = info.dir;
   spec.params = {{"output", staging.string()},
                  {"bits", bits},
@@ -4966,7 +5031,7 @@ Controller::compress_model(const std::string& model_id, int bits,
         d["code"] = "io";
         post_("job.failed", ev.job, d);
       } else {
-        const fs::path dest = _store->compressed_dir(entry.id, bits);
+        const fs::path dest = compress_dest_(original, entry.id, bits);
         finish_job_(ev.job, JobState::Finished, dest.string());
         post_("job.finished", ev.job,
               {{"path", dest.string()}, {"model", entry.id},
@@ -5036,7 +5101,7 @@ Controller::compress_finished_(const models::ModelEntry& e, int bits,
       return "its mark could not be written";
     }
   }
-  const fs::path dest = _store->compressed_dir(e.id, bits);
+  const fs::path dest = compress_dest_(original, e.id, bits);
   fs::remove_all(dest, ec);
   ec.clear();
   fs::rename(staging, dest, ec);
@@ -5235,6 +5300,149 @@ Controller::keep_compressed(const std::string& model_id, bool compressed)
   return freed;
 }
 
+void
+Controller::fit_parts_(const models::ModelEntry& e) const
+{
+  if (e.shares.empty()) {
+    return;
+  }
+  const auto info = _store->info(e);
+  if (info.state != models::InstallState::Installed || info.linked ||
+      info.compressed_bits > 0 || info.dir.empty()) {
+    return;
+  }
+  const fs::path own = _store->own_root_of(info.dir);
+  if (own.empty()) {
+    return;
+  }
+  for (const auto& sh : e.shares) {
+    const fs::path here = info.dir / sh.path;
+    std::error_code ec;
+    // Its own copy there (a whole download), or a link that leads to one.
+    if (fs::exists(here, ec)) {
+      continue;
+    }
+    const models::ModelEntry* m = _catalog.find(sh.model);
+    if (m == nullptr) {
+      continue;
+    }
+    const auto mi = _store->info(*m);
+    if (mi.state != models::InstallState::Installed ||
+        mi.compressed_bits > 0 || mi.dir.empty()) {
+      continue;
+    }
+    const fs::path to = (sh.at.empty() ? mi.dir : mi.dir / sh.at)
+                            .lexically_normal();
+    if (to == here.lexically_normal() || !fs::is_directory(to, ec)) {
+      continue;
+    }
+    // A link left leading nowhere (its part moved or deleted): laid again.
+    if (fs::is_symlink(here, ec)) {
+      fs::remove(here, ec);
+    }
+    // Relative where both are in one models folder, so that folder moved
+    // whole keeps them.
+    const fs::path target = _store->own_root_of(to) == own
+                                ? to.lexically_relative(here.parent_path())
+                                : to;
+    fs::create_directory_symlink(target, here, ec);
+    if (ec) {
+      VALTZ_LOG_ERROR("models", "{}: {} not laid to {}: {}", e.id,
+                      here.string(), target.string(), ec.message());
+    } else {
+      VALTZ_LOG_INFO("models", "{}: {} laid from {}'s {}", e.id,
+                     here.string(), m->id, to.string());
+    }
+  }
+}
+
+void
+Controller::fit_frame_(const models::ModelEntry& e) const
+{
+  if (e.frame.empty()) {
+    return;
+  }
+  const auto info = _store->info(e);
+  if (info.state != models::InstallState::Missing) {
+    return;
+  }
+  const models::ModelEntry* from =
+      _catalog.find(jget<std::string>(e.frame, "from", ""));
+  if (from == nullptr) {
+    return;
+  }
+  const auto fi = _store->info(*from);
+  if (fi.state != models::InstallState::Installed ||
+      fi.compressed_bits > 0 || fi.dir.empty()) {
+    return;
+  }
+  // Beside it, in a folder of Valtz's own -- where a download of it
+  // lands; its parts then laid relative -- else (it is linked from
+  // elsewhere) the models folder.
+  fs::path own = _store->own_root_of(fi.dir);
+  if (own.empty()) {
+    own = _store->download_root();
+  }
+  if (e.hf_path.empty()) {
+    return;
+  }
+  std::error_code ec;
+  // All of it or none: a frame missing its tokenizer would be refused
+  // by the engine at a job's launch.
+  const Json copy = jget(e.frame, "copy", Json::object());
+  for (const auto& [folder, files] : copy.items()) {
+    for (const auto& name : files) {
+      if (name.is_string() &&
+          !fs::is_regular_file(fi.dir / name.get<std::string>(), ec)) {
+        return;
+      }
+    }
+  }
+  const fs::path dir = own / e.hf_path / e.subdir;
+  fs::create_directories(dir, ec);
+  // (Bound first: a range-for over a temporary's items() dangles.)
+  const Json files = jget(e.frame, "files", Json::object());
+  for (const auto& [path, content] : files.items()) {
+    const fs::path f = dir / path;
+    fs::create_directories(f.parent_path(), ec);
+    std::ofstream out(f, std::ios::binary | std::ios::trunc);
+    out << to_text(content, 2);
+  }
+  // COPIED, not linked: a download over the frame writes these places,
+  // which must not lead into the model they came from.
+  for (const auto& [folder, files] : copy.items()) {
+    fs::create_directories(dir / folder, ec);
+    for (const auto& name : files) {
+      if (!name.is_string()) {
+        continue;
+      }
+      const fs::path src = fi.dir / name.get<std::string>();
+      const fs::path dst = dir / folder / name.get<std::string>();
+      fs::copy_file(src, dst, fs::copy_options::overwrite_existing, ec);
+      if (ec) {
+        VALTZ_LOG_ERROR("models", "{}'s frame: {} not copied: {}", e.id,
+                        src.string(), ec.message());
+      }
+    }
+  }
+  std::ofstream(dir / models::ModelStore::kFrameMarker) << e.id << "\n";
+  _store->rescan();
+  VALTZ_LOG_INFO("models", "{}: its frame laid in {} (no weights: a DiT "
+                 "given apart runs it)", e.id, dir.string());
+}
+
+void
+Controller::fit_all_parts_() const
+{
+  // Frames first: their parts are then laid in them as any.
+  for (const auto& e : _catalog.models()) {
+    fit_frame_(e);
+  }
+  for (const auto& e : _catalog.models()) {
+    fit_parts_(e);
+  }
+}
+
 std::uint64_t
 Controller::discard_download_(const models::ModelEntry& e)
 {
@@ -5280,25 +5488,21 @@ Controller::discard_download_(const models::ModelEntry& e)
       if (o.id == e.id || o.hf_path.empty()) {
         continue;
       }
-      fs::path place = root / o.hf_path;
-      if (!o.subdir.empty()) {
-        place /= o.subdir;
-      }
-      if (!o.file.empty()) {
-        place /= o.file;
-      }
-      place = place.lexically_normal();
-      if (!inside(place, dir) && !inside(dir, place)) {
-        continue;
-      }
-      if (downloading(o.id)) {
-        return true;
-      }
-      fs::path part = place;
-      part += ".part";
-      if (files && place != mine &&
-          (fs::exists(place, ec) || fs::exists(part, ec))) {
-        return true;
+      for (const fs::path& place : models::places_in(o, root)) {
+        if (!inside(place, dir) && !inside(dir, place)) {
+          continue;
+        }
+        if (downloading(o.id)) {
+          return true;
+        }
+        fs::path part = place;
+        part += ".part";
+        // A link there is one laid to another model's files
+        // (fit_parts_), never its own.
+        if (files && place != mine && !fs::is_symlink(place, ec) &&
+            (fs::exists(place, ec) || fs::exists(part, ec))) {
+          return true;
+        }
       }
     }
     return false;
@@ -5339,6 +5543,26 @@ Controller::discard_download_(const models::ModelEntry& e)
     drop(part);
     if (!whole) {
       drop(file);
+    }
+  } else if (!e.only.empty()) {
+    // A folder it shares (catalog `only`): its own paths in it, those not
+    // whole already, and the links laid in it for its parts (fit_parts_).
+    for (const auto& o : e.only) {
+      const fs::path p = (own / o).lexically_normal();
+      if (!whole && !fs::is_symlink(p, ec) && !taken(p, true)) {
+        what += (what.empty() ? "" : ", ") + p.string();
+        drop(p);
+      }
+    }
+    if (!whole) {
+      for (const auto& sh : e.shares) {
+        if (fs::is_symlink(own / sh.path, ec)) {
+          fs::remove(own / sh.path, ec);
+        }
+      }
+      if (fs::is_directory(own, ec) && fs::is_empty(own, ec)) {
+        fs::remove(own, ec);
+      }
     }
   } else if (!whole && own != repo && !taken(own, true)) {
     what = own.string();
@@ -6654,8 +6878,12 @@ Controller::assistants() const
                                                e->context_bytes_per_token)
                                          : lc.kv_bytes}};
     }
-    if (const auto* d = _catalog.find(
-            jget<std::string>(vp, "mtp_drafter", ""))) {
+    // Its MTP drafter shipped apart (engine.vpipe.mtp_drafter, named to
+    // the chat), or a draft head the ENGINE finds by itself beside the
+    // checkpoint (engine.vpipe.mtp_head: DeepSeek's GGUF's DSpark, the
+    // release's mtp.* shards) -- either drafts once it is here.
+    if (const auto* d = _catalog.find(jget<std::string>(
+            vp, "mtp_drafter", jget<std::string>(vp, "mtp_head", "")))) {
       row["drafter"] = {{"id", d->id},
                         {"name", d->name},
                         {"state", models::to_str(_store->info(*d).state)}};
@@ -7306,6 +7534,11 @@ Controller::helper_params_(const models::ModelEntry& m) const
   bool i8 = jget(vp, "i8_prefill", false);
   if (const int a = agent_i8_prefill_(m); a >= 0) { i8 = a == 1; }
   if (i8) { p["i8_prefill"] = true; }
+  // Room for reasoning it writes whatever is asked (Inkling 2's), past
+  // each reply's own budget (the graph adds it).
+  if (const int r = jget(vp, "reasoning_tokens", 0); r > 0) {
+    p["reasoning_tokens"] = r;
+  }
   // The dtype it computes in (catalog engine.vpipe.compute_dtype):
   // Ternary-Bonsai's f16, which holds its f16 scales exactly -- 0.0007
   // from the reference's fp32 against bf16's 0.011 (vpipe f34a6ce8).
@@ -7417,8 +7650,12 @@ Controller::helper_context_fits_(const models::ModelEntry& m,
     lc.kv_bytes = static_cast<std::uint64_t>(m.context_bytes_per_token);
   }
   const std::uint64_t asked = agent_expert_cache_(m);
-  const auto rest =
-      static_cast<std::uint64_t>(m.held_beside_cache_gb() * 1e9);
+  // What it holds beside its context: beside its experts' cache (a model
+  // whose experts stream), else -- held whole -- its size on disk
+  // (Inkling 2's, its K/V counted as the catalog says).
+  const auto rest = static_cast<std::uint64_t>(
+      (m.resident_gb > 0 ? m.held_beside_cache_gb()
+                         : std::max(0.0, m.disk_gb)) * 1e9);
   const auto floor =
       static_cast<std::uint64_t>(m.expert_cache_floor_gb * 1e9);
   // A context booked as the catalog says (DeepSeek's): vpipe books it
@@ -7427,7 +7664,7 @@ Controller::helper_context_fits_(const models::ModelEntry& m,
   // sizes in leaves past what it holds beside its cache, the cache (the
   // one asked for, kept whole; Auto's, down to its floor) and the working
   // memory: no share held back, the trade being the cache's.
-  if (m.resident_gb > 0 && m.context_bytes_per_token > 0) {
+  if (m.context_bytes_per_token > 0) {
     constexpr std::uint64_t kPage = 16;
     constexpr std::uint64_t kLeast = 32768;
     if (lc.tokens <= 0) {
@@ -7627,6 +7864,64 @@ Controller::submit_chat_(JobId id, std::string purpose, std::string text,
   return id;
 }
 
+// An enhancer's reply read -- the helper's, or an external agent's
+// written to a brief (apply_enhancement) -- into the prompt, as the
+// skill it followed asks: its JSON, a MAGI-2 template's rendered, a
+// MOSS-Image draft compiled, a song's own lyrics and the person's
+// segments put back.
+Result<assist::EnhanceResult>
+Controller::read_enhance_reply_(std::string_view raw, const std::string& song,
+                                const ReplyForm& form) const
+{
+  const std::string after = assist::outside_thinking(raw);
+  auto r = assist::parse_enhance_reply(after);
+  if ((!r.ok() || r->prompt.empty()) && form.plain_caption &&
+      !plain_caption_(after).empty()) {
+    assist::EnhanceResult e;
+    e.prompt = plain_caption_(after);
+    r = std::move(e);
+  }
+  if (form.magi2) {
+    // MAGI-2's JSON rendered as its makers' pe_markdown renders it;
+    // a reply in another shape refused (its words would be no
+    // caption of theirs).
+    auto md = assist::magi2_prompt(after, form.magi2 == 2);
+    if (md.ok()) {
+      assist::EnhanceResult e;
+      e.prompt = std::move(*md);
+      r = std::move(e);
+    } else {
+      r = md.error();
+    }
+  }
+  if (form.canvas.first > 0) {
+    // A MOSS-Image draft -- a caption, or a layout -- compiled for
+    // the picture's canvas, as its skill's script compiles it; a
+    // reply in another shape (a helper ignoring the skill) read as
+    // any other.
+    if (auto j = assist::extract_json_object(raw); j.ok()) {
+      auto p = assist::moss_image_prompt(*j, form.canvas.first,
+                                         form.canvas.second);
+      if (p.ok()) {
+        assist::EnhanceResult e;
+        e.prompt = std::move(*p);
+        e.title = jget<std::string>(*j, "title", "");
+        r = std::move(e);
+      } else if (!r.ok() || r->prompt.empty()) {
+        r = p.error();
+      }
+    }
+  }
+  if (r.ok()) {
+    if (!song.empty()) {
+      r->prompt = assist::keep_song_lyrics(r->prompt, song,
+                                           form.song_style == "caption");
+    }
+    r->prompt = form.apply(std::move(r->prompt));
+  }
+  return r;
+}
+
 void
 Controller::on_chat_event_(const engine::JobEvent& ev,
                            const std::string& purpose,
@@ -7643,51 +7938,10 @@ Controller::on_chat_event_(const engine::JobEvent& ev,
     break;
   case engine::JobEventKind::Output:
     if (purpose == "enhance") {
-      const std::string after = assist::outside_thinking(ev.text);
-      auto r = assist::parse_enhance_reply(after);
-      if ((!r.ok() || r->prompt.empty()) && form.plain_caption &&
-          !plain_caption_(after).empty()) {
-        assist::EnhanceResult e;
-        e.prompt = plain_caption_(after);
-        r = std::move(e);
-      }
-      if (form.magi2) {
-        // MAGI-2's JSON rendered as its makers' pe_markdown renders it;
-        // a reply in another shape refused (its words would be no
-        // caption of theirs).
-        auto md = assist::magi2_prompt(after, form.magi2 == 2);
-        if (md.ok()) {
-          assist::EnhanceResult e;
-          e.prompt = std::move(*md);
-          r = std::move(e);
-        } else {
-          r = md.error();
-        }
-      }
-      if (form.canvas.first > 0) {
-        // A MOSS-Image draft -- a caption, or a layout -- compiled for
-        // the picture's canvas, as its skill's script compiles it; a
-        // reply in another shape (a helper ignoring the skill) read as
-        // any other.
-        if (auto j = assist::extract_json_object(ev.text); j.ok()) {
-          auto p = assist::moss_image_prompt(*j, form.canvas.first,
-                                             form.canvas.second);
-          if (p.ok()) {
-            assist::EnhanceResult e;
-            e.prompt = std::move(*p);
-            e.title = jget<std::string>(*j, "title", "");
-            r = std::move(e);
-          } else if (!r.ok() || r->prompt.empty()) {
-            r = p.error();
-          }
-        }
-      }
+      auto r = read_enhance_reply_(ev.text, song, form);
       if (r.ok()) {
-        if (!song.empty()) {
-          r->prompt = assist::keep_song_lyrics(
-              r->prompt, song, form.song_style == "caption");
-        }
-        r->prompt = form.apply(std::move(r->prompt));
+        // An Atlas enhance node's: its prompt made.
+        enhance_node_done_(ev.job, r->prompt);
         Json d = Json(*r);
         if (!stats.empty()) {
           d["stats"] = stats;
@@ -7696,6 +7950,7 @@ Controller::on_chat_event_(const engine::JobEvent& ev,
       } else {
         // The detail (why the reply did not parse) is for the log.
         VALTZ_LOG_WARN("assist", "unreadable reply: {}", r.error().message);
+        enhance_node_failed_(ev.job);
         Json d = message_fields(msg::kEnhanceUnreadable);
         d["code"] = "corrupt";
         d["raw"] = ev.text;
@@ -7713,6 +7968,7 @@ Controller::on_chat_event_(const engine::JobEvent& ev,
     post_("job.finished", ev.job);
     break;
   case engine::JobEventKind::Failed: {
+    enhance_node_failed_(ev.job);
     finish_job_(ev.job, JobState::Failed, ev.text);
     Json d = {{"code", to_str(ev.error)}, {"message", ev.text}};
     if (const auto key = jget<std::string>(ev.data, "key", "");
@@ -7724,6 +7980,7 @@ Controller::on_chat_event_(const engine::JobEvent& ev,
     break;
   }
   case engine::JobEventKind::Cancelled:
+    enhance_node_failed_(ev.job);
     finish_job_(ev.job, JobState::Cancelled, "");
     post_("job.cancelled", ev.job);
     break;
@@ -7734,6 +7991,143 @@ Controller::on_chat_event_(const engine::JobEvent& ev,
 
 Result<JobId>
 Controller::enhance_prompt(EnhancePromptRequest req)
+{
+  VALTZ_ASSIGN(EnhanceChat c, enhance_chat_(std::move(req)));
+  return submit_chat_(JobId::make(), "enhance", std::move(c.text),
+                      std::move(c.images), c.max_tokens, std::move(c.song),
+                      std::move(c.form), std::move(c.own));
+}
+
+// ENHANCE BY THE CLIENT (DESIGN §9e): what the helper would be sent, for
+// an external agent to write instead -- the skill file whole, apart, and
+// the task with the skill's place marked, so it is read once.
+Result<Controller::EnhanceBrief>
+Controller::enhance_brief(EnhancePromptRequest req)
+{
+  VALTZ_ASSIGN(EnhanceChat c, enhance_chat_(std::move(req)));
+  EnhanceBrief b;
+  b.id = "brief-" + JobId::make().str();
+  b.skill = c.skill;
+  b.skill_text = c.skill_text;
+  b.task = std::move(c.text);
+  if (!c.skill_text.empty()) {
+    // The skill as the task holds it (its trailing space trimmed).
+    std::string_view whole = c.skill_text;
+    while (!whole.empty() &&
+           std::isspace(static_cast<unsigned char>(whole.back()))) {
+      whole.remove_suffix(1);
+    }
+    const auto at = whole.empty() ? std::string::npos : b.task.find(whole);
+    if (at != std::string::npos) {
+      b.task.replace(at, whole.size(),
+                     std::format("[The prompt-writing skill \"{}\" goes "
+                                 "here, whole: it is `skill` beside this "
+                                 "task.]",
+                                 c.skill));
+    } else if (c.form.magi2) {
+      b.task = std::format(
+          "[Follow the prompt-writing template \"{}\" -- `skill` beside "
+          "this task -- whole: its {{user_input_text}} is the request "
+          "below, its {{variation_seed}} empty.]\n\n{}",
+          c.skill, c.request);
+    } else if (c.own) {
+      // A model's own expander: its system message, the task its user
+      // turn.
+      b.task = std::format("[Your instructions: the prompt-writing skill "
+                           "\"{}\", `skill` beside this task.]\n\n{}",
+                           c.skill, b.task);
+    }
+  }
+  for (const auto& in : c.images) {
+    b.pictures.push_back(in.path);
+  }
+  b.max_tokens = c.max_tokens;
+  {
+    std::lock_guard lk(_briefs_mu);
+    // A few kept: a brief not answered within the session's next ones
+    // is gone (asked again).
+    while (_briefs.size() >= 64) {
+      auto oldest = _briefs.begin();
+      for (auto it = _briefs.begin(); it != _briefs.end(); ++it) {
+        if (it->second.made_ms < oldest->second.made_ms) {
+          oldest = it;
+        }
+      }
+      _briefs.erase(oldest);
+    }
+    _briefs[b.id] = {std::move(c.song), std::move(c.form),
+                     project::now_ms()};
+  }
+  return b;
+}
+
+Result<assist::EnhanceResult>
+Controller::apply_enhancement(const std::string& brief,
+                              std::string_view reply)
+{
+  KeptBrief k;
+  {
+    std::lock_guard lk(_briefs_mu);
+    const auto it = _briefs.find(brief);
+    if (it == _briefs.end()) {
+      return make_error(Code::NotFound,
+                        std::format("no brief '{}': ask for another "
+                                    "(enhance_prompt)",
+                                    brief));
+    }
+    k = it->second;
+  }
+  return read_enhance_reply_(reply, k.song, k.form);
+}
+
+Json
+Controller::prompt_skills(const models::ModelEntry& m) const
+{
+  // Each use its makers' guide is for (generate, edit, a clip opening on
+  // a picture: first) -- and a model's own expander's.
+  Json out = Json::array();
+  const Json en = jget(m.prompting, "enhance", Json::object());
+  if (!en.is_object()) {
+    return out;
+  }
+  for (const auto& [use, v] : en.items()) {
+    if (!v.is_string() || v.get<std::string>().empty()) {
+      continue;
+    }
+    const std::string name = v.get<std::string>();
+    if (!prompt_skill_text(m, name).empty()) {
+      out.push_back({{"use", use}, {"skill", name}});
+    }
+  }
+  if (en.contains("expander")) {
+    if (auto ex = expander_chat_(m, ""); ex && !ex->chat.system.empty()) {
+      out.push_back({{"use", "generate"},
+                     {"skill", jget<std::string>(en["expander"], "model",
+                                                 "expander")},
+                     {"expander", true}});
+    }
+  }
+  return out;
+}
+
+std::string
+Controller::prompt_skill_text(const models::ModelEntry& m,
+                              const std::string& skill) const
+{
+  const Json en = jget(m.prompting, "enhance", Json::object());
+  if (en.is_object() && en.contains("expander") &&
+      jget<std::string>(en["expander"], "model", "") == skill) {
+    auto ex = expander_chat_(m, "");
+    return ex ? ex->chat.system : std::string();
+  }
+  if (skill == "magi2-t2v" || skill == "magi2-i2v") {
+    return assist::magi2_request(skill == "magi2-i2v", "{user_input_text}");
+  }
+  return skill_text(skill);
+}
+
+Result<Controller::EnhanceChat>
+Controller::enhance_chat_(EnhancePromptRequest req)
 {
   // Auto's pick for what Start would make: a clip from references is
   // its video `edit` list's (Ref2VA), as generate_video picks.
@@ -7803,12 +8197,18 @@ Controller::enhance_prompt(EnhancePromptRequest req)
   // helper's: MiniMax publishes the edit expander as a prompt only.
   if (m && !edit && req.target == "image") {
     if (auto ex = expander_chat_(*m, req.prompt)) {
-      ReplyForm form{};
-      form.segments = std::move(segs.segments);
-      form.plain_caption = true;
-      return submit_chat_(JobId::make(), "enhance", std::move(ex->text), {},
-                          ex->max_tokens, "", std::move(form),
-                          std::move(ex->chat));
+      EnhanceChat c;
+      c.form.segments = std::move(segs.segments);
+      c.form.plain_caption = true;
+      c.text = std::move(ex->text);
+      c.max_tokens = ex->max_tokens;
+      c.skill = jget<std::string>(
+          jget(jget(m->prompting, "enhance", Json::object()), "expander",
+               Json::object()),
+          "model", "expander");
+      c.skill_text = ex->chat.system;
+      c.own = std::move(ex->chat);
+      return c;
     }
   }
   // A clip written to its makers' own templates (MAGI-2-preview's: words
@@ -7838,14 +8238,20 @@ Controller::enhance_prompt(EnhancePromptRequest req)
            at != std::string::npos; at = words.find("\xEF\xBF\xBC", at)) {
         words.erase(at, 3);
       }
-      ReplyForm form{};
-      form.segments = std::move(segs.segments);
-      form.magi2 = skill == "magi2-i2v" ? 2 : 1;
-      return submit_chat_(JobId::make(), "enhance",
-                          assist::magi2_request(form.magi2 == 2, words),
-                          form.magi2 == 2 ? std::move(shown)
-                                          : std::vector<engine::JobInput>{},
-                          16384, "", std::move(form));
+      EnhanceChat c;
+      c.form.segments = std::move(segs.segments);
+      c.form.magi2 = skill == "magi2-i2v" ? 2 : 1;
+      c.text = assist::magi2_request(c.form.magi2 == 2, words);
+      if (c.form.magi2 == 2) {
+        c.images = std::move(shown);
+      }
+      c.max_tokens = 16384;
+      // Their template IS the skill, the request in its place.
+      c.skill = skill;
+      c.skill_text = assist::magi2_request(c.form.magi2 == 2,
+                                           "{user_input_text}");
+      c.request = std::move(words);
+      return c;
     }
   }
 
@@ -7952,11 +8358,17 @@ Controller::enhance_prompt(EnhancePromptRequest req)
                                             : 512;
   // A song's own lyrics are the person's words: kept as written,
   // whatever the reply did with them.
-  return submit_chat_(JobId::make(), "enhance",
-                      assist::build_enhance_prompt(er), std::move(images),
-                      tokens,
-                      er.target == "audio" && !er.speech ? er.prompt : "",
-                      std::move(form));
+  EnhanceChat c;
+  c.text = assist::build_enhance_prompt(er);
+  c.images = std::move(images);
+  c.max_tokens = tokens;
+  c.song = er.target == "audio" && !er.speech ? er.prompt : "";
+  c.form = std::move(form);
+  if (!er.system.empty()) {
+    c.skill = skill;
+    c.skill_text = er.system;
+  }
+  return c;
 }
 
 void
@@ -8556,6 +8968,55 @@ Controller::set_prompt_text(ProjectId pid, AssetId id,
   return ok_status();
 }
 
+Result<AssetId>
+Controller::new_prompt(ProjectId pid)
+{
+  auto undo = command_(pid, "prompt.new");
+  project::Project* p = project(pid);
+  if (!p) {
+    return make_error(Code::NotFound, msg::kProjectNotOpen);
+  }
+  // Named apart first: renamed to its own name, it would keep it.
+  VALTZ_ASSIGN(project::Asset a, p->add_text("", "", {"prompt"}));
+  (void)p->rename_unique(a.id, "Prompt", 0, /*numbered=*/true);
+  post_("assets.changed", JobId{}, {{"project", pid},
+                                    {"asset", a.id},
+                                    {"reason", "defined"}});
+  return a.id;
+}
+
+Result<AssetId>
+Controller::duplicate_prompt(ProjectId pid, AssetId id)
+{
+  auto undo = command_(pid, "prompt.duplicate", id);
+  project::Project* p = project(pid);
+  if (!p) {
+    return make_error(Code::NotFound, msg::kProjectNotOpen);
+  }
+  VALTZ_ASSIGN(project::Asset src, p->asset(id));
+  if (!is_prompt(src)) {
+    return make_error(Code::InvalidArgument, msg::kNotAPrompt,
+                      {{"name", src.name}});
+  }
+  VALTZ_ASSIGN(std::string text, p->read_text(id));
+  std::vector<std::string> tags = {"prompt"};
+  if (is_named(src)) {
+    tags.push_back(kNamedTag);
+  }
+  VALTZ_ASSIGN(project::Asset a, p->add_text("", text, tags));
+  (void)p->rename_unique(a.id, src.name, 0, /*numbered=*/true);
+  if (!src.folder.empty()) {
+    (void)p->update_asset(a.id, [&](project::Asset& r) {
+      r.folder = src.folder;
+      return ok_status();
+    });
+  }
+  post_("assets.changed", JobId{}, {{"project", pid},
+                                    {"asset", a.id},
+                                    {"reason", "defined"}});
+  return a.id;
+}
+
 Status
 Controller::retext_prompt_(project::Project& p, AssetId id,
                            const std::string& text)
@@ -8587,6 +9048,168 @@ Controller::retext_prompt_(project::Project& p, AssetId id,
   b.info.uti = "public.utf8-plain-text";
   VALTZ_TRY(p.commit_build(id, std::move(b)));
   return ok_status();
+}
+
+std::vector<AssetId>
+Controller::bound_references(ProjectId pid, AssetId id) const
+{
+  std::vector<AssetId> out;
+  const project::Project* p = project(pid);
+  if (!p) {
+    return out;
+  }
+  // Through enhancements of it (each made from one prompt), to the
+  // binding: a few steps at most.
+  for (int depth = 0; depth < 16; ++depth) {
+    auto a = p->asset(id);
+    if (!a.ok() || a->kind != project::AssetKind::Text ||
+        a->origin != project::Origin::Derived || a->recipe.is_nil()) {
+      return out;
+    }
+    auto r = p->recipe(a->recipe);
+    if (!r.ok()) {
+      return out;
+    }
+    if (r->op == kBindOp) {
+      for (const auto& in : r->inputs) {
+        if (in.role == "reference" && p->asset(in.asset).ok()) {
+          out.push_back(in.asset);
+        }
+      }
+      return out;
+    }
+    if (r->op != kEnhanceOp || r->inputs.empty()) {
+      return out;
+    }
+    id = r->inputs.front().asset;
+  }
+  return out;
+}
+
+Result<AssetId>
+Controller::bind_prompt_(project::Project& p, ProjectId pid, AssetId prompt,
+                         const std::vector<AssetId>& refs)
+{
+  VALTZ_ASSIGN(project::Asset src, p.asset(prompt));
+  if (src.kind != project::AssetKind::Text) {
+    return make_error(Code::InvalidArgument, msg::kGenerateTakesPrompt,
+                      {{"name", src.name}});
+  }
+  VALTZ_ASSIGN(std::string words, p.read_text(prompt));
+  project::Recipe r;
+  r.op = kBindOp;
+  r.inputs.push_back({"prompt", prompt, 0});
+  for (const auto& a : refs) {
+    if (auto x = p.asset(a); !x.ok()) {
+      return x.error();
+    }
+    r.inputs.push_back({"reference", a, 0});
+  }
+  VALTZ_ASSIGN(project::Asset b,
+               p.define_derived(words_name(words), project::AssetKind::Text,
+                                std::move(r), 64, /*numbered=*/true));
+  VALTZ_TRY(p.update_asset(b.id, [&](project::Asset& a) {
+    a.tags.push_back("prompt");
+    a.tags.push_back("bound");
+    a.folder = src.folder;
+    return ok_status();
+  }));
+  VALTZ_TRY(retext_prompt_(p, b.id, words));
+  post_("assets.changed", JobId{}, {{"project", pid},
+                                    {"asset", b.id},
+                                    {"reason", "defined"}});
+  return b.id;
+}
+
+void
+Controller::enhance_node_done_(JobId job, const std::string& words)
+{
+  EnhanceNodeJob e;
+  {
+    std::lock_guard lk(_enhance_nodes_mu);
+    auto it = _enhance_nodes.find(job);
+    if (it == _enhance_nodes.end()) {
+      return;
+    }
+    e = it->second;
+    _enhance_nodes.erase(it);
+  }
+  project::Project* p = project(e.project);
+  if (!p) {
+    return;
+  }
+  CoreWrites core;
+  auto undo = command_(e.project, "prompt.enhance");
+  auto made = [&]() -> Result<AssetId> {
+    VALTZ_ASSIGN(project::Asset src, p->asset(e.prompt));
+    project::Recipe r;
+    r.op = kEnhanceOp;
+    r.inputs.push_back({"prompt", e.prompt, 0});
+    r.params["for"] = e.target;
+    if (!e.model.empty()) {
+      r.params["written_for"] = e.model;
+    }
+    VALTZ_ASSIGN(project::Asset a,
+                 p->define_derived(words_name(words),
+                                   project::AssetKind::Text, std::move(r),
+                                   64, /*numbered=*/true));
+    VALTZ_TRY(p->update_asset(a.id, [&](project::Asset& x) {
+      x.tags.push_back("prompt");
+      x.folder = src.folder;
+      return ok_status();
+    }));
+    VALTZ_TRY(retext_prompt_(*p, a.id, words));
+    return a.id;
+  }();
+  if (!made.ok()) {
+    VALTZ_LOG_WARN("atlas", "an enhanced prompt not made: {}",
+                   made.error().message);
+    enhance_node_failed_(job);
+    return;
+  }
+  if (auto nodes = p->generate_nodes(); nodes.ok()) {
+    for (auto& n : *nodes) {
+      if (jget<std::string>(n, "id", "") == e.node &&
+          n.contains("started")) {
+        n["started"]["asset"] = made->str();
+      }
+    }
+    (void)p->set_generate_nodes(*nodes);
+  }
+  post_("assets.changed", JobId{}, {{"project", e.project},
+                                    {"asset", *made},
+                                    {"reason", "defined"}});
+}
+
+void
+Controller::enhance_node_failed_(JobId job)
+{
+  EnhanceNodeJob e;
+  {
+    std::lock_guard lk(_enhance_nodes_mu);
+    auto it = _enhance_nodes.find(job);
+    if (it == _enhance_nodes.end()) {
+      return;
+    }
+    e = it->second;
+    _enhance_nodes.erase(it);
+  }
+  project::Project* p = project(e.project);
+  if (!p) {
+    return;
+  }
+  CoreWrites core;
+  // A draft again, to be run again (no command: nothing to take back).
+  if (auto nodes = p->generate_nodes(); nodes.ok()) {
+    for (auto& n : *nodes) {
+      if (jget<std::string>(n, "id", "") == e.node) {
+        n.erase("started");
+      }
+    }
+    (void)p->set_generate_nodes(*nodes);
+  }
+  post_("assets.changed", JobId{}, {{"project", e.project},
+                                    {"reason", "generate"}});
 }
 
 Result<Controller::AppliedPrompts>
@@ -8843,6 +9466,7 @@ Controller::generate_image(GenerateImageRequest req)
   post_("assets.changed", JobId{}, {{"project", req.project},
                                     {"asset", a.id},
                                     {"reason", "defined"}});
+  note_run_on_(a.id, req.run_on);
   VALTZ_ASSIGN(JobId job, submit_build_(req.project, a.id, a.name));
   // Recorded as a node that ran, to be recalled and made again from the
   // Atlas: its pictures in the row's order -- the one edited named, the
@@ -9130,8 +9754,13 @@ Controller::generate_video(GenerateVideoRequest req)
   // catalog's continuation presets, not the ones that keep a picture.
   auto tctx = tuning_context(*m);
   tctx.continuation = req.continue_from.has_value();
-  VALTZ_TRY(check_preset_loras_(*m, req.preference, overrides,
-                                tctx.continuation));
+  // A FRAME (catalog `frame`) is first refused for want of a DiT: the
+  // preset's LoRAs are for one.
+  const bool frame = _store->info(*m).frame;
+  if (!frame) {
+    VALTZ_TRY(check_preset_loras_(*m, req.preference, overrides,
+                                  tctx.continuation));
+  }
 
   project::Recipe r;
   r.op = std::string(engine::kOpGenerateVideo);
@@ -9150,6 +9779,17 @@ Controller::generate_video(GenerateVideoRequest req)
   apply_tuning_(r, *m, models::resolve_tuning(*m, tctx, req.preference,
                                               false, overrides),
                 req.steps);
+  // Its FRAME alone (catalog `frame`: its configs, no weights): a DiT
+  // given apart runs it -- HyperFlow H3 Flash, pi-H3's pruned DiT, one
+  // dropped on Custom, a Draw Things file -- else nothing would.
+  if (frame) {
+    if (!r.params.contains("dit_file") && !r.params.contains("dit_model")) {
+      return make_error(Code::NotFound, msg::kNeedsDit,
+                        {{"model", m->name}});
+    }
+    VALTZ_TRY(check_preset_loras_(*m, req.preference, overrides,
+                                  tctx.continuation));
+  }
   // The refine's own arithmetic, settled with the model's under
   // kRegeneratePrefix (Custom's, else the refiner's as Settings ›
   // Upscaling keeps it), taken out of the model's.
@@ -9323,6 +9963,7 @@ Controller::generate_video(GenerateVideoRequest req)
   post_("assets.changed", JobId{}, {{"project", req.project},
                                     {"asset", a.id},
                                     {"reason", "defined"}});
+  note_run_on_(a.id, req.run_on);
   VALTZ_ASSIGN(JobId job, submit_build_(req.project, a.id, a.name, {},
                                         std::nullopt, rewrite));
   // Recorded as a node that ran (as a picture's): its keyframes or its
@@ -9658,6 +10299,7 @@ Controller::make_refmod_(const GenerateVideoRequest& req, project::Project& p,
   post_("assets.changed", JobId{}, {{"project", req.project},
                                     {"asset", a.id},
                                     {"reason", "defined"}});
+  note_run_on_(a.id, req.run_on);
   return submit_build_(req.project, a.id, a.name);
 }
 
@@ -10076,7 +10718,14 @@ Controller::ready_(const models::ModelEntry& e) const
   const auto installed = [&](const models::ModelEntry& x) {
     return _store->info(x).state == models::InstallState::Installed;
   };
-  return installed(e) && models::needs_met(_catalog, e, installed);
+  // What it needs, with its weights: a FRAME (catalog `frame`: configs,
+  // no DiT) is ready itself -- a DiT of Custom's runs it -- but serves
+  // no model that needs it (a refiner, P-H3-Image read its DiT).
+  const auto whole = [&](const models::ModelEntry& x) {
+    const auto i = _store->info(x);
+    return i.state == models::InstallState::Installed && !i.frame;
+  };
+  return installed(e) && models::needs_met(_catalog, e, whole);
 }
 
 std::pair<std::string, std::string>
@@ -11304,6 +11953,7 @@ Controller::generate_audio(GenerateAudioRequest req)
   post_("assets.changed", JobId{}, {{"project", req.project},
                                     {"asset", a.id},
                                     {"reason", "defined"}});
+  note_run_on_(a.id, req.run_on);
   VALTZ_ASSIGN(JobId job, submit_build_(req.project, a.id, a.name));
   record(job, pin, *m);
   // Named after its prompt: the micro agent's short name (DESIGN §9c).
@@ -11407,6 +12057,7 @@ Controller::generate_speech_(GenerateAudioRequest& req,
   post_("assets.changed", JobId{}, {{"project", req.project},
                                     {"asset", a.id},
                                     {"reason", "defined"}});
+  note_run_on_(a.id, req.run_on);
   VALTZ_ASSIGN(JobId job, submit_build_(req.project, a.id, a.name));
   // Named after its prompt: the micro agent's short name (DESIGN §9c).
   if (req.name.empty()) {
@@ -11516,6 +12167,7 @@ Controller::drama_speech_(GenerateAudioRequest& req,
   post_("assets.changed", JobId{}, {{"project", req.project},
                                     {"asset", a.id},
                                     {"reason", "defined"}});
+  note_run_on_(a.id, req.run_on);
   VALTZ_ASSIGN(JobId job, submit_build_(req.project, a.id, a.name));
   // Named after its prompt: the micro agent's short name (DESIGN §9c).
   if (req.name.empty()) {
@@ -12190,6 +12842,20 @@ Controller::submit_build_(
       needs.push_back(id);
     }
   }
+  // Where Start's menu said it runs (GenerateImageRequest::run_on): ""
+  // the offload policy; "here"; "member:<id>"; "split".
+  const std::string run_on = take_run_on_(aid);
+  const bool run_here = run_on == "here";
+  const bool run_split = run_on == "split";
+  const std::string run_member =
+      run_on.starts_with("member:") ? run_on.substr(7) : std::string();
+  if (!run_on.empty() && !run_here && !run_split && run_member.empty()) {
+    return make_error(Code::InvalidArgument, msg::kRunOnUnknown,
+                      {{"run_on", run_on}});
+  }
+  if ((run_here || run_split) && !here.ok()) {
+    return here.error();
+  }
   std::vector<Json> members;
   // Its own weight files sent with it, where Settings › Fleet says so
   // (DESIGN §11d): served for the job by this Mac's model share, copied
@@ -12208,10 +12874,23 @@ Controller::submit_build_(
   }
   // A rank of a split asked for by hand (valtzctl --tp) is this Mac's.
   if ((!own_files || weights_from.is_object()) && !no_model &&
-      !r.params.contains("tensor_parallel")) {
+      !r.params.contains("tensor_parallel") && !run_here && !run_split) {
     // (A build held until now is listed already: not its own reason to
     // be sent.)
-    members = fleet_candidates_(r.op, needs, here.ok(), own_bytes, id);
+    members = fleet_candidates_(r.op, needs, here.ok(), own_bytes, id,
+                                run_member);
+  }
+  // One member asked for, and it cannot take it: said, not run here.
+  if (!run_member.empty() && members.empty()) {
+    std::string name = run_member;
+    for (const auto& mb : _fleet ? _fleet->members() : std::vector<Json>{}) {
+      if (jget<std::string>(mb, "id", "") == run_member ||
+          jget<std::string>(mb, "name", "") == run_member) {
+        name = jget<std::string>(mb, "name", run_member);
+      }
+    }
+    return make_error(Code::Unsupported, msg::kRunOnNoMember,
+                      {{"member", name}});
   }
   if (weights_from.is_object() && members.empty()) {
     unshare_job_(id);
@@ -12220,7 +12899,9 @@ Controller::submit_build_(
   // Set to run on the fleet only: never here, and refused while no member
   // can take it (a weight file of one's own included: it is not sent).
   const bool fleet_only =
-      !no_model && offload_policy_(r.op, r.model) == fleet::kOffloadAlways;
+      !run_member.empty() ||
+      (!no_model && !run_here && !run_split &&
+       offload_policy_(r.op, r.model) == fleet::kOffloadAlways);
   if (fleet_only && members.empty()) {
     return make_error(Code::Unsupported, msg::kFleetOnlyNoMember);
   }
@@ -12368,10 +13049,25 @@ Controller::submit_build_(
     const double volume = jget(r.params, "width", 0.0) *
                           jget(r.params, "height", 0.0) * frames;
     Json prior = timing_prior_(*p, r);
+    JobTiming timing(steady_seconds(), std::move(prior), volume, frames);
+    // A clip refined in its own denoise (catalog engine.vpipe.refine):
+    // what a refine step costs in preview steps, measured at its size,
+    // for a Mac with no refined clip of the model behind it.
+    if (const auto* me = _catalog.find(r.model)) {
+      const Json rf = jget(jget(me->engine, "vpipe", Json::object()),
+                           "refine", Json::object());
+      const int above = jget(rf, "above", 0);
+      const int w = jget(r.params, "width", 0);
+      const int h = jget(r.params, "height", 0);
+      const Json at = jget(rf, "step_cost_at", Json::array());
+      if (above > 0 && std::min(w, h) > above && at.is_array() &&
+          at.size() == 2 && at[0].is_number() && at[1].is_number()) {
+        timing.set_refine_cost(jget(rf, "step_cost", 0.0),
+                               at[0].get<double>() * at[1].get<double>());
+      }
+    }
     std::lock_guard lk(_timing_mu);
-    _timing.insert_or_assign(spec.id, JobTiming(steady_seconds(),
-                                                std::move(prior), volume,
-                                                frames));
+    _timing.insert_or_assign(spec.id, std::move(timing));
   }
 
   JobRecord rec;
@@ -12449,12 +13145,21 @@ Controller::submit_build_(
   // SPLIT with the Mac this one is paired with over Thunderbolt (DESIGN
   // §11c, split.cc): a clip whose DiT splits runs one rank here and the
   // other there -- or, not this time, as ever, why said.
-  if (here.ok() && awaits.empty() && !fleet_only) {
+  if (here.ok() && awaits.empty() && !fleet_only && !run_here) {
     auto plan = split_plan_(r, spec.model, carried, rec.id);
     if (plan.ok()) {
       VALTZ_TRY(run_split_(std::move(*plan), std::move(spec), r, rec.title,
                            std::move(sink)));
       return rec.id;
+    }
+    // Asked to split: why not, said -- not made whole.
+    if (run_split) {
+      const auto* sm = _catalog.find(r.model);
+      if (plan.error().code == Code::Unsupported) {
+        return plan.error();
+      }
+      return make_error(Code::Unsupported, msg::kRunOnNoSplit,
+                        {{"model", sm ? sm->name : r.model}});
     }
     if (plan.error().code == Code::Unsupported) {
       VALTZ_LOG_INFO("fleet", "{}: not split -- {}", rec.title,
@@ -12835,8 +13540,10 @@ Controller::on_build_event_(const engine::JobEvent& ev)
               {"progress", ev.progress}};
     if (ev.kind == engine::JobEventKind::Preview) {
       // A clip's frame count and rate -- a regenerated clip's decoded
-      // draft says so -- an export's frame and phase.
-      for (const char* k : {"frames", "fps", "frame", "phase", "draft"}) {
+      // draft says so -- an export's frame and phase; a refined clip's
+      // refine steps (after the preview's own).
+      for (const char* k : {"frames", "fps", "frame", "phase", "draft",
+                            "refine_steps"}) {
         if (ev.data.is_object() && ev.data.contains(k)) {
           d[k] = ev.data[k];
         }
@@ -13682,11 +14389,34 @@ Controller::busy_here_(JobId except) const
   return false;
 }
 
+void
+Controller::note_run_on_(AssetId aid, const std::string& run_on)
+{
+  if (run_on.empty()) {
+    return;
+  }
+  std::lock_guard lk(_run_on_mu);
+  _run_on[aid] = run_on;
+}
+
+std::string
+Controller::take_run_on_(AssetId aid)
+{
+  std::lock_guard lk(_run_on_mu);
+  auto it = _run_on.find(aid);
+  if (it == _run_on.end()) {
+    return {};
+  }
+  std::string out = std::move(it->second);
+  _run_on.erase(it);
+  return out;
+}
+
 std::vector<Json>
 Controller::fleet_candidates_(const std::string& op,
                               const std::vector<std::string>& models,
                               bool here, std::uint64_t weights,
-                              JobId except) const
+                              JobId except, const std::string& only) const
 {
   std::vector<Json> out;
   if (!_fleet) {
@@ -13701,15 +14431,21 @@ Controller::fleet_candidates_(const std::string& op,
   // cannot run it or is busy (local first); else a member first.
   const std::string policy =
       offload_policy_(op, models.empty() ? "" : models.front());
-  if (policy == fleet::kOffloadNever) {
+  // (one member asked for by name: whatever the policy says)
+  if (only.empty() && policy == fleet::kOffloadNever) {
     return out;
   }
-  if (policy == fleet::kOffloadLocalFirst && here && !busy_here_(except) &&
-      !prefer) {
+  if (only.empty() && policy == fleet::kOffloadLocalFirst && here &&
+      !busy_here_(except) && !prefer) {
     return out;
   }
   const auto* m = models.empty() ? nullptr : _catalog.find(models.front());
   for (auto& member : _fleet->members()) {
+    // (by its id, or the name it goes by)
+    if (!only.empty() && jget<std::string>(member, "id", "") != only &&
+        jget<std::string>(member, "name", "") != only) {
+      continue;
+    }
     const Json self = jget(member, "self", Json::object());
     if (!jget(self, "accepting", false) || jget(self, "busy", false) ||
         jget(self, "serving", false) ||
@@ -13929,13 +14665,16 @@ Controller::fleet_self_() const
   Json runs = Json::array();
   Json shares = Json::array();
   Json shares_compressed = Json::object();
+  Json compressed_in_use = Json::array();
   for (const auto& m : _catalog.models()) {
     const auto info = _store->info(m);
-    if (info.state != models::InstallState::Installed ||
+    // (A frame -- configs alone -- is no model to offer.)
+    if (info.state != models::InstallState::Installed || info.frame ||
         fc.withheld_models.contains(m.id)) {
       continue;
     }
     installed.push_back(m.id);
+    if (info.compressed_bits > 0) { compressed_in_use.push_back(m.id); }
     // Its own files to hand over: its original where it is here, and
     // its compressed copy (DESIGN §8b) -- in use or set aside -- apart;
     // not a quantized variant (made here from its source).
@@ -14037,6 +14776,9 @@ Controller::fleet_self_() const
           {"splits_decode", up && _engine->splits_decode()},
           {"split_families",
            up ? Json(_engine->split_families()) : Json::array()},
+          // The models it runs from a compressed copy (DESIGN §8b): a
+          // family whose split takes no pack (MAGI-2) is made whole.
+          {"compressed_in_use", compressed_in_use},
           // Its MODEL SHARE (DESIGN §11d): the port, where it answers
           // without a cable, and the models it hands a member.
           {"share_port", _share ? _share->port() : 0},

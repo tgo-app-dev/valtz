@@ -52,6 +52,15 @@ struct ComposerStack: View {
     /// composer stands with it open.
     @State private var panelHeights: [ComposerPanel: CGFloat] = [:]
     @State private var promptLines = 1
+    /// The agent's chat input's own height, lines and whole height --
+    /// apart from the box's: given the box's as the Prompt Editor opened
+    /// out of it, it measured its own a pass later and sprang to it on a
+    /// curve of its own inside the card's, the input and the status row
+    /// over it shaking before they settled. The box keeps its own for the
+    /// way back.
+    @State private var chatHeight: CGFloat = PromptEditor.chatMinHeight
+    @State private var chatLines = 1
+    @State private var chatFullHeight: CGFloat = PromptEditor.chatMinHeight
     @State private var dropTargeted = false
     /// The attach capture's card, where it lies in the prompt card; and
     /// its GHOST flying into the thumbnail it became.
@@ -122,19 +131,24 @@ struct ComposerStack: View {
                             TimelineSwitch(model: model, toTimeline: false) {
                                 model.showTimeline(false)
                             }
-                            .offset(x: -36)
+                            .tourTarget("timeline.close")
+                            // A few points off its edge: of a piece with
+                            // the box it switches.
+                            .offset(x: -29)
                         }
                         .transition(.move(edge: .trailing)
                             .combined(with: .opacity))
                 } else {
                     promptCard
+                        .tourTarget("prompt.box")
                         .overlay(alignment: .trailing) {
                             if !immersive && model.timelineAvailable {
                                 TimelineSwitch(model: model,
                                                toTimeline: true) {
                                     model.showTimeline(true)
                                 }
-                                .offset(x: 36)
+                                .tourTarget("timeline.open")
+                                .offset(x: 29)
                                 .transition(.opacity)
                             }
                         }
@@ -480,16 +494,16 @@ struct ComposerStack: View {
     /// The input's words: as the box takes them, a line or two at first,
     /// growing to a quarter of the card.
     private var chatText: some View {
-        PromptEditor(model: model, height: $promptHeight,
-                     dropTargeted: $dropTargeted, lines: $promptLines,
+        PromptEditor(model: model, height: $chatHeight,
+                     dropTargeted: $dropTargeted, lines: $chatLines,
                      compact: false,
                      minHeight: PromptEditor.chatMinHeight,
                      maxHeight: max(PromptEditor.chatMinHeight,
                                     maxPromptHeight / 2),
-                     fullHeight: $promptFullHeight,
+                     fullHeight: $chatFullHeight,
                      highlight: model.searchText,
                      inset: PromptEditor.chatInset, chat: true)
-            .frame(height: promptHeight)
+            .frame(height: chatHeight)
             .overlay(alignment: .topLeading) {
                 if model.prompt.isEmpty {
                     Text(verbatim: model.promptHint)
@@ -696,6 +710,7 @@ struct ComposerStack: View {
                         : "Edit the prompt the window's height, several at once (⇧⌘E)")
         .accessibilityLabel(Text("Prompt Editor"))
         .shortcutHint("⇧⌘E")
+        .tourTarget(immersive ? "prompt.editor.back" : "prompt.editor")
     }
 
     private var scrollFade: some View {
@@ -756,6 +771,7 @@ struct ComposerStack: View {
             .foregroundStyle(.primary)
             .disabled(!model.assistantEnabled)
             .help(model.assistantHelp)
+            .tourTarget("prompt.enhance")
             if clearInText && promptLines <= 2 { clearButton }
         }
         .foregroundStyle(.secondary)
@@ -1176,9 +1192,10 @@ struct ComposerStack: View {
         return Button {
             toggle(p)
         } label: {
+            // No wedge: the generation card's alone says open or shut --
+            // these are told by their card standing open; the room goes
+            // to more of them.
             HStack(spacing: 8) {
-                chevron(open: open)
-                    .padding(.trailing, 2)
                 Image(systemName: symbol)
                     .accessibilityLabel(Text(name))
                     .overlay(alignment: .bottom) {
@@ -1191,8 +1208,7 @@ struct ComposerStack: View {
             }
             .font(.callout)
             .foregroundStyle(.secondary)
-            .padding(.leading, 16)
-            .padding(.trailing, 18)
+            .padding(.horizontal, 15)
             .frame(height: tabHeight)
             .contentShape(Rectangle())
         }
@@ -1237,6 +1253,7 @@ struct ComposerStack: View {
             }
             .buttonStyle(.plain)
             .help(open ? "Hide options" : "Show options")
+            .tourTarget("gen.header")
 
             StartButton(model: model)
         }
@@ -1447,6 +1464,7 @@ struct AttachMenu: View {
         .fixedSize()
         // File › Attach Media…: its Browse….
         .shortcutHint("⇧⌘I")
+        .tourTarget("prompt.attach")
         // An agent at work: its box's attachments still go in (an import
         // adds: the hold lets it through; while held the box is the
         // agent's).
@@ -1477,14 +1495,17 @@ extension View {
             .help(on ? String(localized: "Lower this for the clip to fit in memory") : "")
     }
 
-    func searchMark(_ on: Bool) -> some View {
+    func searchMark(_ level: SearchLevel) -> some View {
         self
-            .foregroundStyle(on ? AnyShapeStyle(Color.black)
-                                : AnyShapeStyle(.secondary))
+            .foregroundStyle(level != .none ? AnyShapeStyle(Color.black)
+                                            : AnyShapeStyle(.secondary))
             .background {
-                if on {
+                if level != .none {
+                    // The current match the find colour; the others a
+                    // paler one, as a find in a document lights them.
                     RoundedRectangle(cornerRadius: 4, style: .continuous)
-                        .fill(Color(nsColor: .findHighlightColor))
+                        .fill(Color(nsColor: .findHighlightColor)
+                            .opacity(level == .current ? 1 : 0.45))
                         .padding(.horizontal, -4)
                         .padding(.vertical, -1)
                 }
@@ -1569,6 +1590,7 @@ private struct ModalityTab: View {
         .buttonStyle(.plain)
         .accessibilityAddTraits(on ? .isSelected : [])
         .shortcutHint(m.shortcut)
+        .tourTarget("tab.\(m.rawValue)")
         .help(help(m))
         // An agent at work holds the project: its box alone, the others'
         // making waits.
@@ -1655,11 +1677,14 @@ private struct HeaderScroll: Equatable {
 ///
 /// Short of room the brief gives way first, as it did, but keeps `brief`
 /// points of its model's name; then the headers SCROLL -- as many whole
-/// ones shown as fit, two at least, the ‹ › before them -- and past that
+/// ones shown as fit, three at least, the ‹ › before them -- and past that
 /// the brief gives way to its least. So the row's least width, which is
 /// the composer's, holds two headers: it held them all, and beside an
 /// open inspector on a small screen the prompt card ran past the window.
 private struct TrayHeaderRow: Layout {
+    /// The fewest headers shown beside the generation card's, the rest
+    /// scrolled.
+    static let leastHeaders = 3
     var room: CGFloat
     var gap: CGFloat
     /// One header's width, each the same; 0 until it is measured.
@@ -1701,15 +1726,19 @@ private struct TrayHeaderRow: Layout {
             return made(full, false, need(full, false, ideal))
         }
         // Every header, the brief whole or giving way as far as `kept`.
-        if header <= 0 || count <= 2 || need(full, false, kept) <= w {
+        if header <= 0 || count <= Self.leastHeaders
+            || need(full, false, kept) <= w {
             return made(full, false, w)
         }
-        // As many whole headers as fit beside the kept brief, two at least.
+        // As many whole headers as fit beside the kept brief, three at
+        // least.
         let whole = { (k: Int) in
             CGFloat(k) * header + CGFloat(k - 1) * gap
         }
         var k = count - 1
-        while k > 2 && need(whole(k), true, kept) > w { k -= 1 }
+        while k > Self.leastHeaders && need(whole(k), true, kept) > w {
+            k -= 1
+        }
         return made(whole(k), true, w)
     }
 
@@ -1884,7 +1913,7 @@ private struct AdjustPanel: View {
                     step: 0.01, fine: 0.001, width: 34,
                     help: String(localized: "The layer's alpha: 100% as it is, lower to let what is under it show through, 0% clear. ⌥ for finer steps; double-click for 100%."),
                     onChange: { model.setAdjustment(.alpha, $0) })
-                    .searchMark(model.searchHits.contains(
+                    .searchMark(model.searchLevel(
                         ImageAdjustments.Key.alpha.rawValue))
                 Divider()
                 HStack(alignment: .top, spacing: 28) {
@@ -1910,7 +1939,7 @@ private struct AdjustPanel: View {
         GridRow {
             Text(key.label)
                 .foregroundStyle(.secondary)
-                .searchMark(model.searchHits.contains(key.rawValue))
+                .searchMark(model.searchLevel(key.rawValue))
                 .gridColumnAlignment(.trailing)
                 .onTapGesture(count: 2) { model.setAdjustment(key, 0) }
                 .help("Double-click to reset")
@@ -2008,6 +2037,32 @@ extension View {
     }
 }
 
+extension View {
+    /// Start's own look and what goes with it -- a Button's or, in a
+    /// fleet, the menu's holding it: prominent glass, a capsule, its ⌘↩
+    /// label and flash, its help; off while nothing can start.
+    /// `shortcut`: ⌘↩ on it (a Button's; a menu's main part takes none).
+    fileprivate func startLook(_ model: AppModel, shortcut: Bool = true)
+        -> some View {
+        buttonStyle(.glassProminent)
+            // A capsule: the rounder shape sits better inside the tab's
+            // own rounded corner.
+            .buttonBorderShape(.capsule)
+            .keyboardShortcut(
+                shortcut ? KeyboardShortcut(.return, modifiers: .command)
+                         : nil)
+            .shortcutHint("⌘↩")
+            .tourTarget("gen.start")
+            .disabled(!model.canStart)
+            .startFlash(model.startFlash, in: AnyShape(Capsule()))
+            .help(model.startDestinations.isEmpty
+                  ? (model.tasks.isEmpty
+                     ? "Start (⌘↩)"
+                     : "Start (⌘↩): queued after the tasks before it")
+                  : "Start (⌘↩) where the offload policy says; the arrow: on a Mac of the fleet you choose")
+    }
+}
+
 private struct StartFlash: ViewModifier {
     let count: Int
     let shape: AnyShape?
@@ -2044,23 +2099,72 @@ private struct StartButton: View {
         HStack(spacing: 0) {
             // Not the agent's shot: it stops with the agent.
             stop(shown: model.isGenerating && !model.watchingAgentShot)
-            Button(action: model.startPressed) {
-                Text("Start")
-                    .frame(minWidth: 70)
+            // In a fleet (DESIGN §11): where it runs, chosen -- the wedge
+            // INSIDE Start, "Start | v": its main part Start itself, as
+            // the offload policy says, its arrow the menu of places.
+            let places = model.startDestinations
+            if places.isEmpty {
+                Button(action: model.startPressed) {
+                    Text("Start")
+                        .frame(minWidth: 70)
+                }
+                .startLook(model)
+            } else {
+                Menu {
+                    destinations(places)
+                } label: {
+                    Text("Start")
+                        .frame(minWidth: 70)
+                } primaryAction: {
+                    model.startPressed()
+                }
+                .menuStyle(.button)
+                .menuIndicator(.visible)
+                .fixedSize()
+                .startLook(model, shortcut: false)
+                .accessibilityHint(Text("Start On: where it runs"))
+                // ⌘↩ is Start's: a menu takes no shortcut for its main
+                // part, so a hidden button carries it.
+                .background {
+                    Button("Start", action: model.startPressed)
+                        .keyboardShortcut(.return, modifiers: .command)
+                        .disabled(!model.canStart)
+                        .opacity(0)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
             }
-            .buttonStyle(.glassProminent)
-            .keyboardShortcut(.return, modifiers: .command)
-            .shortcutHint("⌘↩")
-            .disabled(!model.canStart)
-            // A capsule: the rounder shape sits better inside the tab's
-            // own rounded corner.
-            .buttonBorderShape(.capsule)
-            .startFlash(model.startFlash, in: AnyShape(Capsule()))
-            .help(model.tasks.isEmpty
-                  ? "Start (⌘↩)"
-                  : "Start (⌘↩): queued after the tasks before it")
         }
         .controlSize(.large)
+    }
+
+    /// The places to run it, each item a Start there.
+    @ViewBuilder
+    private func destinations(_ places: [AppModel.StartDestination])
+        -> some View {
+        Text("Start On")
+        ForEach(places) { d in
+            if d.kind == .member, d.id == places.first(where: {
+                $0.kind == .member })?.id {
+                Divider()
+            }
+            if d.kind == .split { Divider() }
+            Button {
+                model.start(on: d)
+            } label: {
+                switch d.kind {
+                case .here:
+                    Label("This Mac Only", systemImage: "laptopcomputer")
+                case .member:
+                    Label("\(d.name) Only", systemImage: "desktopcomputer")
+                case .split:
+                    Label("Split with \(d.name)",
+                          systemImage: "square.split.2x1")
+                }
+            }
+            .disabled(!d.ready)
+            .help(d.ready ? String() : d.why)
+        }
     }
 
     /// Stop is always THERE, shown while the stage watches a task -- never
@@ -2322,7 +2426,8 @@ private struct DrawerSettings: View {
             }
             .controlSize(.regular)
         } else {
-            generationBody
+            // Its rows' width: the intro's row steps mark the whole row.
+            generationBody.tourTarget("gen.rows")
         }
     }
 
@@ -2371,6 +2476,22 @@ private struct DrawerSettings: View {
                     selector("Favor", Preference.allCases.map { ($0, $0.label) },
                              tips: Preference.allCases.map(\.hint),
                              selection: optional(preference))
+                    // Its Tune segment, for the intro's tour: the last of
+                    // equal shares.
+                    .overlay {
+                        GeometryReader { g in
+                            let n = CGFloat(Preference.allCases.count)
+                            let i = CGFloat(Preference.allCases
+                                .firstIndex(of: .custom) ?? 0)
+                            Color.clear
+                                .frame(width: g.size.width / n,
+                                       height: g.size.height)
+                                .tourTarget("gen.favor.custom")
+                                .position(x: g.size.width / n * (i + 0.5),
+                                          y: g.size.height / 2)
+                        }
+                        .allowsHitTesting(false)
+                    }
                     // Custom's options, from the Custom segment itself (the
                     // segments are equal: the middle of its share) -- not in
                     // the Prompt Editor, whose popover shows them inside. AppKit's
@@ -2446,28 +2567,14 @@ private struct DrawerSettings: View {
     /// A picture's or a clip's rows: its shape and size, a clip's length.
     @ViewBuilder
     private var pictureRows: some View {
+        // The shape: its orientation's glyphs -- a square, a tall and a
+        // wide rectangle -- then, not square, its ratio; a custom size
+        // has its own. One row the width of the others, each half's
+        // segments narrower.
         GridRow {
-            label("Orientation", row: SettingsRow.orientation)
-            // Glyphs: a square, a tall and a wide rectangle.
-            selector("Orientation",
-                     Orientation.allCases.map { ($0, $0.label) },
-                     symbols: Orientation.allCases.map(\.symbol),
-                     selection: optional(orientation))
+            label("Aspect ratio", row: SettingsRow.aspect)
+            aspectRow
                 .gridCellColumns(2)
-        }
-        // A preset that is not square has a ratio to pick; a custom
-        // size has its own.
-        if model.showsAspectRatio {
-            GridRow {
-                label("Aspect ratio", row: SettingsRow.aspect)
-                selector("Aspect ratio",
-                         AspectRatio.allCases.map {
-                             ($0, $0.label(model.orientation))
-                         },
-                         selection: optional($model.aspectRatio))
-                    .gridCellColumns(2)
-            }
-            .transition(.opacity)
         }
         GridRow {
             label("Size", row: SettingsRow.size)
@@ -2477,7 +2584,7 @@ private struct DrawerSettings: View {
                      tips: model.activeModality == .image
                         ? model.sizeClasses.map(\.tip)
                         : model.activeModality == .video
-                        ? model.sizeClasses.map(\.videoTip) : [],
+                        ? model.videoSizeTips : [],
                      selection: sizeChoice)
             SizeField(model: model)
         }
@@ -2526,17 +2633,26 @@ private struct DrawerSettings: View {
             }
             .transition(.opacity)
         }
-        // A clip's length: a preset in seconds, or one typed in the
-        // field beside them (frames or seconds); either is made as the
-        // nearest length the model makes, which the field shows.
-        if model.activeModality == .video && model.modalityRuns {
+        // A clip's length: a preset in seconds -- or, as Settings ›
+        // General › Prompt Box says, a slider stopping at the lengths
+        // the model makes -- or one typed in the field beside them
+        // (frames or seconds); each made as the nearest length the model
+        // makes, which the field shows. Shown before any video model is
+        // here, as the size is: chosen first, the model downloaded after.
+        if model.activeModality == .video {
             GridRow {
                 label("Length", row: SettingsRow.length)
-                selector("Length",
-                         AppModel.clipLengths.map {
-                             ($0, String(localized: "\($0) s"))
-                         },
-                         selection: clipChoice)
+                if model.clipLengthStyle == .slider {
+                    ClipLengthSlider(model: model,
+                                     width: selectorWidth > 0
+                                         ? selectorWidth : 300)
+                } else {
+                    selector("Length",
+                             AppModel.clipLengths.map {
+                                 ($0, String(localized: "\($0) s"))
+                             },
+                             selection: clipChoice)
+                }
                 ClipLengthField(model: model)
             }
             .transition(.opacity)
@@ -2553,6 +2669,46 @@ private struct DrawerSettings: View {
             }
             .transition(.opacity)
         }
+    }
+
+    /// The Aspect Ratio row: the orientation -- wide, square, tall --
+    /// then the ratio, its segments narrower than the other rows'. Its
+    /// whole width (the ratio's half kept for a square or a custom size, shown
+    /// empty) goes into the shared width, so the rows above and below it
+    /// are as wide.
+    private var aspectRow: some View {
+        // Its least: glyphs 32, ratios 42 a segment; wider rows widen
+        // both alike, so every row ends on one edge.
+        let gap: CGFloat = 8, least: CGFloat = 3 * 32 + 3 * 42
+        let room = selectorWidth - gap - 4
+        let k = room > least ? room / least : 1
+        return HStack(spacing: gap) {
+            FilledSegments(
+                items: Orientation.allCases.map { ($0, $0.label) },
+                images: Orientation.allCases.map(\.glyph),
+                selection: optional(orientation), width: .constant(0),
+                segmentWidth: 32 * k)
+                .accessibilityLabel(Text("Orientation"))
+                .fixedSize()
+            FilledSegments(
+                items: AspectRatio.allCases.map {
+                    ($0, $0.label(model.orientation))
+                },
+                selection: optional($model.aspectRatio),
+                width: .constant(0), segmentWidth: 42 * k)
+                .accessibilityLabel(Text("Aspect ratio"))
+                .fixedSize()
+                .opacity(model.showsAspectRatio ? 1 : 0)
+                .allowsHitTesting(model.showsAspectRatio)
+                .accessibilityHidden(!model.showsAspectRatio)
+                .animation(AppModel.motion, value: model.showsAspectRatio)
+        }
+        .fixedSize()
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: {
+            let w = ceil($0)
+            if w > selectorWidth { selectorWidth = w }
+        }
+        .frame(minWidth: selectorWidth, alignment: .leading)
     }
 
     /// Speech's rows (MOSS-TTS, DESIGN §4g): whose voice it speaks in --
@@ -2741,8 +2897,9 @@ private struct DrawerSettings: View {
                 if $0 > labelWidth { labelWidth = $0 }
             }
             .frame(minWidth: labelWidth, alignment: .trailing)
-            .searchMark(model.searchHits.contains(row))
+            .searchMark(model.searchLevel(row))
             .suggestMark(model.memorySuggests(row))
+            .tourTarget("gen.row.\(row)")
             .gridColumnAlignment(.trailing)
     }
 
@@ -2776,6 +2933,44 @@ private struct DrawerSettings: View {
     }
 }
 
+/// A clip's length on a SLIDER (AppModel.clipLengthStyle): its stops the
+/// lengths the model makes, a step of its frame grid apart -- 17 frames
+/// for MiniMax H3 -- from its shortest to its longest (30 s at most: a
+/// longer one is typed in the field); whole seconds while no video model
+/// is here. The field beside it says the length as made.
+private struct ClipLengthSlider: View {
+    @Bindable var model: AppModel
+    var width: CGFloat
+
+    var body: some View {
+        let scale = model.clipLengthScale
+        let fps = model.clipFPS
+        let lowest = Double(scale.lowest), highest = Double(scale.highest)
+        Slider(value: Binding {
+            min(max(Double(model.clipFrames), lowest), highest)
+        } set: { f in
+            model.setClipFrames(f)
+        }, in: lowest...highest, step: Double(scale.step)) {
+            Text("Length")
+        } minimumValueLabel: {
+            Text(verbatim: Self.seconds(lowest / fps))
+        } maximumValueLabel: {
+            Text(verbatim: Self.seconds(highest / fps))
+        }
+        .labelsHidden()
+        .font(.caption.monospacedDigit())
+        .frame(width: width)
+        .help(model.runningModelInfo?.frameGrid == nil
+              ? String(localized: "The clip's length, a second at a time: the video model makes it as the nearest length it can")
+              : String(localized: "The clip's length: each stop is a length this model makes"))
+    }
+
+    /// "2.3 s": one decimal, no grouping.
+    private static func seconds(_ s: Double) -> String {
+        String(format: "%.1f", s) + " s"
+    }
+}
+
 /// A clip's length, as it will be made ("124 frames · 5.2 s"); type
 /// another -- "100 frames", "7.5 s" -- to make it custom. It shows the
 /// length again on Return or when it loses focus, as the model makes it,
@@ -2792,7 +2987,7 @@ private struct ClipLengthField: View {
             .textFieldStyle(.roundedBorder)
             .font(.callout.monospacedDigit())
             .multilineTextAlignment(.center)
-            .frame(width: 150)
+            .frame(width: AppModel.typedFieldWidth)
             .focused($focused)
             .onSubmit(commit)
             .onChange(of: focused) { _, now in
@@ -2826,7 +3021,9 @@ private struct ClipLengthField: View {
 }
 
 /// The output size, as it will be made; type another to make it custom:
-/// "1200x800", "1200 × 800" or "1200*800". It shows the size again on
+/// "1200x800", "1200 × 800" or "1200*800" -- or one side and "?", the
+/// other worked out from the shape (AppModel.setCustomSize). It shows the
+/// size again on
 /// Return or when it loses focus -- snapped to the model's grid, or as it
 /// was if it could not be read -- and follows the other controls unless a
 /// size is being typed.
@@ -2842,7 +3039,7 @@ private struct SizeField: View {
             .textFieldStyle(.roundedBorder)
             .font(.callout.monospacedDigit())
             .multilineTextAlignment(.center)
-            .frame(width: 112)
+            .frame(width: AppModel.typedFieldWidth)
             .focused($focused)
             .onSubmit(commit)
             .onChange(of: focused) { _, now in
@@ -2856,7 +3053,7 @@ private struct SizeField: View {
             .onChange(of: text) { _, t in
                 model.typedSize = t == lastShown ? nil : t
             }
-            .help("Type a size: width × height, as 1200x800 or 1200*800")
+            .help("Type a size: width × height, as 1200x800 or 1200*800 -- or one side and ?, as 1200 x ?: the other from the shape, on the model's grid")
     }
 
     private func show(_ s: String) {
@@ -2892,10 +3089,16 @@ struct FilledSegments<T: Hashable>: NSViewRepresentable {
     /// SF Symbols shown in place of the labels, which become the
     /// segments' tooltips and accessibility names.
     var symbols: [String] = []
+    /// Images shown in place of the labels, as `symbols` are.
+    var images: [NSImage] = []
     /// Tooltips for labelled segments.
     var tips: [String] = []
     @Binding var selection: T?
     @Binding var width: CGFloat
+    /// Every segment this wide: the control as wide as its segments, not
+    /// the shared width (which it does not report: its row does).
+    var segmentWidth: CGFloat? = nil
+    private var compact: Bool { segmentWidth != nil }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -2910,8 +3113,14 @@ struct FilledSegments<T: Hashable>: NSViewRepresentable {
                                    trackingMode: .selectOne,
                                    target: context.coordinator,
                                    action: #selector(Coordinator.changed(_:)))
-        c.segmentDistribution = .fillEqually
+        c.segmentDistribution = segmentWidth == nil ? .fillEqually : .fit
         c.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        // Set before its first measure: a row's width is read from it.
+        if let segmentWidth {
+            for i in 0..<c.segmentCount {
+                c.setWidth(segmentWidth, forSegment: i)
+            }
+        }
         return c
     }
 
@@ -2920,7 +3129,16 @@ struct FilledSegments<T: Hashable>: NSViewRepresentable {
             c.segmentCount = items.count
         }
         for (i, item) in items.enumerated() {
-            if symbols.indices.contains(i) {
+            if let segmentWidth, c.width(forSegment: i) != segmentWidth {
+                c.setWidth(segmentWidth, forSegment: i)
+            }
+            if images.indices.contains(i) {
+                if c.toolTip(forSegment: i) != item.label {
+                    c.setLabel("", forSegment: i)
+                    c.setImage(images[i], forSegment: i)
+                    c.setToolTip(item.label, forSegment: i)
+                }
+            } else if symbols.indices.contains(i) {
                 if c.toolTip(forSegment: i) != item.label {
                     c.setLabel("", forSegment: i)
                     c.setImage(NSImage(systemSymbolName: symbols[i],
@@ -2932,6 +3150,7 @@ struct FilledSegments<T: Hashable>: NSViewRepresentable {
                 if c.label(forSegment: i) != item.label {
                     c.setLabel(item.label, forSegment: i)
                 }
+
                 let tip = tips.indices.contains(i) ? tips[i] : nil
                 if c.toolTip(forSegment: i) != tip {
                     c.setToolTip(tip, forSegment: i)
@@ -2947,9 +3166,9 @@ struct FilledSegments<T: Hashable>: NSViewRepresentable {
         }
         c.isEnabled = context.environment.isEnabled
         // The width the labels need, equal segments: the shared width is
-        // the widest of these.
+        // the widest of these. A compact one reports none: its row does.
         let need = ceil(c.intrinsicContentSize.width)
-        if need > width {
+        if !compact, need > width {
             let shared = $width
             DispatchQueue.main.async {
                 if need > shared.wrappedValue { shared.wrappedValue = need }
@@ -2960,6 +3179,12 @@ struct FilledSegments<T: Hashable>: NSViewRepresentable {
     func sizeThatFits(_ proposal: ProposedViewSize, nsView c: NSSegmentedControl,
                       context: Context) -> CGSize? {
         let own = c.intrinsicContentSize
+        // Its segments' widths, not its intrinsic size: AppKit's ignores
+        // a width set on a segment (measured: 227 for three of 42).
+        if let segmentWidth {
+            return CGSize(width: segmentWidth * CGFloat(items.count) + 2,
+                          height: own.height)
+        }
         return CGSize(width: max(width, ceil(own.width)), height: own.height)
     }
 }

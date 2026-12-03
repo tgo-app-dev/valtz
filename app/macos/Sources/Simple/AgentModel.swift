@@ -128,6 +128,7 @@ extension AppModel {
     /// player's frame, the selected layer and its selected objects. The
     /// core tells the model with the words; it cannot ask the app.
     var agentStage: [String: Any] {
+        if screen == .agent, let kept = agentStageKept { return kept }
         guard let c = activeComposition else { return [:] }
         var s: [String: Any] = ["composition": c.id]
         guard generationJob == nil, viewedAsset == nil,
@@ -171,8 +172,61 @@ extension AppModel {
     /// assistant's suggestion splits the card, or a text asset is being
     /// looked at in a tab of its own (a transcript opened from it).
     var agentChat: Bool {
-        promptImmersive && activeModality.isAgentic && !suggesting
+        if screen == .agent { return activeModality.isAgentic }
+        return promptImmersive && activeModality.isAgentic && !suggesting
             && !activeTabDoNotApply
+    }
+
+    /// The navigation bar's AGENT tab: where Settings › Experimental has
+    /// the Agent on and it has something to think with -- the model it
+    /// thinks with here downloaded (its own, or the Agentic Helper's: the
+    /// settings' `using`; another helper downloaded but not chosen would
+    /// fail its first turn), or the cloud set up (a key in the Keychain,
+    /// or an OpenAI-compatible server's address).
+    var agentTabOffered: Bool {
+        guard agentEnabled, let s = agentSettings else { return false }
+        if let using = s.using, !using.isEmpty,
+           helpers?.models.contains(where: {
+               $0.id == using && $0.state == "installed"
+           }) == true {
+            return true
+        }
+        let p = s.cloud.provider
+        return s.keys[p] == true
+            || (p == "openai-compatible" && !s.cloud.baseUrl.isEmpty)
+    }
+
+    /// The AGENT's screen (AgentScreen) may open: offered, its target on.
+    var canEnterAgentScreen: Bool {
+        agentTabOffered && targetEnabled(.agent)
+    }
+
+    /// The AGENT's screen opened: the box's target the Agent's while it
+    /// is, the one before kept to come back to; and where the person was
+    /// in the editor -- its composition, page or frame, layer, objects --
+    /// kept as what "this page", "this layer" mean to the agent meanwhile
+    /// (agentStage): the stage is not shown. `kept`: agentStage as the
+    /// editor had it, read before the screen changed (AppModel.show).
+    func enterAgentScreen(kept: [String: Any]) {
+        agentStageKept = kept
+        if modality != .agent {
+            targetBeforeAgentScreen = modality
+            setModality(.agent)
+        }
+        if agentTabs.isEmpty {
+            agentTabs = [AgentTab(skills: "full")]
+            agentTabIndex = 0
+        }
+    }
+
+    /// Back from it: the box's target as it was -- unless an agent at
+    /// work holds the box -- and the editor's place its own again.
+    func leaveAgentScreen() {
+        agentStageKept = nil
+        if let m = targetBeforeAgentScreen {
+            targetBeforeAgentScreen = nil
+            if modality == .agent { setModality(m) }
+        }
     }
 
     /// How full the agent's model's context is: the session's, or --
@@ -188,6 +242,8 @@ extension AppModel {
     /// in the Prompt Editor's tab of its own.
     func openAgentTranscript() {
         guard let id = agent?.transcript else { return }
+        // Read in the editor's Prompt Editor, a tab of its own.
+        if screen == .agent { show(.editor) }
         reloadAssets()
         guard let a = asset(id: id), a.kind == "text" else {
             flash(String(localized: "Its transcript is not in Assets any more."),

@@ -63,6 +63,7 @@ set(VALTZ_APP_SOURCES
   Sources/Core/EditorWindows.swift
   Sources/Core/FileHistory.swift
   Sources/Core/Fleet.swift
+  Sources/Core/Server.swift
   Sources/Core/MachineMonitor.swift
   Sources/Core/MarkupDTO.swift
   Sources/Core/SettingsDTO.swift
@@ -84,13 +85,20 @@ set(VALTZ_APP_SOURCES
   Sources/Views/AppKitPopover.swift
   Sources/Views/ColorPanelPlacer.swift
   Sources/Views/ShortcutHints.swift
+  Sources/Views/Onboarding.swift
+  Sources/Views/Tour.swift
   Sources/Views/FleetView.swift
+  Sources/Views/ServerView.swift
   Sources/Views/FleetPolicyViews.swift
   Sources/Views/FleetServing.swift
   Sources/Views/PermissionsView.swift
   Sources/Views/ExperimentalView.swift
   Sources/Views/InspectorView.swift
   Sources/Views/CanvasSize.swift
+  Sources/Views/CompositionInfo.swift
+  Sources/Views/TilePlayer.swift
+  Sources/Views/AtlasTitleBar.swift
+  Sources/Views/AtlasCards.swift
   Sources/Views/ProjectOutput.swift
   Sources/Views/AssetsSection.swift
   Sources/Views/AtlasView.swift

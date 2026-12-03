@@ -754,15 +754,10 @@ Controller::move_model(const std::string& model_id, const std::string& to)
       if (o.id == e->id || o.hf_path.empty()) {
         continue;
       }
-      fs::path place = root / o.hf_path;
-      if (!o.subdir.empty()) {
-        place /= o.subdir;
-      }
-      if (!o.file.empty()) {
-        place /= o.file;
-      }
-      if (fs::exists(place, ec)) {
-        out.push_back(place.lexically_normal());
+      for (const fs::path& place : models::places_in(o, root)) {
+        if (fs::exists(place, ec) && !fs::is_symlink(place, ec)) {
+          out.push_back(place);
+        }
       }
     }
     return out;
@@ -812,7 +807,25 @@ Controller::move_model(const std::string& model_id, const std::string& to)
       }
       return ok_status();
     }
-    for (auto it = fs::recursive_directory_iterator(dir, ec);
+    // A folder it shares (catalog `only`): its own paths in it alone, the
+    // links laid there for its parts left (fit_parts_ lays them again
+    // where it goes).
+    std::vector<fs::path> starts;
+    if (e->only.empty()) {
+      starts.push_back(dir);
+    } else {
+      for (const auto& o : e->only) {
+        const fs::path q = dir / o;
+        if (fs::is_regular_file(q, ec) && !fs::is_symlink(q, ec)) {
+          items.push_back({q, to_root / q.lexically_relative(root),
+                           fs::file_size(q, ec), false});
+        } else if (fs::is_directory(q, ec) && !fs::is_symlink(q, ec)) {
+          starts.push_back(q);
+        }
+      }
+    }
+    for (const auto& start : starts) {
+    for (auto it = fs::recursive_directory_iterator(start, ec);
          !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
       if (!it->is_regular_file(ec) || it->is_symlink(ec) ||
           it->path().filename() == ".DS_Store" || theirs(it->path())) {
@@ -821,6 +834,7 @@ Controller::move_model(const std::string& model_id, const std::string& to)
       items.push_back({it->path(),
                        to_root / it->path().lexically_relative(root),
                        it->file_size(ec), false});
+    }
     }
     return ok_status();
   };
@@ -926,6 +940,9 @@ Controller::move_model_(JobId id, const models::ModelEntry& e, std::string to,
       _moving_model.clear();
     }
     _store->rescan();
+    // A partition moved without its shared parts, or they without it:
+    // its links laid again where it now is.
+    fit_all_parts_();
     finish_job_(id, st, st == JobState::Finished ? to_root.string() : why);
     if (st == JobState::Finished) {
       post_("job.finished", id, {{"what", "model"}, {"model", e.id},

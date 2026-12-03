@@ -131,15 +131,52 @@ extension AppModel {
         setPromptWords(PromptWords())
     }
 
+    /// A transcript double-clicked in Assets on the Agent's screen: its
+    /// conversation shown -- the tab that has it, else a new tab -- while
+    /// its session is this run's (the core keeps them until Valtz quits);
+    /// one from before cannot be taken up again, said.
+    func openAgentChat(transcript a: AssetDTO) {
+        if agent?.transcript == a.id { return }
+        if let i = agentTabs.indices.first(where: {
+            agentTabSession($0)?.transcript == a.id
+        }) {
+            withAnimation(Self.motion) { selectAgentTab(i) }
+            return
+        }
+        guard let core, let projectId else { return }
+        let r = core.agents(project: projectId)
+        let all = r["agents"] as? [[String: Any]] ?? []
+        guard let s = all.first(where: {
+                  $0["transcript"] as? String == a.id
+              }),
+              let id = s["agent"] as? String,
+              let st = core.agentState(id)["session"],
+              let session = DTO.decode(AgentSession.self, st)
+        else {
+            flash(String(localized: "“\(a.name)” is a chat from an earlier run of Valtz: it can be read, not taken up again."),
+                  level: .info)
+            return
+        }
+        withAnimation(Self.motion) {
+            stashAgentTab()
+            agentTabs.append(AgentTab(skills: session.skills ?? "chat",
+                                      session: session))
+            loadAgentTab(agentTabs.count - 1)
+        }
+    }
+
     /// Out of the chat, back to the prompt box: the Prompt Editor folded,
     /// the Agent target kept.
     func leaveAgentChat() {
+        // The Agent's screen is the chat alone: nothing to leave for.
+        guard screen != .agent else { return }
         if promptImmersive { exitImmersivePrompt() }
     }
 
     /// A tab closed: its conversation stopped (its transcript stays in
-    /// Assets). The last one closed leaves a fresh one -- and the chat:
-    /// back to the prompt box, as its (x) goes.
+    /// Assets). The last one closed leaves a fresh one -- and, in the
+    /// editor, the chat: back to the prompt box, as its (x) goes. On the
+    /// Agent's screen the fresh one is shown, empty.
     func closeAgentTab(_ i: Int) {
         guard agentTabs.indices.contains(i) else { return }
         let last = agentTabs.count == 1

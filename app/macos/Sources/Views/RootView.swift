@@ -4,7 +4,8 @@ import UniformTypeIdentifiers
 
 /// The window: the current mode full-bleed under a Preview-style title
 /// bar (TitleBarContent), the inspector column on the right when asked
-/// for, and a navigation panel that stays hidden until ☰ asks for it.
+/// for, and the navigation bar's card tabs along the left unless ☰ hid
+/// it (NavBar).
 struct RootView: View {
     @Bindable var model: AppModel
     @Environment(\.colorScheme) private var scheme
@@ -15,17 +16,26 @@ struct RootView: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 0) {
-                main
-                // A plain column rather than SwiftUI's .inspector, which
-                // over-sizes the stage.
-                if model.showsInspectorColumn {
-                    InspectorColumn(model: model)
+                if model.navOpen {
+                    NavBar(model: model)
+                        .transition(.move(edge: .leading)
+                            .combined(with: .opacity))
                 }
-            }
-            // The room the inspector's width is held to (the editor keeps
-            // its least).
-            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: {
-                model.rootWidth = $0
+                HStack(spacing: 0) {
+                    main
+                    // A plain column rather than SwiftUI's .inspector,
+                    // which over-sizes the stage.
+                    if model.showsInspectorColumn {
+                        InspectorColumn(model: model)
+                    }
+                }
+                // The room the inspector's width is held to (the editor
+                // keeps its least): the bar's is not the editor's.
+                .onGeometryChange(for: CGFloat.self) {
+                    $0.size.width
+                } action: {
+                    model.rootWidth = $0
+                }
             }
             // The editor keeps its width beside it: the window widened
             // for it, and narrowed back after (AppModel.fitWindowToInspector).
@@ -78,6 +88,14 @@ struct RootView: View {
             }
         }
         .fleetAskAlert(model)
+        // The intro's downloads as a chip, in the tour's window while it
+        // runs (DESIGN §10e).
+        .overlay(alignment: .bottomTrailing) {
+            let intro = Onboarding.shared
+            if intro.chip, intro.demo == nil || intro.demo === model {
+                OnboardingChip(intro: intro)
+            }
+        }
         // The title bar's bottom edge: while the pointer is over the title
         // bar, and always while the inspector or the markup toolbar sits
         // under it.
@@ -98,6 +116,13 @@ struct RootView: View {
                 .frame(width: 0, height: 0)
         }
         .onChange(of: model.searchText) { model.searchChanged() }
+        // What it looks through changed: found again, the current kept.
+        .onChange(of: model.searchSourceKey) { model.refreshSearch() }
+        // The Agent no longer offered (switched off, its model gone):
+        // its screen gives way to the editor.
+        .onChange(of: model.agentTabOffered) { _, offered in
+            if !offered && model.screen == .agent { model.show(.editor) }
+        }
         // Unsaved changes: the dot in the window's close button.
         .onChange(of: model.document.dirty, initial: true) { _, dirty in
             model.editorWindow?.isDocumentEdited =
@@ -130,9 +155,8 @@ struct RootView: View {
     }
 
     /// The current mode -- under the markup toolbar, a row of its own
-    /// below the title bar, as Preview's -- with the navigation panel
-    /// over it. Immersive prompt editing takes the editor's place, under
-    /// its own toolbar.
+    /// below the title bar, as Preview's. Immersive prompt editing takes
+    /// the editor's place, under its own toolbar.
     private var main: some View {
         ZStack(alignment: .topLeading) {
             switch model.screen {
@@ -159,6 +183,9 @@ struct RootView: View {
             case .atlas:
                 AtlasView(model: model)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+            case .agent:
+                AgentScreen(model: model)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             case .trainer:
                 TrainerView(model: model, trainer: model.trainer)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -167,17 +194,6 @@ struct RootView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
 
-            if model.navOpen {
-                // Click anywhere else to put the panel away.
-                Color.black.opacity(0.001)
-                    .onTapGesture { model.toggleNav() }
-                NavPanel(model: model)
-                    .padding(.top, 14)
-                    .padding(.leading, 10)
-                    .padding(.bottom, 10)
-                    .transition(.move(edge: .leading)
-                        .combined(with: .opacity))
-            }
         }
     }
 }
@@ -197,6 +213,7 @@ struct InspectorColumn: View {
             Divider()
             InspectorView(model: model)
                 .frame(width: model.inspectorShownWidth - 1)
+                .tourTarget("inspector")
         }
         // The edge's grip: a few points either side of the divider, over
         // it -- AppKit's, so its cursor and drag are the window's own.
@@ -228,8 +245,96 @@ struct InspectorEdgeGrip: NSViewRepresentable {
         private var startX: CGFloat = 0
         private var startWidth: CGFloat = 0
 
-        override func resetCursorRects() {
-            addCursorRect(bounds, cursor: .columnResize)
+        private var dragging = false
+
+        // The resize cursor while the pointer is over the edge or drags
+        // from it, as the timeline's top edge has it (Timeline's
+        // HandleView): a cursor rect here was SwiftUI's hosting view's to
+        // override, and the cursor stayed the arrow (2026-12-01). An area
+        // on its BOUNDS -- hosted by SwiftUI its visibleRect is the whole
+        // window -- each setting asking where the pointer is now, and a
+        // watch on the window's moves while the cursor is the edge's.
+        override func updateTrackingAreas() {
+            super.updateTrackingAreas()
+            trackingAreas.forEach(removeTrackingArea)
+            addTrackingArea(NSTrackingArea(
+                rect: bounds,
+                options: [.mouseEnteredAndExited, .cursorUpdate,
+                          .activeInKeyWindow],
+                owner: self))
+        }
+
+        override func setFrameSize(_ s: NSSize) {
+            super.setFrameSize(s)
+            updateTrackingAreas()
+        }
+
+        override func cursorUpdate(with e: NSEvent) { settle() }
+        override func mouseEntered(with e: NSEvent) { settle() }
+        override func mouseExited(with e: NSEvent) {
+            settle()
+            DispatchQueue.main.async { [weak self] in self?.settle() }
+        }
+
+        override func viewWillMove(toWindow w: NSWindow?) {
+            if w == nil { disarm() }
+            super.viewWillMove(toWindow: w)
+        }
+
+        /// The edge on screen (the hooks: INSPECTOR_EDGE).
+        nonisolated(unsafe) static weak var shown: GripView?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if window != nil { Self.shown = self }
+        }
+
+        /// The pointer over the edge NOW, by its bounds.
+        var pointerOver: Bool {
+            guard let window, !isHiddenOrHasHiddenAncestor else {
+                return false
+            }
+            let p = convert(window.convertPoint(fromScreen:
+                                NSEvent.mouseLocation), from: nil)
+            return bounds.contains(p)
+        }
+
+        func settle() {
+            if dragging || pointerOver {
+                NSCursor.columnResize.set()
+                arm()
+            } else {
+                if NSCursor.current == NSCursor.columnResize {
+                    NSCursor.arrow.set()
+                }
+                disarm()
+            }
+        }
+
+        private var monitor: Any?
+        private var reportedMoves: Bool?
+
+        private func arm() {
+            guard monitor == nil, let window else { return }
+            reportedMoves = window.acceptsMouseMovedEvents
+            window.acceptsMouseMovedEvents = true
+            monitor = NSEvent.addLocalMonitorForEvents(
+                matching: [.mouseMoved, .mouseExited]) { [weak self] e in
+                if let self, e.window === self.window {
+                    // After the event's own handling: what it sets first.
+                    DispatchQueue.main.async { self.settle() }
+                }
+                return e
+            }
+        }
+
+        private func disarm() {
+            if let monitor { NSEvent.removeMonitor(monitor) }
+            monitor = nil
+            if let reportedMoves, let window {
+                window.acceptsMouseMovedEvents = reportedMoves
+            }
+            reportedMoves = nil
         }
 
         // Dragged at once, the window in front or not.
@@ -239,6 +344,8 @@ struct InspectorEdgeGrip: NSViewRepresentable {
             guard let model else { return }
             startX = event.locationInWindow.x
             startWidth = model.inspectorShownWidth
+            dragging = true
+            settle()
         }
 
         override func mouseDragged(with event: NSEvent) {
@@ -246,14 +353,20 @@ struct InspectorEdgeGrip: NSViewRepresentable {
             // Leftward is wider: the column grows into the editor.
             let dx = event.locationInWindow.x - startX
             model.dragInspector(to: startWidth - dx)
+            NSCursor.columnResize.set()
         }
 
         // A double-click puts it back at its least.
         override func mouseUp(with event: NSEvent) {
+            dragging = false
             if event.clickCount == 2 {
                 model?.dragInspector(to: InspectorColumn.width)
             }
+            settle()
         }
+
+        /// The cursor it shows now (the hooks).
+        var cursorShown: Bool { NSCursor.current == NSCursor.columnResize }
     }
 }
 
@@ -267,84 +380,265 @@ extension Color {
     })
 }
 
-/// The ☰ column: a narrow glass strip of icons -- the project's screens
-/// (the editor; the editor VIEW ONLY, its eye -- Tab too; the atlas) at
-/// the top; at the foot what is not the project's -- the LoRA trainer
-/// (Settings › Experimental), the log -- and Settings (⌘,) -- set well
-/// below the title bar's hairline.
-struct NavPanel: View {
+/// The NAVIGATION BAR: the screens as card TABS down the window's left
+/// -- Edit, View (the editor view only; Tab too), Atlas at the top; Train
+/// (Settings › Experimental's LoRA trainer) and Log, which are not the
+/// project's, a group of their own above Settings (⌘,) at the foot --
+/// each its icon over its word. The tabs are all the screen's sheet's
+/// colour, as the tray's headers are their cards': they lie tucked under
+/// the sheet, which casts its shadow along its left edge over them, and
+/// the selected one -- joined to the sheet by fillets, of a piece with
+/// the screen it shows -- casts its own over its neighbours. They lie on
+/// a darker ground in a light window, a grey just lighter than they are
+/// in a dark one, so they float. ☰ in the title bar hides it
+/// and shows it again (AppModel.navOpen, remembered).
+struct NavBar: View {
     @Bindable var model: AppModel
     @Environment(\.openSettings) private var openSettings
+    @Environment(\.colorScheme) private var scheme
+
+    /// Its width: the tabs' faces and their shadows' room on the left.
+    static let width: CGFloat = lead + NavTab.width
+    static let lead: CGFloat = 8
+    private static let gap: CGFloat = 7
+    private static let top: CGFloat = 12
+    static let radius: CGFloat = 10
+    static let fillet: CGFloat = 6
+
+    /// A tab: what it shows and whether it is the one selected.
+    private struct Tab: Identifiable {
+        let id: String
+        let title: String
+        let symbol: String
+        let selected: Bool
+        let hint: String?
+        let action: () -> Void
+    }
+
+    /// The project's screens: the editor, the editor view only, the Atlas
+    /// -- and the Agent's, where it is offered.
+    private var projectTabs: [Tab] {
+        let editing = model.screen == .editor
+        return [
+            Tab(id: "edit", title: AppScreen.editor.tabLabel,
+                symbol: AppScreen.editor.symbol,
+                selected: editing && !model.viewOnly, hint: nil) {
+                model.show(.editor)
+            },
+            Tab(id: "view", title: String(localized: "View"),
+                symbol: "eye", selected: editing && model.viewOnly,
+                hint: String(localized: "Tab")) {
+                model.showViewOnly()
+            },
+            screenTab(.atlas),
+        ] + (model.agentTabOffered ? [screenTab(.agent)] : [])
+    }
+
+    /// What is not the project's: the trainer, where it is on, the log.
+    private var otherTabs: [Tab] {
+        (model.trainerEnabled ? [screenTab(.trainer)] : [])
+            + [screenTab(.log)]
+    }
+
+    private func screenTab(_ s: AppScreen) -> Tab {
+        Tab(id: s.rawValue, title: s.tabLabel, symbol: s.symbol,
+            selected: model.screen == s, hint: nil) { model.show(s) }
+    }
+
+    /// The ground the tabs lie on: dark grey in a light window; in a
+    /// dark one a grey just lighter than the tabs (30 of 255) -- a light
+    /// one glared in a dark room.
+    static func ground(_ s: ColorScheme) -> Color {
+        s == .dark ? Color(white: 0.20) : Color(white: 0.34)
+    }
 
     var body: some View {
-        VStack(spacing: 6) {
-            ForEach(AppScreen.allCases.filter(\.ofTheProject)) { s in
-                NavRow(title: s.label, symbol: s.symbol,
-                       selected: model.screen == s
-                           && !(s == .editor && model.viewOnly)) {
-                    model.show(s)
-                }
-                // The editor as a viewer, right under it: its eye.
-                if s == .editor {
-                    NavRow(title: String(localized: "View Only"),
-                           symbol: "eye",
-                           selected: model.screen == .editor
-                               && model.viewOnly) {
-                        model.showViewOnly()
-                    }
-                    .shortcutHint(String(localized: "Tab"))
-                }
-            }
-            Spacer(minLength: 20)
-            ForEach(AppScreen.allCases.filter {
-                !$0.ofTheProject && ($0 != .trainer || model.trainerEnabled)
-            }) { s in
-                NavRow(title: s.label, symbol: s.symbol,
-                       selected: model.screen == s) {
-                    model.show(s)
-                }
-            }
-            NavRow(title: String(localized: "Settings"), symbol: "gearshape",
-                   selected: false) {
-                model.toggleNav()
-                openSettings()
-            }
-            .shortcutHint("⌘,")
+        let top = projectTabs, foot = otherTabs
+        ZStack(alignment: .topLeading) {
+            Self.ground(scheme)
+            // The tabs behind the sheet, then its shadow over them, then
+            // the selected tab over that, joined to the sheet, its shadow
+            // over its neighbours.
+            column(top, foot, front: false)
+            sheetShadow
+            column(top, foot, front: true)
         }
-        .padding(6)
-        .frame(width: 52)
+        .frame(width: Self.width)
+        .frame(maxHeight: .infinity)
+        // Nothing of the tabs' shadows crosses onto the sheet.
+        .clipped()
+    }
+
+    /// The tabs laid out alike in both layers: the selected one alone in
+    /// front, the rest -- and Settings -- behind.
+    private func column(_ top: [Tab], _ foot: [Tab],
+                        front: Bool) -> some View {
+        VStack(alignment: .leading, spacing: Self.gap) {
+            ForEach(top) { tab($0, front: front) }
+            Spacer(minLength: 20)
+            ForEach(foot) { tab($0, front: front) }
+            settings
+                .opacity(front ? 0 : 1)
+                .allowsHitTesting(!front)
+                .padding(.top, 10)
+        }
+        .padding(.top, Self.top)
+        .padding(.bottom, 12)
+        .padding(.leading, Self.lead)
+        .frame(width: Self.width, alignment: .leading)
         .frame(maxHeight: .infinity, alignment: .top)
-        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 16,
-                                                    style: .continuous))
+    }
+
+    private func tab(_ t: Tab, front: Bool) -> some View {
+        NavTab(title: t.title, symbol: t.symbol, selected: t.selected,
+               scheme: scheme, action: t.action)
+            .opacity(t.selected == front ? 1 : 0)
+            .allowsHitTesting(t.selected == front)
+            .modifier(HintIf(hint: t.selected == front ? t.hint : nil))
+    }
+
+    /// The screen's sheet's shadow along its left edge, on the ground and
+    /// the tabs behind it.
+    private var sheetShadow: some View {
+        HStack(spacing: 0) {
+            Spacer(minLength: 0)
+            LinearGradient(
+                colors: [.black.opacity(0),
+                         .black.opacity(scheme == .dark ? 0.36 : 0.22)],
+                startPoint: .leading, endPoint: .trailing)
+                .frame(width: 14)
+        }
+        .allowsHitTesting(false)
+    }
+
+    /// Settings (⌘,): a round button at the foot, the tabs' colour.
+    private var settings: some View {
+        Button { openSettings() } label: {
+            Image(systemName: "gearshape")
+                .font(.system(size: 14))
+                .foregroundStyle(.secondary)
+                .frame(width: 30, height: 30)
+                .background(Circle().fill(NavTab.card))
+                .shadow(color: .black.opacity(0.18), radius: 6, y: 3)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .help(String(localized: "Settings"))
+        .accessibilityLabel(Text("Settings"))
+        .shortcutHint("⌘,")
+        .tourTarget("nav.settings")
+        // Centred under the tabs' faces.
+        .frame(width: NavTab.width)
     }
 }
 
-/// One of its icons; its name in the tooltip and to VoiceOver.
-private struct NavRow: View {
+/// A key's label (⌘? held) on a tab, where it has one.
+private struct HintIf: ViewModifier {
+    let hint: String?
+    func body(content: Content) -> some View {
+        if let hint { content.shortcutHint(hint) } else { content }
+    }
+}
+
+/// One card tab: its icon over its word, a card lying on its side whose
+/// right end runs under the sheet -- or, selected, joins it.
+private struct NavTab: View {
     let title: String   // already localized
     let symbol: String
     let selected: Bool
+    let scheme: ColorScheme
     let action: () -> Void
     @State private var hovering = false
 
+    /// Its icon's box, and the room round it -- the same above it, left
+    /// and right of it; its word under it, no wider than it.
+    static let icon: CGFloat = 24
+    static let pad: CGFloat = 8
+    /// From its left end to the sheet's edge: the icon and its padding.
+    static let width: CGFloat = icon + 2 * pad
+
+    /// Every tab's colour: the sheet's, the selected one's.
+    static let card = Color(nsColor: .windowBackgroundColor)
+
     var body: some View {
         Button(action: action) {
-            Image(systemName: symbol)
-                .font(.system(size: 16))
-                .foregroundStyle(selected ? Color.accentColor : .secondary)
-                .frame(width: 40, height: 36)
+            VStack(spacing: 2) {
+                Image(systemName: symbol)
+                    .font(.system(size: 17))
+                    .frame(width: Self.icon, height: Self.icon)
+                    .foregroundStyle(selected ? Color.accentColor
+                                              : Color.secondary)
+                Text(verbatim: title)
+                    .font(.system(size: 8.5,
+                                  weight: selected ? .semibold : .regular))
+                    .foregroundStyle(selected ? Color.primary
+                                              : Color.secondary)
+                    .lineLimit(1)
+                    // Never wider than the icon: a longer word shrinks.
+                    .minimumScaleFactor(0.6)
+                    .frame(width: Self.icon)
+            }
+            .padding(.top, Self.pad)
+            .padding(.bottom, Self.pad - 1)
+            .frame(width: Self.width)
+            .background {
+                NavTabShape(radius: NavBar.radius, fillet: NavBar.fillet,
+                            joined: selected)
+                    .fill(Self.card)
+                    .overlay {
+                        if hovering && !selected {
+                            NavTabShape(radius: NavBar.radius,
+                                        fillet: NavBar.fillet, joined: false)
+                                .fill(Color.primary.opacity(0.04))
+                        }
+                    }
+                    .shadow(color: .black.opacity(selected ? 0.30 : 0.14),
+                            radius: selected ? 9 : 6, y: 3)
+            }
             .contentShape(Rectangle())
-            .background(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(selected ? Color.accentColor.opacity(0.16)
-                          : hovering ? Color.primary.opacity(0.06)
-                          : .clear))
         }
         .buttonStyle(.plain)
         .help(title)
         .accessibilityLabel(Text(verbatim: title))
+        .accessibilityAddTraits(selected ? [.isSelected, .isButton]
+                                         : .isButton)
         .onHover { hovering = $0 }
         .animation(.smooth(duration: 0.15), value: hovering)
+    }
+}
+
+/// A tab's card: rounded on its left, square where it meets the sheet on
+/// its right -- and, joined, that edge's corners filleted out into the
+/// sheet's edge above and below it, so the tab and the sheet are one.
+struct NavTabShape: Shape {
+    let radius: CGFloat
+    let fillet: CGFloat
+    let joined: Bool
+
+    func path(in r: CGRect) -> Path {
+        var p = Path()
+        let x0 = r.minX, x1 = r.maxX, y0 = r.minY, y1 = r.maxY
+        let f = joined ? fillet : 0
+        p.move(to: CGPoint(x: x1, y: y0 - f))
+        if joined {
+            // Down the sheet's edge, then left along the tab's top: the
+            // turn rounded about a centre outside the tab -- a fillet.
+            p.addArc(tangent1End: CGPoint(x: x1, y: y0),
+                     tangent2End: CGPoint(x: x0, y: y0), radius: f)
+        }
+        p.addArc(tangent1End: CGPoint(x: x0, y: y0),
+                 tangent2End: CGPoint(x: x0, y: y1), radius: radius)
+        p.addArc(tangent1End: CGPoint(x: x0, y: y1),
+                 tangent2End: CGPoint(x: x1, y: y1), radius: radius)
+        if joined {
+            p.addArc(tangent1End: CGPoint(x: x1, y: y1),
+                     tangent2End: CGPoint(x: x1, y: y1 + f), radius: f)
+            p.addLine(to: CGPoint(x: x1, y: y1 + f))
+        } else {
+            p.addLine(to: CGPoint(x: x1, y: y1))
+        }
+        p.closeSubpath()
+        return p
     }
 }
 

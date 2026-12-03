@@ -11,6 +11,17 @@ import SwiftUI
 /// them; eight run at a time), then the DiT and VAE checkpoints (one of
 /// each in place of the model's own).
 struct TuningPanel: View {
+    /// The groups the panel shows for these options, in its order, by key
+    /// -- the intro's tour walks them. The refine's only where the clip
+    /// is regenerated.
+    static func groupKeys(_ info: TuningInfo, regenerates: Bool = false)
+        -> [String] {
+        TuningGroup.allCases.filter { g in
+            info.options.contains { TuningGroup.of($0) == g }
+                && (g != .regenerate || regenerates)
+        }.map(\.key)
+    }
+
     /// Whose values: the card's (AppModel), a generate node's.
     var model: any TuningHost
     /// Inside another popover (the Prompt Editor's settings): its rows,
@@ -18,6 +29,8 @@ struct TuningPanel: View {
     var embedded = false
     @State private var dropTargeted = false
     @State private var contentSize: CGSize = .zero
+    /// The project's tunes, read as the panel opens and after a save.
+    @State private var tunes: [SavedTune] = []
     /// The popover holding it, which it tells its size.
     @Environment(\.popoverFit) private var fit
 
@@ -67,6 +80,7 @@ struct TuningPanel: View {
                 Text(verbatim: model.tuningTitle)
                     .foregroundStyle(.secondary)
                 Spacer()
+                tunesMenu
                 Menu("Start from") {
                     ForEach(Preference.presets) { p in
                         Button(p.label) { model.resetTuning(to: p) }
@@ -77,6 +91,8 @@ struct TuningPanel: View {
                 .help("Set every option as a preset has it")
             }
             if let info = model.tuningInfo {
+                // Its rows' extent: the intro's group steps mark a group's
+                // header and the options under it (TourTargets.find).
                 Grid(alignment: .leading, horizontalSpacing: 12,
                      verticalSpacing: 7) {
                     ForEach(TuningGroup.allCases) { g in
@@ -91,6 +107,7 @@ struct TuningPanel: View {
                                 Text(g.title)
                                     .font(.caption.weight(.semibold))
                                     .foregroundStyle(.secondary)
+                                    .tourTarget("tune.group.\(g.key)")
                                     .gridCellColumns(3)
                                     .padding(.top, g == .steps ? 0 : 6)
                             }
@@ -105,6 +122,7 @@ struct TuningPanel: View {
                         }
                     }
                 }
+                .tourTarget("tune.rows")
             } else {
                 Text("No options for this model.")
                     .foregroundStyle(.secondary)
@@ -112,6 +130,40 @@ struct TuningPanel: View {
         }
         .controlSize(.small)
         .padding(16)
+    }
+
+    /// Custom's values saved in the project as a TUNE asset (Assets'
+    /// Tunes folder), and those saved before loaded back -- only a tune
+    /// of the model these are for; another model's listed, greyed.
+    private var tunesMenu: some View {
+        Menu("Tunes") {
+            Button("Save to Project") {
+                if model.saveTune() { tunes = model.savedTunes() }
+            }
+            .disabled(model.tuningInfo == nil || model.tuningProject == nil)
+            let mine = tunes.filter(\.matches)
+            let others = tunes.filter { !$0.matches }
+            if !mine.isEmpty {
+                Section("Load") {
+                    ForEach(mine) { t in
+                        Button(t.name) { model.loadTune(t) }
+                    }
+                }
+            }
+            if !others.isEmpty {
+                Section("For other models") {
+                    ForEach(others) { t in
+                        Button("\(t.name) — \(t.modelName)") {}
+                            .disabled(true)
+                    }
+                }
+            }
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .help("Save these values in the project as a tune, or load a tune saved for this model")
+        .onAppear { tunes = model.savedTunes() }
+        .onChange(of: model.tuningModel) { tunes = model.savedTunes() }
     }
 
     /// What the Regenerate group's options are about: the refine at the
@@ -854,6 +906,8 @@ private enum TuningGroup: CaseIterable, Identifiable {
     // The clip's live preview, last.
     case preview
     var id: Self { self }
+    /// Its name for the intro's tour (`tune.group.<key>`).
+    var key: String { String(describing: self) }
 
     var title: String {
         switch self {

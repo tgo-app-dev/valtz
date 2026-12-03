@@ -50,12 +50,24 @@ public:
   // What it took, at `now`: {"seconds", "phases": {phase: seconds},
   // "sequence": [[phase, seconds], ...]} -- every phase it went through
   // (in total, and in the order it came), the one running closed at
-  // `now`.
+  // `now`; a refined clip's "steps" and "refine_steps" beside them.
   Json record(double now) const;
 
   // The prior a later job reads: record() with this job's "volume" and
   // "frames".
   Json prior(double now) const;
+
+  // A CLIP REFINED IN ITS OWN DENOISE (MAGI-2's 1080p refiner): its
+  // preview's steps, then the refine's, each counted on its own (the
+  // progress data's "steps", "refine_steps"). A refine step is no
+  // preview step -- the refiner works at the clip's size: 226 s against
+  // 64 at 1920 x 1088 on an M5 Max -- so the refine is estimated as the
+  // preview's measured pace a step x what a refine step costs in preview
+  // steps x its steps. That cost is the prior's where it was refined
+  // (its two phases and steps, scaled by the area a frame), else
+  // `cost` at `area` pixels a frame (the catalog's measure), scaled
+  // alike.
+  void set_refine_cost(double cost, double area);
 
 private:
   // How long phase `p` took in the prior (in all), scaled to this job;
@@ -66,6 +78,9 @@ private:
   // The prior's sequence from where this job is, when it has gone the
   // prior's way so far: [the phase running's seconds, the rest's].
   std::optional<std::pair<double, double>> along_() const;
+  // The refine's seconds as this job's preview paces it; none before
+  // the preview has been paced, or with no cost to price it by.
+  std::optional<double> refine_expected_() const;
 
   Json        _prior;
   double      _volume_ratio = 1;
@@ -82,6 +97,11 @@ private:
   double      _counted_at = -1;    // when its count began
   double      _counted_from = 0;   //   and from what fraction
   bool        _paced = false;      // a phase's count has passed 5%
+  int         _preview_steps = 0;  // a refined clip's (progress data)
+  int         _refine_steps = 0;
+  double      _preview_step_s = 0;  // its preview's pace, s a step
+  double      _refine_cost = 0;     // the catalog's, in preview steps
+  double      _refine_area = 0;     //   at this many pixels a frame
 };
 
 }

@@ -177,6 +177,13 @@ JobPhase::data() const
     d["pass"] = pass;
     d["passes"] = passes;
   }
+  if (steps > 0) {
+    d["step"] = step;
+    d["steps"] = steps;
+  }
+  if (refine_steps > 0) {
+    d["refine_steps"] = refine_steps;
+  }
   return d;
 }
 
@@ -400,6 +407,40 @@ JobProgress::read(const Json& doc, double now)
             _draft_seen = true;
           }
         }
+        // Refined in its own denoise: the preview's share, then the
+        // refine's, each counted on its own.
+        if (_refine_steps > 0 && _preview_steps > 0 &&
+            p.phase == kPhaseDenoise && p.total > 0) {
+          const std::uint64_t whole =
+              static_cast<std::uint64_t>(_preview_steps + _refine_steps);
+          // The total vpipe opened it with is the preview's (generate-
+          // video's steps); one it has changed to since, the whole.
+          if (_refine_report != i.id) {
+            _refine_report = i.id;
+            _refine_first = p.total;
+          }
+          if (p.total != _refine_first && p.total % whole == 0) {
+            const std::uint64_t split =
+                p.total / whole * static_cast<std::uint64_t>(_preview_steps);
+            if (p.done >= split) {
+              p.phase = kPhaseRefine;
+              p.done -= split;
+              p.total -= split;
+            } else {
+              p.total = split;
+            }
+          }
+          // Each part's steps, of its own: the preview's 20, then the
+          // refine's 5 -- never the 25 of both.
+          p.steps = p.phase == kPhaseRefine ? _refine_steps : _preview_steps;
+          p.refine_steps = _refine_steps;
+          const std::uint64_t per =
+              p.total / static_cast<std::uint64_t>(p.steps);
+          if (per > 0) {
+            p.step = static_cast<int>(
+                std::min<std::uint64_t>(p.done / per, p.steps));
+          }
+        }
         // The draft decoded for the stage, beside the refine (DESIGN
         // §4q): the clip's own decode opens after the refine's denoise.
         if (_regen && _drafted && p.phase == kPhaseDecode &&
@@ -424,7 +465,8 @@ JobProgress::read(const Json& doc, double now)
     // left is finishing (a clip's soundtrack joined). A regenerated
     // clip's main work is its refine.
     const std::string_view main = _regen ? kPhaseRegenerate : kPhaseDenoise;
-    if (i.phase.phase == main || i.phase.phase == kPhaseExport) {
+    if (i.phase.phase == main || i.phase.phase == kPhaseRefine ||
+        i.phase.phase == kPhaseExport) {
       _past = true;
     }
   }

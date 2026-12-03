@@ -2485,6 +2485,13 @@ TEST(graph_builder, chat_decodes_with_the_mtp_head)
     }
     const Json smp = jget(jget(m->engine, "vpipe", Json::object()),
                           "sampling", Json::object());
+    // Inkling 2 as its GGUF states: temperature 1, nothing cut.
+    if (m->family == "inkling-2") {
+      CHECK(jget(smp, "temperature", 0.0) == 1.0);
+      CHECK(jget(smp, "top_p", 0.0) == 1.0);
+      CHECK(jget(smp, "top_k", -1) == 0);
+      continue;
+    }
     if (m->family == "deepseek-v4.1") {
       CHECK(jget(smp, "temperature", 0.0) == 1.0);
       CHECK(jget(smp, "top_p", 0.0) == 0.95);
@@ -3667,6 +3674,24 @@ TEST(graph_builder, magi2_makes_a_clip_and_refines_it_past_540p)
   // Nothing of it kept: the negative is made with the conditioning.
   CHECK(g->encodings.empty());
 
+  // Its live preview (taew2_2, Wan 2.2's latent): on its config stage,
+  // the clip each step; Live Preview off, none.
+  JobSpec pj = j;
+  pj.model.preview = "/m/madebyollin/taehv/taew2_2.safetensors";
+  auto pg = vp::build_video(pj, std::nullopt);
+  REQUIRE_OK(pg);
+  const Json pc = config_of(find_stage(pg->spec, "magi2-model-config"));
+  CHECK(jget<std::string>(pc, "preview_vae", "") ==
+        pj.model.preview.string());
+  CHECK(jget(pc, "preview_every", 0) == 1);
+  CHECK(pg->preview_sink == "preview-sink");
+  pj.params["preview"] = false;
+  auto np = vp::build_video(pj, std::nullopt);
+  REQUIRE_OK(np);
+  CHECK(!config_of(find_stage(np->spec, "magi2-model-config"))
+             .contains("preview_vae"));
+  CHECK(np->preview_sink.empty());
+
   // A picture: shown to the conditioner, its latent the first frame.
   vp::RefImage first{"/tmp/still.png", {1536, 1024}, false, true};
   auto i2v = vp::build_video(j, first);
@@ -3692,6 +3717,25 @@ TEST(graph_builder, magi2_makes_a_clip_and_refines_it_past_540p)
   CHECK(jget(config_of(find_stage(r->spec, "save-video")), "fps", 0.0) ==
         25.0);
   CHECK(r->width == 1920 && r->height == 1088);
+  // Its steps and the refine's, for the progress to count apart: the
+  // option's default 5, or Custom's.
+  CHECK(r->preview_steps == 100 && r->refine_steps == 5);
+  CHECK(g->refine_steps == 0);
+  hd.params["tuning"]["refine_steps"] = 8;
+  auto r8 = vp::build_video(hd, std::nullopt);
+  REQUIRE_OK(r8);
+  CHECK(r8->refine_steps == 8);
+
+  // Sol on the preview: on generate-video, a threshold a step as vpipe's
+  // sol_tau_steps beside its first entry.
+  JobSpec sj = j;
+  sj.params["tuning"] = {{"sol_attn", true}, {"sol_tau", "0,0.25,0.5"}};
+  auto sg = vp::build_video(sj, std::nullopt);
+  REQUIRE_OK(sg);
+  const Json sc = config_of(find_stage(sg->spec, "generate-video"));
+  CHECK(jget(sc, "sol_attn", false));
+  CHECK(jget(sc, "sol_tau", -1.0) == 0.0);
+  CHECK(jget<std::string>(sc, "sol_tau_steps", "") == "0,0.25,0.5");
 }
 
 // Past 768P a clip is DRAFTED at 768 on its short side and REGENERATED

@@ -62,10 +62,12 @@ struct CapabilitiesView: View {
                     .settingsMark(String(localized: "Download From"),
                                   String(localized: "Hugging Face"),
                                   String(localized: "ModelScope"))
+                    .tourTarget("caps.source")
                 }
                 Button("Rescan") { model.rescanModels() }
                     .controlSize(.small)
                     .help("Look for models again")
+                    .tourTarget("caps.rescan")
             }
             ForEach(model.capabilityTree?.families ?? []) { f in
                 let open = expanded.contains(f.id)
@@ -87,6 +89,7 @@ struct CapabilitiesView: View {
                 .accessibilityAddTraits(.isHeader)
                 .accessibilityValue(open ? Text("Expanded")
                                          : Text("Collapsed"))
+                .tourTarget("caps.family.\(f.id)")
                 .id(f.id)
                 if open {
                     ForEach(f.members) { m in
@@ -596,6 +599,10 @@ private struct MemberRow: View {
     @ViewBuilder
     private var stateIcon: some View {
         switch member.state {
+        case "installed" where member.isFrame:
+            Image(systemName: "circle.lefthalf.filled")
+                .foregroundStyle(Color.accentColor)
+                .help("Configuration only: prompts and settings are ready, and a clip runs with a DiT given apart -- HyperFlow H3 Flash or pi-H3 in Favor's Custom, or one dropped on its Tune panel. Download brings its own weights.")
         case "installed":
             Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
                 .help("Installed")
@@ -631,6 +638,10 @@ private struct MemberRow: View {
     /// Its size: as it is on disk, or about what a download would take.
     private var size: String {
         let style = ByteCountFormatStyle(style: .file)
+        if member.isFrame {
+            let est = Int64(member.diskGb * 1e9).formatted(style)
+            return String(localized: "Configuration only · weights about \(est)")
+        }
         if member.state == "installed" && member.bytes > 0 {
             return member.bytes.formatted(style)
         }
@@ -740,6 +751,28 @@ private struct MemberRow: View {
                                 model.startDownload(m, from: c.source)
                             }
                             .help(copyHelp(c))
+                        }
+                        if slow {
+                            // Straight into the slow models folder: no
+                            // copy here first, then a move.
+                            Group {
+                                if let bits = c.bits {
+                                    Button("Copy \(String(bits))-bit Compressed from \(c.name) to Slow Storage") {
+                                        model.startDownload(m, from: c.source,
+                                                            storage: "slow")
+                                    }
+                                } else {
+                                    Button("Copy from \(c.name) to Slow Storage") {
+                                        model.startDownload(m, from: c.source,
+                                                            storage: "slow")
+                                    }
+                                }
+                            }
+                            .disabled(model.capabilityTree?.slowStorage?.there
+                                      != true)
+                            .help(model.capabilityTree?.slowStorage?.there == true
+                                  ? String(localized: "Copy from \(c.name) into the slow models folder: for a model used now and then -- it loads more slowly from there")
+                                  : String(localized: "The slow models folder is not there: is its drive connected?"))
                         }
                     }
                 }
@@ -871,8 +904,9 @@ private struct MemberRow: View {
                     .help(q.ready
                           ? String(localized: "Quantize \(q.fromName) into it: \(String(q.bits))-bit, groups of \(String(q.groupSize)), in the models folder Valtz manages")
                           : String(localized: "Download \(q.fromName) first: this is quantized from it — or link a pack already made"))
-            } else if m.state != "installed" {
+            } else if m.state != "installed" || m.isFrame {
                 downloadButton
+                    .tourTarget("caps.member.\(m.model).download")
                 if m.isGated {
                     Image(systemName: "lock.fill")
                         .font(.caption)
@@ -894,7 +928,8 @@ private struct MemberRow: View {
             if testsReadSpeed && fetching == nil {
                 readSpeedButton
             }
-            if m.state == "installed", let c = m.compress, fetching == nil {
+            if m.state == "installed", !m.isFrame, let c = m.compress,
+               fetching == nil {
                 compressMenu(c)
             }
             if let job = fetching, job.purpose == "relocate",
@@ -914,7 +949,7 @@ private struct MemberRow: View {
                 }
                 Divider()
                 Button("Choose a File or Folder…") { link(from: nil) }
-                if m.state == "installed" {
+                if m.state == "installed" && !m.isFrame {
                     Divider()
                     Button("Check Files") { model.checkModel(m.model) }
                 }
@@ -934,6 +969,7 @@ private struct MemberRow: View {
             .menuStyle(.borderlessButton)
             .fixedSize()
             .help("Use it from where it already is — its files checked first")
+            .tourTarget("caps.member.\(m.model).link")
             if m.state == "installed" && !m.path.isEmpty {
                 Button {
                     NSWorkspace.shared.activateFileViewerSelecting(
@@ -941,6 +977,7 @@ private struct MemberRow: View {
                 } label: { Image(systemName: "folder") }
                     .buttonStyle(.borderless)
                     .help("Show in Finder")
+                    .tourTarget("caps.member.\(m.model).finder")
             }
             if let url = URL(string: m.url) {
                 Link(destination: url) {
@@ -960,7 +997,7 @@ private struct MemberRow: View {
     private var storageButton: some View {
         let m = member
         if let slow = model.capabilityTree?.slowStorage,
-           m.state == "installed",
+           m.state == "installed", !m.isFrame,
            let at = m.storage, at == "fast" || at == "slow" {
             let toSlow = at == "fast"
             Button {
@@ -1165,7 +1202,12 @@ private struct MemberRow: View {
         case "link": return String(localized: "Linked from elsewhere: Valtz compresses only the models it downloaded, replacing the download")
         case "vpipe": return String(localized: "In vpipe's models folder: Valtz compresses only the models it downloaded, replacing the download")
         case "engine": return String(localized: "The engine here cannot compress models")
-        default: return String(localized: "Compress to 8 or 4 bits to free disk space: the download is replaced by a smaller copy")
+        default:
+            // One width offered (MAGI-2-preview: 8 alone) is named so.
+            if let offered = c.bits, offered.count == 1, let b = offered.first {
+                return String(localized: "Compress to \(String(b)) bits to free disk space: the download is replaced by a smaller copy")
+            }
+            return String(localized: "Compress to 8 or 4 bits to free disk space: the download is replaced by a smaller copy")
         }
     }
 
@@ -1285,8 +1327,17 @@ private struct LinkPlace: Identifiable {
 struct GatedDownloadSheet: View {
     @Bindable var model: AppModel
     let member: CapabilityTree.Member
+    /// The intro's: Skip Step beside Cancel -- the model left for later.
+    var onSkip: (() -> Void)?
     @State private var token = ""
     @Environment(\.dismiss) private var dismiss
+
+    init(model: AppModel, member: CapabilityTree.Member,
+         onSkip: (() -> Void)? = nil) {
+        self.model = model
+        self.member = member
+        self.onSkip = onSkip
+    }
 
     private static let tokensPage =
         URL(string: "https://huggingface.co/settings/tokens")!
@@ -1348,6 +1399,13 @@ struct GatedDownloadSheet: View {
             .background(.quaternary.opacity(0.5),
                         in: RoundedRectangle(cornerRadius: 8))
             HStack {
+                if let onSkip {
+                    Button("Skip Step") {
+                        token = ""
+                        onSkip()
+                        dismiss()
+                    }
+                }
                 Spacer()
                 Button("Cancel", role: .cancel) { close() }
                     .keyboardShortcut(.cancelAction)

@@ -138,10 +138,8 @@ final class ClipZoomView: NSView {
         }
         // To the card's fitted size: grown by the zoom, the view is that
         // size again by the next layout.
-        let box = growth.map {
-            CGSize(width: min(bounds.width, $0.fit.width),
-                   height: min(bounds.height, $0.fit.height))
-        } ?? bounds.size
+        // The fitted size itself: zoomed out, the view is smaller.
+        let box = growth.map { $0.fit } ?? bounds.size
         zoom = max(0.01, min(box.width / p.width,
                              box.height / p.height) * backing)
         center = CGPoint(x: p.width / 2, y: p.height / 2)
@@ -189,7 +187,12 @@ final class ClipZoomView: NSView {
         let old = pointsPerPixel
         let ix = center.x + (p.x - bounds.midX) / old
         let iy = center.y - (p.y - bounds.midY) / old
-        zoom = min(64, max(0.02, z))
+        // On the stage, out no further than its card's least.
+        let least = pixels.flatMap { px in
+            growth?.leastZoom(zoom, laying: CGSize(
+                width: px.width * old, height: px.height * old))
+        } ?? 0
+        zoom = min(64, max(0.02, least, z))
         let new = pointsPerPixel
         center = CGPoint(x: ix - (p.x - bounds.midX) / new,
                          y: iy + (p.y - bounds.midY) / new)
@@ -208,8 +211,8 @@ final class ClipZoomView: NSView {
         relayout()
     }
 
-    /// `center` held where the clip keeps CompareCanvas.keepInSight
-    /// points in the view on each axis -- all of it, when it is shorter
+    /// `center` held where the clip covers CompareCanvas.keepInSight of
+    /// the view on each axis -- all of it, when it is shorter
     /// -- and centred where all of it fits the stage's room (`growth`).
     private func keepInView() {
         guard let p = pixels, p.width > 0, p.height > 0 else { return }
@@ -223,7 +226,7 @@ final class ClipZoomView: NSView {
         func held(_ c: CGFloat, _ e1: CGFloat, view v: CGFloat,
                   centred: Bool) -> CGFloat {
             if centred { return e1 / 2 }
-            let m = min(CompareCanvas.keepInSight, e1 * ppp, v)
+            let m = min(CompareCanvas.keepInSight * v, e1 * ppp, v)
             let slack = (v / 2 - m) / ppp
             let lo = -slack, hi = e1 + slack
             return lo <= hi ? min(hi, max(lo, c)) : e1 / 2

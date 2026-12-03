@@ -129,6 +129,10 @@ struct ControllerConfig {
   // A folder moved within one drive is COPIED as one across drives is
   // (set_location): a test's, the copy and the waits seen on one volume.
   bool                               move_by_copy = false;
+  // VALTZ AS A SERVER (DESIGN §9e): its MCP server and inference
+  // provider listening at creation as their settings say -- the app.
+  // valtzctl listens only when asked (serve_open).
+  bool                               serve = false;
 };
 
 // THE PROMPT IS AN ASSET (DESIGN §10c). Every generation request carries
@@ -212,6 +216,12 @@ struct GenerateImageRequest {
   // its settings and links, the seed it ran with -- so the Atlas recalls
   // it and Duplicate makes it again (record_generation_).
   std::string node;
+  // WHERE IT RUNS in a fleet (DESIGN §11, Start's menu): "" as the
+  // offload policy says (Start itself); "here" this Mac alone, never
+  // sent, never split; "member:<id>" that member alone, never here;
+  // "split" split with the paired Mac (DESIGN §11c), refused -- not
+  // made whole -- where it cannot be. Not the recipe's: it made nothing.
+  std::string run_on;
 };
 
 // A clip -- and its soundtrack, made with it -- from a prompt (MiniMax H3
@@ -326,6 +336,7 @@ struct GenerateVideoRequest {
   // <Video 1>, <Audio 1>); otherwise it is dropped.
   std::vector<std::optional<AssetId>> inline_media;
   std::string          node;         // as for a picture
+  std::string          run_on;       // as for a picture
 };
 
 // A SONG from words (YuE2; DESIGN §4d). The prompt holds its style and,
@@ -376,6 +387,7 @@ struct GenerateAudioRequest {
   std::vector<AssetId>     voices;
   std::vector<std::string> voice_texts;
   std::string              node;     // as for a picture
+  std::string              run_on;   // as for a picture
 };
 
 // A model QUANTIZED from its source (catalog `quantize`; vpipe's
@@ -1157,6 +1169,16 @@ public:
   Result<std::int64_t> composition_length(ProjectId, AssetId);
   // A timeline's length, in its frames; 0: its layers' latest end.
   Status set_timeline(ProjectId, AssetId, std::int64_t frames);
+  // A TIMELINE'S FRAME RATE (DESIGN §6a), set at any time -- MAGI-2's
+  // 25 fps clips on a timeline made at 24. What it holds keeps its place
+  // in SECONDS: every layer's start and length, every keyed track's keys
+  // (its look, crop, speed, sound -- from the layer's start), and its set
+  // length are counted again at the new rate, to the nearest frame; a
+  // layer elsewhere showing it keeps its marks at the old rate. The
+  // project's timeline carries the project's output rate with it. A
+  // timeline of pictures alone (a sound's counts milliseconds). A
+  // command.
+  Status set_composition_rate(ProjectId, AssetId, Rational rate);
   // A still's PAGES (DESIGN §6a): drawn a page at a time, as a timeline's
   // frames are, with no sound -- a layer's `offset` its first page, its
   // `duration` its pages (0: to the last), its look keyed by page from
@@ -1204,8 +1226,8 @@ public:
   // exporting the project writes -- its colour space, a timeline's frame
   // rate, its sound's channels and sample rate; an asset keeps its own.
   // The frame rate is the project timeline's own -- a clip at another
-  // rate is resampled to it -- so it changes only while that timeline is
-  // empty (kOutputRateSet). A command.
+  // rate is resampled to it -- and changing it retimes that timeline as
+  // set_composition_rate does. A command.
   Result<project::OutputSettings> project_output(ProjectId);
   Status set_project_output(ProjectId, const project::OutputSettings&);
   // The project SET UP (Information › Project): its composition -- a
@@ -1330,7 +1352,29 @@ public:
   // ("node"). {"node": as it is after} -- "start" adds "job", "asset".
   // Refused: a second text, a medium the target does not read, a node
   // that has run (but for duplicate and remove).
+  // Two targets make a PROMPT, not media: "bind" -- a prompt and any
+  // media in order, made a BOUND PROMPT (a derived text, op
+  // `bind-prompt`: the prompt's words, its references the media) at
+  // Start -- and "enhance" -- one prompt, bound or not, rewritten by the
+  // enhancer for `for` (image | video | audio) and `model` ("" Auto's):
+  // an ENHANCED PROMPT (op `enhance-prompt`), bound with what its input
+  // was bound with, made as the reply comes (its own command). A
+  // generation given a bound prompt takes its references as its row,
+  // which is then not its to change (kGenerateBoundRow).
   Result<Json> generate_node_op(ProjectId, const Json& req);
+  // A prompt's BOUND references (bind-prompt, through enhancements of
+  // it), in order; none for a prompt not bound.
+  std::vector<AssetId> bound_references(ProjectId, AssetId) const;
+  // Favor's Custom values SAVED as a TUNE (controller/tunings.cc): a
+  // text asset of JSON tagged "tune", in the Tunes folder, naming its
+  // model. `req`'s "action": "save" ("model", "values": Custom's as a
+  // request carries them, "preference": the preset it started from,
+  // "name"?: else "<model> tune") -> {"asset", "name"}, one command |
+  // "list" ("model"?) -> {"tunes": [{"asset", "name", "model",
+  // "model_name", "matches"}]}, newest first | "read" ("asset",
+  // "model"?: refused, kTuneOtherModel, for another model's) ->
+  // {"asset", "name", "model", "values", "preference"?}.
+  Result<Json> tune_op(ProjectId, const Json& req);
   // A result placed in the project's composition (DESIGN §6a). None yet:
   // made of it -- a picture makes a still at its size, a clip a timeline
   // at its size and rate, a song a timeline of sound. A result of the
@@ -1878,6 +1922,35 @@ public:
   // one's (discard_download_). NotFound: pausing with no download of it
   // running (kNoDownloadRunning).
   Status stop_download(const std::string& model_id, bool discard);
+  // A DOWNLOAD PLANNED (DESIGN §9b; controller/download-plan.cc): what
+  // `id` needs to run here, each with its state -- "here",
+  // "downloading", "partial", "to_download" -- and why ("needs" walked
+  // through `requires`, `comes_with`, a DiT, adapter or refiner's base;
+  // one of `requires_one_of`, the one here, else `choose`'s, else the
+  // smallest: "choices"); what it does better with ("optional": a live
+  // preview, a fast decoder, Favor Fast's and Med's few-step LoRAs -- in
+  // the plan where `with` names them); its family's others of its work
+  // ("alternatives") and what another download gives it ("add_ons": a
+  // video model's 2K pass, one refiner of two); "to_download" (ids, in
+  // order), its GB, the room there, and "refused" -- gated, more memory
+  // than this Mac's, no room -- where it would be.
+  struct PlanAsk {
+    std::string              source;
+    std::string              storage;
+    std::vector<std::string> choose;
+    std::vector<std::string> with;
+  };
+  Json download_plan(const std::string& id, const PlanAsk& = {}) const;
+  // THE INTRO's SETUP (DESIGN §10e; controller/onboarding.cc): for each
+  // use chosen -- "image", "video", "voice", "music", "agent" -- one
+  // starter model this Mac runs (a ready one first, else Auto's order,
+  // one not gated before a gated one), and with each the plan of all it
+  // needs (download_plan, its live preview and Favor's few-step LoRAs
+  // included): the models once each, which uses need them, what each
+  // still takes (what came down of a paused one credited), the gated
+  // ones, and the drive it goes to -- its name, free bytes, what it
+  // would leave, short or not (10 GB kept).
+  Json onboarding_plan(const std::vector<std::string>& uses) const;
   // A QUANTIZED VARIANT made here (catalog `quantize`): its source, which
   // must be installed (downloaded or linked), through vpipe's
   // model-quantize into <download root>/<its hf_path> -- written beside
@@ -1958,6 +2031,38 @@ public:
   Result<std::uint64_t> keep_compressed(const std::string& model_id,
                                         bool compressed);
   void rescan_models();
+
+  // ---- VALTZ AS A SERVER (DESIGN §9e) --------------------------------
+  //
+  // Settings › Valtz Server, valtzctl serve: an MCP SERVER an external
+  // agent (Claude Code, Codex) operates Valtz through -- the agent's own
+  // tools, each call a step of an agent session of its own, seen in the
+  // Agent chat -- and an INFERENCE PROVIDER a harness (opencode, Claude
+  // Code) thinks on: OpenAI's Chat Completions and Anthropic's Messages
+  // on this Mac's helpers, and pictures, clips, songs, speech and
+  // transcripts made on Valtz's models. One HTTP listener, on this Mac's
+  // loopback or the local network, a bearer token on every request.
+  //
+  // serve_settings: {"mcp", "provider", "port", "lan", "token",
+  // "mcp_review", "mcp_tools" (full | chat), "default_model", "any_model",
+  // "thinking" (off | on), "models" ({id: {"memory_gb",
+  // "expert_cache_gb", "i8_prefill", "ngram_resident"}}), "media",
+  // "results" (server | front)} -- set_serve_settings takes any of them
+  // (not "token": serve_new_token makes one), saves them and listens as
+  // they say. serve_state: {"running", "port", "url", "lan", "mcp",
+  // "provider", "error", "requests", "last_client", "mcp_clients":
+  // [{"session", "client", "agent", "project"}], "videos"}.
+  Json serve_settings() const;
+  Status set_serve_settings(const Json&);
+  Json serve_state() const;
+  Result<std::string> serve_new_token();
+  // The project of the window in front: what an MCP client works on, and
+  // where media go with "results": "front".
+  void serve_front_project(ProjectId);
+  // Listening now, `overrides` laid on the settings for this run alone
+  // (valtzctl serve run) -- until serve_close.
+  Status serve_open(const Json& overrides = Json::object());
+  void serve_close();
 
   // ---- projects -----------------------------------------------------
 
@@ -2050,6 +2155,36 @@ public:
   // ---- assistant ----------------------------------------------------
 
   Result<JobId> enhance_prompt(EnhancePromptRequest);
+  // ENHANCE BY THE CLIENT (DESIGN §9e): an external agent -- an MCP
+  // client, a frontier model -- writes the prompt in the helper's place.
+  // Its BRIEF is what the helper would be sent: the model's makers'
+  // prompt-writing skill whole (`skill_text`, by its name; none: Valtz's
+  // own words are in the task), the task -- what Valtz knows of the
+  // request (mode, length, size, references by the model's names) and
+  // the reply's form -- with the skill's place marked, and the pictures
+  // the helper would be shown. Kept by `id` for its reply (a few dozen,
+  // the oldest let go).
+  struct EnhanceBrief {
+    std::string                        id;
+    std::string                        skill;
+    std::string                        skill_text;
+    std::string                        task;
+    std::vector<std::filesystem::path> pictures;
+    int                                max_tokens = 512;
+  };
+  Result<EnhanceBrief> enhance_brief(EnhancePromptRequest);
+  // The reply to a brief read as the helper's is -- its JSON, a MAGI-2
+  // template's rendered, a MOSS-Image draft compiled, a song's own lyrics
+  // and the person's segments put back -- into the prompt.
+  Result<assist::EnhanceResult> apply_enhancement(const std::string& brief,
+                                                  std::string_view reply);
+  // A model's prompt-writing skills: [{"use" (generate | edit | first:
+  // a clip opening on a picture), "skill", "expander"?}] -- its makers'
+  // own where they publish one, Valtz's in their place, a downloaded
+  // expander's prompts -- and one's text by name ("" none).
+  Json prompt_skills(const models::ModelEntry&) const;
+  std::string prompt_skill_text(const models::ModelEntry&,
+                                const std::string& skill) const;
   // Posts the heuristic answer at once; with `use_model`, also the
   // assistant model's refinement if one is installed. (Keep it false
   // while the user types: it loads a multi-GB model.)
@@ -2160,6 +2295,15 @@ public:
   // something has been made from it: it stays as it was, and a copy is
   // what changes. A named prompt keeps its name.
   Status set_prompt_text(ProjectId, AssetId, const std::string& text);
+  // A new EMPTY prompt -- the Atlas's + and its ground's menu -- to be
+  // typed in: "Prompt 1", "Prompt 2"..., named by its words once they
+  // are set (unless renamed).
+  Result<AssetId> new_prompt(ProjectId);
+  // A prompt's COPY, words and all, a prompt of its own: what changes
+  // when one in use is edited (the Atlas's Duplicate to Edit). Its name
+  // the original's, numbered; capture_prompt would find the original by
+  // its words.
+  Result<AssetId> duplicate_prompt(ProjectId, AssetId);
   // The assistant's SUGGESTION APPLIED: the words it replaces are KEPT,
   // so they can be changed and enhanced again. `before` is captured as
   // capture_prompt captures the box (`from`: the prompt the box came
@@ -2519,6 +2663,17 @@ private:
   // LoRAs, H3's two partitions); then its own file and its partial copy,
   // its own subfolder, or else its partial files alone. The bytes freed.
   std::uint64_t discard_download_(const models::ModelEntry& e);
+  // A model's folder made whole for the engine (catalog `shares`): the
+  // folders of another model it reads laid in it as links where they are
+  // not there -- MiniMax H3's partitions, their text encoder and VAEs one
+  // download for both. In a folder of Valtz's own only; a link leading
+  // nowhere laid again. fit_all_parts_ does every model that shares.
+  void fit_parts_(const models::ModelEntry& e) const;
+  void fit_all_parts_() const;
+  // A model's FRAME laid where it is not here and what it is laid from
+  // is (catalog `frame`): its configs written, the files copied --
+  // nothing downloaded. Its parts then laid in it as a download's are.
+  void fit_frame_(const models::ModelEntry& e) const;
   // A compressed copy finished: checked, marked, put in place, and the
   // download it replaces deleted (not when `keep_original`). Its
   // failure, in words; "" kept.
@@ -2533,6 +2688,13 @@ private:
   bool delete_original_(const models::ModelEntry& e,
                         const std::filesystem::path& original,
                         std::string* kept_for);
+  // Where a compressed copy of the download at `original` goes: beside
+  // it, in its own models folder's `compressed` (the slow one's too, a
+  // copy being found in either) -- so vpipe hard-links what it leaves
+  // as it is, and the room is the drive's that holds it.
+  std::filesystem::path compress_dest_(const std::filesystem::path& original,
+                                       const std::string& id,
+                                       int bits) const;
   // What compressing a download takes at `bits` (cached).
   models::CompressEstimate
   compress_estimate_(const models::ModelEntry& e,
@@ -2541,6 +2703,8 @@ private:
   // ---- the agent (agent.cc, agent-tools.cc)
   class AgentHost;
   friend class AgentHost;
+  class ServeHost;
+  friend class ServeHost;
   // ---- the fleet
   class FleetHost;
   // Busy: a job of its engine queued or running here (but `except`: the
@@ -2556,11 +2720,20 @@ private:
   // (DESIGN §11d) -- a member that takes them and has the disk.
   // `except`: the job being placed, already listed (a build held for
   // what it waited on) -- not this Mac's work.
+  // `only`: that member alone, whatever the offload policy says (Start's
+  // menu: "member:<id>").
   std::vector<Json> fleet_candidates_(const std::string& op,
                                       const std::vector<std::string>& models,
                                       bool here,
                                       std::uint64_t weights = 0,
-                                      JobId except = {}) const;
+                                      JobId except = {},
+                                      const std::string& only = "") const;
+  // Where a build runs, asked at Start (GenerateImageRequest::run_on), by
+  // its asset: set as it is defined, read where submit_build_ places it.
+  void note_run_on_(AssetId aid, const std::string& run_on);
+  std::string take_run_on_(AssetId aid);
+  mutable std::mutex _run_on_mu;
+  std::map<AssetId, std::string> _run_on;
   // Where a job of `op` on `model` goes (fleet::Config::offload): its
   // policies apply while this Mac is in a fleet; out of one, local first.
   std::string offload_policy_(std::string_view op,
@@ -2931,6 +3104,13 @@ private:
   // settings do not say), its job and result, the seed the recipe has:
   // in the request's command, undone with it (generate-nodes.cc).
   void record_generation_(ProjectId, JobId, Json node);
+  // An enhance node's reply (on_chat_event_): its enhanced prompt made,
+  // the node pointed at it -- or, failed, the node a draft again.
+  void enhance_node_done_(JobId, const std::string& words);
+  void enhance_node_failed_(JobId);
+  // The prompt bound with `refs` (generate-nodes.cc).
+  Result<AssetId> bind_prompt_(project::Project&, ProjectId, AssetId prompt,
+                               const std::vector<AssetId>& refs);
   // A clip's or a timeline's length in its own frames, and its rate.
   Result<std::pair<std::int64_t, Rational>> clip_frames_(project::Project&,
                                                          const project::Asset&);
@@ -3094,6 +3274,32 @@ private:
   };
   // A plain answer read as a caption (ReplyForm::plain_caption).
   static std::string plain_caption_(std::string_view text);
+  // An enhance's chat, before it is sent: to the helper (enhance_prompt)
+  // or written into a brief (enhance_brief). `skill` / `skill_text`: the
+  // prompt-writing skill it follows ("" Valtz's own words); `request` a
+  // MAGI-2 template's words; `own` a model's own expander.
+  struct EnhanceChat {
+    std::string                   text;
+    std::vector<engine::JobInput> images;
+    int                           max_tokens = 512;
+    std::string                   song;
+    ReplyForm                     form{};
+    std::optional<OwnChat>        own;
+    std::string                   skill;
+    std::string                   skill_text;
+    std::string                   request;
+  };
+  Result<EnhanceChat> enhance_chat_(EnhancePromptRequest);
+  Result<assist::EnhanceResult> read_enhance_reply_(std::string_view raw,
+                                                    const std::string& song,
+                                                    const ReplyForm&) const;
+  struct KeptBrief {
+    std::string  song;
+    ReplyForm    form{};
+    std::int64_t made_ms = 0;
+  };
+  std::mutex                       _briefs_mu;
+  std::map<std::string, KeptBrief> _briefs;
   Result<JobId> submit_chat_(JobId id, std::string purpose,
                              std::string text,
                              std::vector<engine::JobInput> images = {},
@@ -3239,6 +3445,11 @@ private:
   // to do unframed, or with no canvas set.
   Status fold_canvas_(ProjectId, project::Project&, AssetId);
   Rational rate_of_(project::Project&, const project::Asset&);
+  // A timeline counted again from rate `was` to `rate` (the record
+  // only; set_composition_rate's), and the layers elsewhere showing it
+  // given marks at `was` where they had none.
+  Status retime_composition_(project::Project&, AssetId, Rational was,
+                             Rational rate);
   // A timeline's length, in its frames.
   Result<std::int64_t> length_of_(ProjectId, AssetId, int depth);
   // A model with QUANTIZED VARIANTS is one model (the app lists it once):
@@ -3475,6 +3686,17 @@ private:
   // A job's command (UndoLog seq), by job: what its commit joins.
   std::map<JobId, std::uint64_t>     _job_commands;
   mutable std::mutex                 _job_commands_mu;
+  // Enhance nodes running, by job: their project, node, input prompt,
+  // what they were written for.
+  struct EnhanceNodeJob {
+    ProjectId   project;
+    std::string node;
+    AssetId     prompt;
+    std::string target;
+    std::string model;
+  };
+  std::map<JobId, EnhanceNodeJob>    _enhance_nodes;
+  mutable std::mutex                 _enhance_nodes_mu;
   // Tasks whose request was undone: cancelled, their results dropped.
   std::set<JobId>                    _withdrawn;
   // The live tasks a command (`seq`) requested, withdrawn: undoing it
@@ -3562,6 +3784,7 @@ private:
   std::map<JobId, std::shared_ptr<Split>>        _splits;
   // After the engine and the fleet it uses: its threads joined first.
   std::unique_ptr<AgentHost>         _agent;
+  std::unique_ptr<ServeHost>         _serve;
 
   // A generation's phase clock (job-timing.h), while it runs; and the
   // last timing of each model and operation ("op|model"), its prior.

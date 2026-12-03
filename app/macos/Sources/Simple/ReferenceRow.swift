@@ -29,9 +29,13 @@ struct ReferenceRow: View {
     /// Off for a scripted run, whose pointer and button are not a drag's.
     static var followsPointer = true
 
-    static let thumbHeight: CGFloat = 44
+    /// A third taller than its width's measure (44): easier to take hold
+    /// of, as wide as before.
+    static let thumbHeight: CGFloat = 59
+    /// What a thumbnail's width is measured by, its shape aside.
+    static let thumbBase: CGFloat = 44
     /// The row, its padding included.
-    static let height: CGFloat = 62
+    static let height: CGFloat = 77
 
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
@@ -361,9 +365,10 @@ private struct ReferenceThumb: View {
 
     /// As wide as its picture's shape, within reason.
     private func width(_ cg: CGImage?) -> CGFloat {
-        guard let cg, cg.height > 0 else { return h }
+        let base = ReferenceRow.thumbBase
+        guard let cg, cg.height > 0 else { return base }
         let a = CGFloat(cg.width) / CGFloat(cg.height)
-        return h * min(max(a, 0.75), 1.6)
+        return base * min(max(a, 0.75), 1.6)
     }
 
     private var hinted: Bool { model.baseHint == item.id && !item.isBase }

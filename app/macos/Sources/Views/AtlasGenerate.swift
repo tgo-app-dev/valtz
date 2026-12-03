@@ -45,8 +45,24 @@ extension AppModel {
         switch t {
         case "image": String(localized: "Generate Picture")
         case "video": String(localized: "Generate Clip")
+        case "bind": String(localized: "Bind References")
+        case "enhance": String(localized: "Enhance Prompt")
         default: String(localized: "Generate Sound")
         }
+    }
+
+    /// What its run button says.
+    static func atlasRunTitle(_ t: String) -> String {
+        switch t {
+        case "bind": String(localized: "Bind")
+        case "enhance": String(localized: "Enhance")
+        default: String(localized: "Generate")
+        }
+    }
+
+    /// A node making a prompt (bind, enhance), not media.
+    static func atlasMakesPrompt(_ t: String) -> Bool {
+        t == "bind" || t == "enhance"
     }
 
     /// What the (+)'s menu calls a new one.
@@ -62,6 +78,8 @@ extension AppModel {
         switch t {
         case "image": "photo.badge.plus"
         case "video": "film"
+        case "bind": "link"
+        case "enhance": "wand.and.sparkles"
         default: "waveform"
         }
     }
@@ -87,7 +105,13 @@ extension AppModel {
     /// a medium its target reads, not in its row yet; never one run.
     func atlasCanLink(_ a: AssetDTO, to n: GenerateNodeDTO) -> Bool {
         guard n.started == nil else { return false }
-        if a.kind == "text" { return n.prompt == nil }
+        if a.kind == "text" { return n.prompt == nil && a.isPrompt }
+        // A bound prompt's row is its own; an enhancement takes words.
+        if n.bound == true || n.target == "enhance" { return false }
+        if n.target == "bind" {
+            return ["image", "video", "audio", "refmod"].contains(a.kind)
+                && !n.refs.contains(a.id)
+        }
         guard Self.atlasTargets(for: a.kind).contains(n.target) else {
             return false
         }
@@ -99,6 +123,11 @@ extension AppModel {
     /// voice's with a sound -- as the core picks it.
     func atlasNodeModel(_ n: GenerateNodeDTO) -> String {
         if !n.model.isEmpty { return n.model }
+        if n.target == "bind" { return "" }
+        if n.target == "enhance" {
+            return baseModel(autoPick("generate",
+                                      Self.atlasModality(n.for ?? "image")))
+        }
         let m = Self.atlasModality(n.target)
         if n.target == "audio" {
             let voiced = n.refs.contains {
@@ -144,10 +173,18 @@ extension AppModel {
         case failed
         /// Made, and the result removed since.
         case gone
+        /// An enhancement being written.
+        case enhancing
     }
 
     func atlasRun(_ n: GenerateNodeDTO) -> AtlasRun {
         guard let s = n.started else { return .draft }
+        if Self.atlasMakesPrompt(n.target) {
+            guard let id = s.asset else {
+                return jobs[s.job]?.state == "failed" ? .failed : .enhancing
+            }
+            return asset(id: id) == nil ? .gone : .made
+        }
         if let t = tasks.first(where: { $0.job == s.job }) {
             return .working(t)
         }
@@ -180,6 +217,20 @@ extension AppModel {
         atlasSelected = "g:" + id
         atlasNodeTuneOpen = false
         atlasNodeOpen = id
+    }
+
+    /// An ENHANCE node for a prompt -- written for `target`'s `model`
+    /// ("" Auto's) -- opened, to run.
+    func atlasNewEnhance(from asset: String, for target: String,
+                         model id: String) {
+        guard let n = atlasNodeOp("add", ["target": "enhance",
+                                          "assets": [asset]]),
+              let node = n["id"] as? String else { return }
+        atlasNodeOp("set", ["node": node,
+                            "settings": ["for": target, "model": id]])
+        atlasSelected = "g:" + node
+        atlasNodeTuneOpen = false
+        atlasNodeOpen = node
     }
 
     func atlasLink(_ asset: String, to node: String) {
@@ -312,6 +363,21 @@ final class AtlasNodeTuning: TuningHost {
     }
     var tuningCore: CoreService? { app?.core }
     func tuningWarn(_ text: String) { app?.flash(text, level: .warning) }
+    func tuningNote(_ text: String) { app?.flash(text, level: .info) }
+    var tuningModel: String { modelId }
+    var tuningProject: String? { app?.projectId }
+    var tuningBase: Preference { base }
+
+    func loadTuning(_ t: Tuning, base b: Preference?) {
+        guard let core = tuningCore else { return }
+        if let b, b != .custom { base = b }
+        guard let next = core.tuning(model: modelId,
+                                     preference: base.rawValue,
+                                     edit: edit, overrides: t.json)
+        else { return }
+        tuningInfo = next
+        keep(next, preference: b == nil ? nil : base)
+    }
 
     func settleTuning(_ t: Tuning, stepsFollow: Bool) {
         guard let core = tuningCore else { return }
@@ -373,7 +439,12 @@ struct AtlasPlus: View {
     private func u(_ v: CGFloat) -> CGFloat { v * scale }
 
     var body: some View {
-        let targets = AppModel.atlasTargets(for: asset.kind)
+        // Words generate only as a PROMPT: a transcript, a program, a
+        // summary offer no (+).
+        let targets = (asset.kind == "text" && !asset.isPrompt ? []
+                       : AppModel.atlasTargets(for: asset.kind))
+            + (["image", "video", "audio", "refmod"].contains(asset.kind)
+               && targetsBind ? ["bind"] : [])
         ZStack {
             // The band the pointer comes into, from outside the card.
             Color.clear
@@ -401,10 +472,58 @@ struct AtlasPlus: View {
         .animation(.easeOut(duration: 0.12), value: near)
     }
 
+    /// A bind node not run is there to link it to.
+    private var targetsBind: Bool {
+        model.atlasDrafts.contains { $0.target == "bind" }
+    }
+
+    private func target(_ m: Modality) -> String {
+        switch m {
+        case .video: "video"
+        case .audio: "audio"
+        default: "image"
+        }
+    }
+
     @ViewBuilder
     private func menu(_ targets: [String]) -> some View {
+        // A prompt: enhanced for a model, or bound with references.
+        if asset.isPrompt {
+            Section("Prompt") {
+                Menu {
+                    ForEach([Modality.video, .image, .audio], id: \.self) {
+                        m in
+                        Menu(m.label) {
+                            Button("Auto") {
+                                model.atlasNewEnhance(
+                                    from: asset.id, for: target(m),
+                                    model: "")
+                            }
+                            Divider()
+                            ForEach(model.modelOptions(for: m),
+                                    id: \.model) { o in
+                                Button(o.name) {
+                                    model.atlasNewEnhance(
+                                        from: asset.id, for: target(m),
+                                        model: o.model)
+                                }
+                            }
+                        }
+                    }
+                } label: {
+                    Label("Enhance Prompt", systemImage:
+                            AppModel.atlasTargetSymbol("enhance"))
+                }
+                Button {
+                    model.atlasNewGeneration("bind", from: asset.id)
+                } label: {
+                    Label("Bind with References…", systemImage:
+                            AppModel.atlasTargetSymbol("bind"))
+                }
+            }
+        }
         Section("New Generation") {
-            ForEach(targets, id: \.self) { t in
+            ForEach(targets.filter { $0 != "bind" }, id: \.self) { t in
                 Button {
                     model.atlasNewGeneration(t, from: asset.id)
                 } label: {
@@ -519,9 +638,22 @@ struct AtlasGenerateNode: View {
         }
     }
 
-    /// "Krea 2 Turbo · Med", "Auto: Krea 2 Turbo · Tune".
+    /// "Krea 2 Turbo · Med", "Auto: Krea 2 Turbo · Tune"; an
+    /// enhancement's "For Clip · Auto: MiniMax H3"; a binding's count.
     private var settingsLine: String {
+        if gen.target == "bind" {
+            return String(localized: "Binds the prompt and its row")
+        }
         let id = gen.started?.model ?? model.atlasNodeModel(gen)
+        if gen.target == "enhance" {
+            var name = id.isEmpty ? String(localized: "No model here")
+                : model.modelName(id)
+            if gen.model.isEmpty && !id.isEmpty {
+                name = String(localized: "Auto: \(name)")
+            }
+            let m = AppModel.atlasModality(gen.for ?? "image")
+            return String(localized: "For \(m.label) · \(name)")
+        }
         var name = id.isEmpty ? String(localized: "No model here")
             : model.modelName(id)
         if gen.model.isEmpty && gen.started == nil && !id.isEmpty {
@@ -548,7 +680,9 @@ struct AtlasGenerateNode: View {
 
     private var lacks: Bool {
         gen.started == nil
-            && (gen.prompt == nil || !model.atlasUnbound(gen).isEmpty)
+            && (gen.prompt == nil
+                || (gen.target != "enhance"
+                    && !model.atlasUnbound(gen).isEmpty))
     }
 
     @ViewBuilder
@@ -563,6 +697,8 @@ struct AtlasGenerateNode: View {
             .disabled(lacks || model.agentHolds)
             .help(lacks
                   ? String(localized: "Link a text to be its prompt, and fill in what its tags name")
+                  : AppModel.atlasMakesPrompt(gen.target)
+                  ? String(localized: "Run it: the prompt it makes follows it here")
                   : String(localized: "Run it: its result follows it here"))
         } else {
             Button {
@@ -593,8 +729,10 @@ struct AtlasGenerateNode: View {
             model.atlasNodeOpen = open ? nil : gen.id
         }
         if gen.started == nil {
-            Button("Generate") { model.atlasStartNode(gen.id) }
-                .disabled(lacks || model.agentHolds)
+            Button(AppModel.atlasRunTitle(gen.target)) {
+                model.atlasStartNode(gen.id)
+            }
+            .disabled(lacks || model.agentHolds)
         } else {
             Button("Duplicate") { model.atlasDuplicateNode(gen.id) }
                 .disabled(model.agentHolds)
@@ -623,6 +761,7 @@ struct AtlasRunBadge: View {
                                 : String(localized: "\(t.badge) Queued"),
                                .orange)
         case .made: (String(localized: "Made"), .green)
+        case .enhancing: (String(localized: "Writing"), .orange)
         case .failed: (String(localized: "Failed"), .red)
         case .gone: (String(localized: "Removed"), .secondary)
         }
@@ -653,10 +792,12 @@ struct AtlasGenerateExpanded: View {
     /// until it is taken -- on Return, as the keyboard leaves the field,
     /// as the panel shuts -- so shutting it and opening it again keeps it.
     private enum Field: String, Hashable {
-        case width, height, seconds, seed
+        case width, height, seconds, seed, size
     }
+    /// The settings rows' shared width (FilledSegments).
+    @State private var selW: CGFloat = 0
 
-    static let narrow: CGFloat = 460
+    static let narrow: CGFloat = 580
     static let wide: CGFloat = 720
     private var frozen: Bool { gen.started != nil || model.agentHolds }
     private var tune: Bool { model.atlasNodeTuneOpen && gen.custom }
@@ -665,9 +806,21 @@ struct AtlasGenerateExpanded: View {
         VStack(alignment: .leading, spacing: 12) {
             header
             section(String(localized: "Prompt")) { prompt }
-            section(gen.refs.isEmpty ? String(localized: "References")
-                    : String(localized: "References (\(String(gen.refs.count)))"))
-            { row }
+            if gen.target != "enhance" || !gen.refs.isEmpty {
+                section(gen.refs.isEmpty ? String(localized: "References")
+                        : String(localized: "References (\(String(gen.refs.count)))"))
+                { row }
+            }
+            if bound {
+                Label("Bound with its prompt: the prompt's references, as they were bound -- not to be changed here. The settings are.",
+                      systemImage: "link")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if gen.target == "enhance" {
+                section(String(localized: "Written For")) { enhanceSettings }
+            } else if gen.target != "bind" {
             section(String(localized: "Settings")) {
                 settings
                 if !also.isEmpty {
@@ -676,6 +829,7 @@ struct AtlasGenerateExpanded: View {
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
+            }
             }
             if tune, let host = model.atlasNodeTuning {
                 Group {
@@ -699,7 +853,13 @@ struct AtlasGenerateExpanded: View {
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .strokeBorder(Color.accentColor, lineWidth: 1.5)
         }
-        .shadow(color: .black.opacity(0.28), radius: 18, y: 6)
+        // The shadow its ground's alone (on the whole view it fell from
+        // everything in it, as the asset opened large's did).
+        .background {
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(Color.valtzPanel)
+                .shadow(color: .black.opacity(0.28), radius: 18, y: 6)
+        }
         // Custom's options shown and hidden: the panel widens and grows
         // to them, and back.
         .animation(AppModel.motion, value: tune)
@@ -724,6 +884,8 @@ struct AtlasGenerateExpanded: View {
         }
     }
 
+    // As an asset opened large: what it is, then its run, Duplicate and
+    // Close round at the top right.
     private var header: some View {
         HStack(spacing: 8) {
             Image(systemName: AppModel.atlasTargetSymbol(gen.target))
@@ -733,40 +895,38 @@ struct AtlasGenerateExpanded: View {
             AtlasRunBadge(model: model, gen: gen)
             Spacer()
             if gen.started == nil {
-                Button {
+                AtlasCapsuleButton(
+                    symbol: "play.fill",
+                    title: AppModel.atlasRunTitle(gen.target),
+                    help: cannotStart ?? String(localized: "Run it: what it makes follows it here")) {
                     model.atlasStartNode(gen.id)
-                } label: {
-                    Label("Generate", systemImage: "play.fill")
                 }
-                .buttonStyle(.borderedProminent)
                 .disabled(cannotStart != nil || model.agentHolds)
-                .help(cannotStart ?? String(localized: "Run it: its result follows it here"))
-            } else {
-                Button {
-                    model.atlasDuplicateNode(gen.id)
-                } label: {
-                    Label("Duplicate", systemImage: "plus.square.on.square")
-                }
-                .disabled(model.agentHolds)
-                .help("Set it up again -- its settings and links -- to run once more")
             }
-            Button {
+            AtlasCircleButton(
+                symbol: "plus.square.on.square",
+                help: String(localized: "Duplicate: set it up again -- its settings and links -- to run once more")) {
+                model.atlasDuplicateNode(gen.id)
+            }
+            .disabled(model.agentHolds)
+            AtlasCircleButton(symbol: "xmark",
+                              help: String(localized: "Close")) {
                 model.atlasNodeOpen = nil
-            } label: {
-                Image(systemName: "xmark")
             }
-            .buttonStyle(.borderless)
             .keyboardShortcut(.cancelAction)
-            .help("Close")
         }
     }
+
+    /// A prompt bound with its references: its row is the prompt's.
+    private var bound: Bool { gen.bound == true }
 
     /// Why Generate is off, or nil.
     private var cannotStart: String? {
         if gen.prompt == nil {
             return String(localized: "Link a text to be its prompt: its (+) › Link To")
         }
-        if let tag = model.atlasUnbound(gen).first {
+        if gen.target != "enhance",
+           let tag = model.atlasUnbound(gen).first {
             return String(localized: "Fill in the row first: \(tag) names nothing yet.")
         }
         return nil
@@ -791,20 +951,11 @@ struct AtlasGenerateExpanded: View {
             AtlasPromptPreview(words: a.text ?? "", chips: chips(a.text ?? ""))
                 .frame(height: 120)
                 .background(Color(nsColor: .textBackgroundColor),
-                            in: RoundedRectangle(cornerRadius: 6))
-            .overlay(alignment: .topTrailing) {
-                if !frozen {
-                    Button {
-                        model.atlasUnlink(id, from: gen.id)
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .foregroundStyle(.secondary)
-                    }
-                    .buttonStyle(.borderless)
-                    .padding(4)
-                    .help("Unlink the prompt")
-                }
-            }
+                            in: RoundedRectangle(cornerRadius: 8))
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+                .atlasSunken()
+            // (No ⓧ on it: a slip would take the prompt off. Its link's
+            // ⓧ on the graph does.)
             Text(verbatim: a.name)
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -849,7 +1000,7 @@ struct AtlasGenerateExpanded: View {
                 }
                 .padding(.vertical, 2)
             }
-            if !frozen && gen.refs.count > 1 {
+            if !frozen && !bound && gen.refs.count > 1 {
                 Text("Drag to reorder: the prompt's tags follow.")
                     .font(.caption)
                     .foregroundStyle(.tertiary)
@@ -859,6 +1010,8 @@ struct AtlasGenerateExpanded: View {
 
     private var rowHint: String {
         switch gen.target {
+        case "bind":
+            String(localized: "None yet. Link pictures, clips or sounds with their (+): the prompt is bound with them, in order.")
         case "image":
             String(localized: "None: made from the words. Link pictures with their (+): the first is the one edited.")
         case "video":
@@ -898,7 +1051,7 @@ struct AtlasGenerateExpanded: View {
                     .padding(3)
             }
             .overlay(alignment: .topTrailing) {
-                if !frozen {
+                if !frozen && !bound {
                     Button {
                         model.atlasUnlink(id, from: gen.id)
                     } label: {
@@ -926,7 +1079,7 @@ struct AtlasGenerateExpanded: View {
         }
         .onDrop(of: [UTType.text], delegate: RowDrop(
             target: id, gen: gen, model: model, dragging: $dragging,
-            frozen: frozen))
+            frozen: frozen || bound))
     }
 
     static let dragPrefix = "valtz-node-ref:"
@@ -1016,17 +1169,45 @@ struct AtlasGenerateExpanded: View {
         }
     }
 
-    // The settings: the model first, then what it takes.
+    // The settings, as the editor's generation card lays them out: the
+    // model, the shape and the size, a clip's length, Favor, the seed --
+    // every row the one width (`selW`), a size or a length typed in the
+    // field after its presets. Custom's options open in the panel below
+    // (no popover over the popover).
     private var settings: some View {
-        Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 8) {
+        Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 10) {
             GridRow {
                 label("Model")
                 modelPicker
+                    .gridCellColumns(2)
+                    .gridCellAnchor(.leading)
             }
             if gen.target != "audio" {
                 GridRow {
+                    label("Aspect ratio")
+                    aspectRow
+                        .gridCellColumns(2)
+                }
+                GridRow {
                     label("Size")
-                    sizeRow
+                    FilledSegments(
+                        items: sizeClasses.map {
+                            ($0, $0.label(modality))
+                        },
+                        selection: Binding(
+                            get: { sizeClass },
+                            set: { c in if let c { setSize(class: c) } }),
+                        width: $selW)
+                        .fixedSize()
+                        .disabled(frozen)
+                    TextField("Auto", text: text(.size))
+                        .textFieldStyle(.roundedBorder)
+                        .multilineTextAlignment(.center)
+                        .frame(width: AppModel.typedFieldWidth)
+                        .focused($focus, equals: .size)
+                        .onSubmit { commit(.size) }
+                        .disabled(frozen)
+                        .help("Type a size -- 1200x800, or one side and ?, 1200 x ? -- empty: the model's own (an edit: its picture's)")
                 }
                 if let note = sizeNote {
                     GridRow {
@@ -1035,43 +1216,212 @@ struct AtlasGenerateExpanded: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
-                            .frame(maxWidth: 340, alignment: .leading)
+                            .frame(maxWidth: 400, alignment: .leading)
+                            .gridCellColumns(2)
                     }
                 }
             }
-            if gen.target != "image" {
+            if gen.target == "video" {
                 GridRow {
-                    label(gen.target == "audio" && !model.atlasNodeSpeaks(gen)
-                          ? "Length at most" : "Length")
-                    HStack(spacing: 4) {
-                        TextField("Default", text: text(.seconds))
-                            .frame(width: 64)
-                            .focused($focus, equals: .seconds)
-                            .onSubmit { commit(.seconds) }
-                        Text("s").foregroundStyle(.secondary)
-                    }
-                    .disabled(frozen)
+                    label("Length")
+                    FilledSegments(
+                        items: AppModel.clipLengths.map {
+                            ($0, String(localized: "\($0) s"))
+                        },
+                        selection: Binding(
+                            get: { AppModel.clipLengths.first {
+                                Double($0) == gen.seconds } },
+                            set: { v in
+                                guard let v else { return }
+                                model.atlasNodeFields[gen.id]?["seconds"] = nil
+                                model.atlasSetNode(gen.id,
+                                                   ["seconds": Double(v)])
+                            }),
+                        width: $selW)
+                        .fixedSize()
+                        .disabled(frozen)
+                    secondsField
+                }
+            } else if gen.target == "audio" {
+                GridRow {
+                    label(model.atlasNodeSpeaks(gen) ? "Length"
+                          : "Length at most")
+                    secondsField
+                        .gridCellColumns(2)
                 }
             }
             GridRow {
                 label("Favor")
-                favorRow
+                FilledSegments(
+                    items: Preference.allCases.map { ($0, $0.label) },
+                    selection: Binding(
+                        get: { gen.custom ? Preference.custom
+                            : Preference(rawValue: gen.preference)
+                                ?? .balanced },
+                        set: { p in
+                            guard let p else { return }
+                            if p == .custom {
+                                if gen.custom {
+                                    model.atlasNodeTuneOpen.toggle()
+                                } else {
+                                    model.atlasSetNode(gen.id,
+                                                       ["custom": true])
+                                    model.atlasNodeTuneOpen = true
+                                }
+                            } else {
+                                model.atlasSetNode(gen.id, [
+                                    "custom": false,
+                                    "preference": p.rawValue])
+                            }
+                        }),
+                    width: $selW)
+                    .fixedSize()
+                    .disabled(frozen)
+                if gen.custom {
+                    Button {
+                        model.atlasNodeTuneOpen.toggle()
+                    } label: {
+                        Label(tune ? "Hide Options" : "Options",
+                              systemImage: tune ? "chevron.up"
+                                                : "slider.horizontal.3")
+                    }
+                    .buttonStyle(.borderless)
+                } else {
+                    Color.clear.frame(width: 1, height: 1)
+                }
             }
             GridRow {
                 label("Seed")
-                if let s = gen.started {
-                    Text(verbatim: String(s.seed))
-                        .monospacedDigit()
-                        .textSelection(.enabled)
-                } else {
-                    TextField("Random", text: text(.seed))
-                        .frame(width: 120)
-                        .focused($focus, equals: .seed)
-                        .onSubmit { commit(.seed) }
-                        .disabled(frozen)
+                HStack(spacing: 6) {
+                    if let st = gen.started {
+                        Text(verbatim: String(st.seed))
+                            .monospacedDigit()
+                            .textSelection(.enabled)
+                    } else {
+                        TextField("Random", text: text(.seed))
+                            .textFieldStyle(.roundedBorder)
+                            .frame(width: 120)
+                            .focused($focus, equals: .seed)
+                            .onSubmit { commit(.seed) }
+                            .disabled(frozen)
+                        Button {
+                            model.atlasNodeFields[gen.id]?["seed"] = nil
+                            model.atlasSetNode(gen.id, ["seed":
+                                Int64.random(in: 0..<2_147_483_647)])
+                        } label: { Image(systemName: "dice") }
+                            .buttonStyle(.borderless)
+                            .disabled(frozen)
+                            .help("Pick a seed")
+                    }
                 }
+                .gridCellColumns(2)
             }
         }
+    }
+
+    /// The rows' one width: the widest selector's (before they report
+    /// it, a model field's room).
+    private var rowWidth: CGFloat { selW > 0 ? selW : 240 }
+
+    private var secondsField: some View {
+        TextField("Default", text: text(.seconds))
+            .textFieldStyle(.roundedBorder)
+            .multilineTextAlignment(.center)
+            .frame(width: AppModel.typedFieldWidth)
+            .focused($focus, equals: .seconds)
+            .onSubmit { commit(.seconds) }
+            .disabled(frozen)
+            .help("Seconds; empty: the model's own")
+    }
+
+    /// The card's Aspect Ratio row: wide, square, tall -- then the ratio
+    /// (none for a square; for a size of the model's own, none chosen).
+    private var aspectRow: some View {
+        let gap: CGFloat = 8, least: CGFloat = 3 * 32 + 3 * 42
+        let room = rowWidth - gap - 4
+        let k = room > least ? room / least : 1
+        let o = shape?.0
+        return HStack(spacing: gap) {
+            FilledSegments(
+                items: Orientation.allCases.map { ($0, $0.label) },
+                images: Orientation.allCases.map(\.glyph),
+                selection: Binding(get: { o },
+                                   set: { v in if let v { setSize(o: v) } }),
+                width: .constant(0), segmentWidth: 32 * k)
+                .fixedSize()
+            FilledSegments(
+                items: AspectRatio.allCases.map {
+                    ($0, $0.label(o ?? .landscape))
+                },
+                selection: Binding(get: { shape?.1 },
+                                   set: { v in if let v { setSize(r: v) } }),
+                width: .constant(0), segmentWidth: 42 * k)
+                .fixedSize()
+                // Hidden for a square alone; a size of the model's own
+                // shows them, none chosen.
+                .opacity(o == .square ? 0 : 1)
+                .allowsHitTesting(o != .square)
+        }
+        .disabled(frozen)
+    }
+
+    private var modality: Modality { AppModel.atlasModality(gen.target) }
+
+    private var catalogEntry: CatalogModel? {
+        model.catalog.first { $0.id == nodeModel }
+    }
+
+    /// The presets offered: 4K for a picture model that makes it, a
+    /// clip's 2K where its refiner is here.
+    private var sizeClasses: [SizeClass] {
+        let more = gen.target == "video"
+            ? model.regenerateDraft(model: nodeModel, width: 2560,
+                                    height: 1440) != nil
+            : (catalogEntry?.maxEdge ?? 0) >= 4096
+        return [.draft, .standard, .large] + (more ? [.ultra] : [])
+    }
+
+    private func preset(_ c: SizeClass, _ o: Orientation,
+                        _ r: AspectRatio) -> (width: Int, height: Int) {
+        AppModel.presetSize(
+            c, o, r, modality: modality,
+            grid: catalogEntry?.sizeAlign ?? 32,
+            largeShort: catalogEntry?.largeShortSide
+                ?? SizeClass.videoShortSide)
+    }
+
+    /// Its size's shape: orientation and nearest ratio; nil while the
+    /// size is the model's own.
+    private var shape: (Orientation, AspectRatio)? {
+        guard gen.width > 0, gen.height > 0 else { return nil }
+        let o = Orientation(width: gen.width, height: gen.height)
+        let long = Double(max(gen.width, gen.height))
+        let short = Double(min(gen.width, gen.height))
+        let r = AspectRatio.allCases.min {
+            abs($0.ratio - long / short) < abs($1.ratio - long / short)
+        } ?? .threeTwo
+        return (o, r)
+    }
+
+    /// The preset its size is, if it is one.
+    private var sizeClass: SizeClass? {
+        guard let (o, r) = shape else { return nil }
+        return sizeClasses.first {
+            let p = preset($0, o, r)
+            return p.width == gen.width && p.height == gen.height
+        }
+    }
+
+    /// A preset chosen -- or a shape: the size it makes, the rest kept
+    /// (else the card's defaults: Standard, 3:2, a clip Draft at 16:9).
+    private func setSize(class c: SizeClass? = nil, o: Orientation? = nil,
+                         r: AspectRatio? = nil) {
+        let video = gen.target == "video"
+        let p = preset(c ?? sizeClass ?? (video ? .draft : .standard),
+                       o ?? shape?.0 ?? .landscape,
+                       r ?? shape?.1 ?? (video ? .wide : .threeTwo))
+        model.atlasNodeFields[gen.id]?["size"] = nil
+        model.atlasSetNode(gen.id, ["width": p.width, "height": p.height])
     }
 
     private func label(_ key: LocalizedStringKey) -> some View {
@@ -1080,132 +1430,71 @@ struct AtlasGenerateExpanded: View {
             .gridColumnAlignment(.trailing)
     }
 
+    /// An enhancement's: what the prompt is written for -- a clip, a
+    /// picture, a sound -- and the model, by its makers' guide.
+    private var enhanceSettings: some View {
+        Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 8) {
+            GridRow {
+                label("For")
+                Picker("For", selection: Binding(
+                    get: { gen.for ?? "image" },
+                    set: { model.atlasSetNode(gen.id,
+                                              ["for": $0, "model": ""]) })) {
+                    Text(Modality.video.label).tag("video")
+                    Text(Modality.image.label).tag("image")
+                    Text(Modality.audio.label).tag("audio")
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .fixedSize()
+                .disabled(frozen)
+            }
+            GridRow {
+                label("Model")
+                modelPicker
+            }
+        }
+    }
+
     private var modelPicker: some View {
-        let options = model.modelOptions(for: AppModel.atlasModality(gen.target))
+        let options = model.modelOptions(for: AppModel.atlasModality(
+            gen.target == "enhance" ? gen.for ?? "image" : gen.target))
         let auto = model.atlasNodeModel(
             GenerateNodeDTO(id: gen.id, target: gen.target,
-                            prompt: gen.prompt, refs: gen.refs, model: "",
+                            prompt: gen.prompt, refs: gen.refs,
+                            bound: gen.bound, for: gen.for, model: "",
                             preference: gen.preference, custom: gen.custom,
                             width: gen.width, height: gen.height,
                             seconds: gen.seconds, plan: gen.plan,
                             seed: gen.seed, started: nil))
         let autoName = auto.isEmpty ? String(localized: "none here")
             : model.modelName(auto)
-        return Picker("Model", selection: Binding(
-            get: { gen.started?.model ?? gen.model },
-            set: { model.atlasSetNode(gen.id, ["model": $0]) })) {
-            if gen.started == nil {
-                Text("Auto (\(autoName))").tag("")
-                Divider()
-            }
-            ForEach(options, id: \.model) { o in
-                Text(verbatim: o.downloading == true
-                     ? String(localized: "\(o.name) · Downloading")
-                     : o.name)
-                    .tag(o.model)
-            }
-            // A model it ran on that is no longer listed.
-            if let ran = gen.started?.model,
-               !options.contains(where: { $0.model == ran }) {
-                Text(verbatim: model.modelName(ran)).tag(ran)
-            }
+        // The card's own pop-up, filling the rows' width (nil: a line).
+        var items: [(tag: String?, label: String)] = []
+        // Auto, while it is to be chosen -- or what ran when it ran on
+        // Auto and recorded no model (an enhancement).
+        if gen.started == nil || (gen.started?.model ?? "").isEmpty {
+            items.append(("", String(localized: "Auto (\(autoName))")))
+            items.append((nil, ""))
         }
-        .labelsHidden()
-        .fixedSize()
-        .disabled(frozen)
-    }
-
-    private var sizeRow: some View {
-        HStack(spacing: 4) {
-            TextField("Auto", text: text(.width))
-                .frame(width: 56)
-                .focused($focus, equals: .width)
-                .onSubmit { commit(.width) }
-            Text(verbatim: "×").foregroundStyle(.secondary)
-            TextField("Auto", text: text(.height))
-                .frame(width: 56)
-                .focused($focus, equals: .height)
-                .onSubmit { commit(.height) }
-            Menu {
-                ForEach(presets, id: \.0) { p in
-                    Button(p.0) {
-                        model.atlasNodeFields[gen.id]?["width"] = nil
-                        model.atlasNodeFields[gen.id]?["height"] = nil
-                        model.atlasSetNode(gen.id, ["width": p.1,
-                                                    "height": p.2])
-                    }
-                }
-            } label: {
-                Image(systemName: "rectangle.3.group")
-            }
-            .menuStyle(.borderlessButton)
-            .fixedSize()
-            .help("A size it is made at")
+        for o in options {
+            items.append((o.model, o.downloading == true
+                          ? String(localized: "\(o.name) · Downloading")
+                          : o.name))
         }
-        .disabled(frozen)
-    }
-
-    /// Sizes to pick: the model's own (an edit: its picture's shape),
-    /// then each shape at about the area a model makes them.
-    private var presets: [(String, Int, Int)] {
-        let own = gen.target == "image" && !gen.refs.isEmpty
-            ? String(localized: "Auto: as the picture edited")
-            : String(localized: "Auto: the model's")
-        if gen.target == "video" {
-            var out = [(own, 0, 0), ("16:9 · 832 × 480", 832, 480),
-                       ("9:16 · 480 × 832", 480, 832),
-                       ("16:9 · 1344 × 768", 1344, 768),
-                       ("9:16 · 768 × 1344", 768, 1344),
-                       ("1:1 · 640 × 640", 640, 640)]
-            // Past 768P where its refiner is here: drafted and
-            // regenerated (Open-H3-Regenerate-2K), as the card's 2K.
-            if model.regenerateDraft(model: nodeModel, width: 2560,
-                                     height: 1440) != nil {
-                out += [("16:9 · 1920 × 1088", 1920, 1088),
-                        ("16:9 · 2560 × 1440 · 2K", 2560, 1440),
-                        ("9:16 · 1440 × 2560 · 2K", 1440, 2560)]
-            }
-            return out
+        // A model it ran on that is no longer listed.
+        if let ran = gen.started?.model,
+           !options.contains(where: { $0.model == ran }) {
+            items.append((ran, model.modelName(ran)))
         }
-        return [(own, 0, 0), ("1:1 · 1024 × 1024", 1024, 1024),
-                ("3:2 · 1216 × 832", 1216, 832),
-                ("2:3 · 832 × 1216", 832, 1216),
-                ("16:9 · 1344 × 768", 1344, 768),
-                ("9:16 · 768 × 1344", 768, 1344)]
-    }
-
-    private var favorRow: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Picker("Favor", selection: Binding(
-                get: { gen.custom ? Preference.custom
-                    : Preference(rawValue: gen.preference) ?? .balanced },
-                set: { p in
-                    if p == .custom {
-                        model.atlasSetNode(gen.id, ["custom": true])
-                        model.atlasNodeTuneOpen = true
-                    } else {
-                        model.atlasSetNode(gen.id, ["custom": false,
-                                                    "preference": p.rawValue])
-                    }
-                })) {
-                ForEach(Preference.allCases) { p in
-                    Text(p.label).tag(p)
-                }
-            }
-            .labelsHidden()
-            .pickerStyle(.segmented)
-            .fixedSize()
+        return FilledPopUp(
+            items: items,
+            selection: Binding(
+                get: { gen.started?.model ?? gen.model },
+                set: { model.atlasSetNode(gen.id, ["model": $0]) }),
+            width: rowWidth)
+            .frame(width: rowWidth)
             .disabled(frozen)
-            if gen.custom {
-                Button {
-                    model.atlasNodeTuneOpen.toggle()
-                } label: {
-                    Label(tune ? "Hide Custom's Options" : "Custom's Options…",
-                          systemImage: tune ? "chevron.up" : "slider.horizontal.3")
-                }
-                .buttonStyle(.borderless)
-            }
-        }
     }
 
     /// The model it runs, as run or as it would.
@@ -1247,6 +1536,8 @@ struct AtlasGenerateExpanded: View {
         case .height: gen.height > 0 ? String(gen.height) : ""
         case .seconds: gen.seconds > 0 ? String(format: "%g", gen.seconds) : ""
         case .seed: gen.seed >= 0 ? String(gen.seed) : ""
+        case .size: gen.width > 0 && gen.height > 0
+            ? "\(String(gen.width)) × \(String(gen.height))" : ""
         }
     }
 
@@ -1271,6 +1562,17 @@ struct AtlasGenerateExpanded: View {
                       wi != gen.width || hi != gen.height {
                 model.atlasSetNode(gen.id, ["width": wi, "height": hi])
             }
+        case .size:
+            let t = typed(.size)
+            if t.isEmpty {
+                if gen.width != 0 || gen.height != 0 {
+                    model.atlasSetNode(gen.id, ["width": 0, "height": 0])
+                }
+            } else if let p = solvedSize(t), p.width != gen.width
+                        || p.height != gen.height {
+                model.atlasSetNode(gen.id, ["width": p.width,
+                                            "height": p.height])
+            }
         case .seconds:
             let t = typed(.seconds)
             if let s = t.isEmpty ? 0 : Double(t), s >= 0, s != gen.seconds {
@@ -1284,7 +1586,37 @@ struct AtlasGenerateExpanded: View {
         }
     }
 
+    /// "1200x800" -- or one side and "?": the other from its shape now
+    /// (else 3:2, a clip's 16:9) -- on the model's grid.
+    private func solvedSize(_ t: String) -> (width: Int, height: Int)? {
+        let parts = t.split(omittingEmptySubsequences: false) {
+            "xX×*".contains($0)
+        }.map { $0.trimmingCharacters(in: .whitespaces) }
+        guard parts.count == 2 else { return nil }
+        let g = Double(max(16, catalogEntry?.sizeAlign ?? 16))
+        func snap(_ v: Double) -> Int {
+            max(Int(g), Int((v / g).rounded()) * Int(g))
+        }
+        if let w = Int(parts[0]), let h = Int(parts[1]), w > 0, h > 0 {
+            return (snap(Double(w)), snap(Double(h)))
+        }
+        let unknown: Set<String> = ["?", "？", ""]
+        let ratio: Double = gen.width > 0 && gen.height > 0
+            ? Double(gen.width) / Double(gen.height)
+            : gen.target == "video" ? 16.0 / 9 : 1.5
+        if let w = Int(parts[0]), w > 0, unknown.contains(parts[1]) {
+            let sw = snap(Double(w))
+            return (sw, snap(Double(sw) / ratio))
+        }
+        if let h = Int(parts[1]), h > 0, unknown.contains(parts[0]) {
+            let sh = snap(Double(h))
+            return (snap(Double(sh) * ratio), sh)
+        }
+        return nil
+    }
+
     private func commitAll() {
+        commit(.size)
         commit(.width)
         commit(.seconds)
         commit(.seed)

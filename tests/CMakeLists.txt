@@ -14,6 +14,7 @@ add_executable(valtz_test
   models-test.cc
   assist-test.cc
   agent-test.cc
+  serve-test.cc
   fleet-test.cc
   ext-test.cc
   controller-test.cc

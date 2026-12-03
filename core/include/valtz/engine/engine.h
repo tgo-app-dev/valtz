@@ -368,6 +368,9 @@ inline constexpr std::string_view kPhaseEnlarge = "enlarge";
 // at a time.
 inline constexpr std::string_view kPhaseClean = "clean";
 inline constexpr std::string_view kPhaseRegenerate = "regenerate";
+// A family that refines in its own denoise (MAGI-2's 1080p refiner):
+// the refine's share of the denoise count, counted on its own.
+inline constexpr std::string_view kPhaseRefine = "refine";
 // A model's files; data "label" names the one being counted (none
 // between them: vpipe counts only the big ones).
 inline constexpr std::string_view kPhaseDownload = "download";

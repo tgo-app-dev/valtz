@@ -101,6 +101,12 @@ struct JobPhase {
   // estimate is then the whole's.
   int           pass = 0;
   int           passes = 0;
+  // A clip refined in its own denoise (MAGI-2's): the steps the phase
+  // running has done, of its own -- the preview's, or the refine's -- and
+  // the refine's after the preview; 0 for none.
+  int           step = 0;
+  int           steps = 0;
+  int           refine_steps = 0;
 
   float fraction() const;  // done / total, -1 when indeterminate
 
@@ -178,6 +184,21 @@ public:
     _drafted = drafted;
   }
 
+  // A clip REFINED IN ITS OWN DENOISE (MAGI-2's 1080p refiner): vpipe
+  // counts the preview's `preview` steps and the refine's `refine` on one
+  // denoise report, the refine's layers on the preview's scale -- so its
+  // total is (preview + refine) x a step's units. Past the preview's
+  // share the count is the refine's (kPhaseRefine), each counted from 0
+  // to its own share, each with its own estimate. Before vpipe has said
+  // the whole (the total it opened with: generate-video's steps, the
+  // preview's) the count is the preview's.
+  void
+  set_refine(int preview, int refine)
+  {
+    _preview_steps = preview;
+    _refine_steps = refine;
+  }
+
   // The newest report's id in a document; 0 for none. Ids only grow, so
   // every report opened later has a larger one.
   static std::uint64_t last_id(const Json& doc);
@@ -203,6 +224,10 @@ private:
   std::uint64_t _enlarged = 0;  // the latent upscaler's report id, once
   std::uint64_t _refined = 0;   // the refine's denoise report id, once
   bool          _draft_seen = false;
+  int           _preview_steps = 0;
+  int           _refine_steps = 0;
+  std::uint64_t _refine_report = 0;  // the denoise report it splits
+  std::uint64_t _refine_first = 0;   // the total it was opened with
   bool          _past = false;  // denoised
   std::uint64_t _followed = 0;  // its id
   std::uint64_t _total = 0;
