@@ -21,6 +21,8 @@ struct SimpleView: View {
     /// Where this view is in the window: the stage's drag ring stays in
     /// it, out of the title bar and the markup toolbar above.
     @State private var area: CGRect = .null
+    /// A tile dragged over Gen's mark (its empty stage).
+    @State private var genMarkTargeted = false
 
     /// The prompt column's width: the card's, in either mode.
     static let columnWidth: CGFloat = 680
@@ -43,9 +45,18 @@ struct SimpleView: View {
         }
         .backgroundPreferenceValue(StageSlotKey.self) { slot in
             GeometryReader { proxy in
-                if let slot, model.stageVisible {
+                if let slot, model.editorStageShown {
                     let r = proxy[slot]
-                    ResultStage(model: model, area: area, small: immersive)
+                    Group {
+                        // Gen (DESIGN §10a Gen): its own stage -- but a
+                        // picture marked up, which the editor's draws on.
+                        if model.genMode && model.genMarkupCopy == nil {
+                            GenStage(model: model)
+                        } else {
+                            ResultStage(model: model, area: area,
+                                        small: immersive)
+                        }
+                    }
                         .frame(width: r.width, height: r.height)
                         .offset(x: r.minX, y: r.minY)
                         .transition(.asymmetric(
@@ -56,6 +67,7 @@ struct SimpleView: View {
             }
         }
         .animation(AppModel.motion, value: model.stageVisible)
+        .animation(AppModel.motion, value: model.genStageShown)
         .animation(AppModel.motion, value: model.openPanel)
         .animation(AppModel.motion, value: model.timelineOpen)
         .animation(AppModel.motion, value: model.viewOnly)
@@ -96,7 +108,7 @@ struct SimpleView: View {
                         : base
         return VStack(spacing: 0) {
             if !immersive {
-                if model.stageVisible {
+                if model.editorStageShown {
                     Color.clear
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .anchorPreference(key: StageSlotKey.self,
@@ -137,7 +149,28 @@ struct SimpleView: View {
                         .transition(.scale(scale: 0.8)
                             .combined(with: .opacity))
                         .padding(.bottom, 41 - 24)
-                        .onAppear { model.startupSweep() }
+                        .onAppear {
+                            model.startupSweep(model.genMode ? "gen"
+                                                             : "editor")
+                        }
+                        // Gen's empty stage: tiles dropped on the mark go
+                        // on it (the editor's mark takes no drops).
+                        .contentShape(Rectangle())
+                        .onDrop(of: DroppedMedia.dropTypes,
+                                delegate: GenStageDrop(
+                                    model: model,
+                                    targeted: $genMarkTargeted))
+                    if model.genMode {
+                        Text("Drag pictures, clips and sounds here from the Scratch Tray or the Asset Library — or double-click one")
+                            .font(.callout)
+                            .foregroundStyle(genMarkTargeted
+                                             ? Color.accentColor
+                                             : Color.secondary)
+                            .multilineTextAlignment(.center)
+                            .frame(maxWidth: 320)
+                            .padding(.bottom, 20)
+                            .transition(.opacity)
+                    }
                     // Before the first frame: what it is doing, at the
                     // width it has over the stage.
                     if model.isGenerating {
@@ -231,7 +264,7 @@ struct SimpleView: View {
                 }
             }
             if !immersive {
-                if !model.stageVisible {
+                if !model.editorStageShown {
                     Spacer(minLength: 20)
                         .onGeometryChange(for: CGFloat.self) {
                             $0.size.height
@@ -245,7 +278,7 @@ struct SimpleView: View {
         .padding(.horizontal, 40)
         .padding(.top, immersive ? 0 : 12)
         .padding(.bottom, immersive ? StatusBar.height
-                 : model.stageVisible ? 28 : 0)
+                 : model.editorStageShown ? 28 : 0)
     }
 
     /// How far over the composer a notice floats: clear of the stage's
@@ -543,7 +576,7 @@ private struct CompactStatus: View {
 /// and when it is clicked (`replay`); otherwise it is still. (The frame
 /// is larger than the mark: it leaves room for the shadow; the mark
 /// itself is ~245 x 192 pt.)
-private struct HeroMark: View {
+struct HeroMark: View {
     let sweep: Int
     var replay: () -> Void = {}
 

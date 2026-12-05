@@ -434,6 +434,11 @@ std::string partial_enhance_reply(std::string_view reply);
 inline constexpr std::string_view kThinkStart = "<|__vpipe_think_start__|>";
 inline constexpr std::string_view kThinkEnd = "<|__vpipe_think_end__|>";
 std::string outside_thinking(std::string_view reply);
+// What is INSIDE them: the reasoning, its blocks joined by a blank line --
+// one still open to the end, a stream that began inside one from its
+// start. For the person to read (the chat's Thinking block), never given
+// back to the model as its words.
+std::string inside_thinking(std::string_view reply);
 
 // Python's str.format(value) on a template with one positional field:
 // each "{}" the value, "{{" and "}}" a brace -- how a model maker's task

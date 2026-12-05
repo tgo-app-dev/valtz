@@ -2193,6 +2193,46 @@ outside_thinking(std::string_view r)
 }
 
 std::string
+inside_thinking(std::string_view r)
+{
+  std::string out;
+  auto add = [&out](std::string_view t) {
+    const auto b = t.find_first_not_of(" \t\r\n");
+    if (b == std::string_view::npos) {
+      return;
+    }
+    t.remove_prefix(b);
+    t.remove_suffix(t.size() - 1 - t.find_last_not_of(" \t\r\n"));
+    if (!out.empty()) {
+      out += "\n\n";
+    }
+    out += t;
+  };
+  std::size_t i = 0;
+  const std::size_t e0 = r.find(kThinkEnd), s0 = r.find(kThinkStart);
+  if (e0 != std::string_view::npos && (s0 == std::string_view::npos ||
+                                       e0 < s0)) {
+    add(r.substr(0, e0));
+    i = e0 + kThinkEnd.size();
+  }
+  while (i < r.size()) {
+    const std::size_t s = r.find(kThinkStart, i);
+    if (s == std::string_view::npos) {
+      break;
+    }
+    const std::size_t from = s + kThinkStart.size();
+    const std::size_t e = r.find(kThinkEnd, from);
+    if (e == std::string_view::npos) {   // still thinking
+      add(r.substr(from));
+      break;
+    }
+    add(r.substr(from, e - from));
+    i = e + kThinkEnd.size();
+  }
+  return out;
+}
+
+std::string
 py_format(std::string_view tpl, std::string_view value)
 {
   std::string out;

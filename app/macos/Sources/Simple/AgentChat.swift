@@ -45,8 +45,8 @@ struct AgentChat: View {
     }
 }
 
-/// THE AGENT'S SCREEN (the navigation bar's Agent tab, while Settings ›
-/// Experimental has the Agent on and it has a model to think with): the
+/// THE AGENT'S SCREEN (the navigation bar's Agent tab, while the Agent
+/// has a model to think with): the
 /// Prompt Editor's chat -- its tabs down the card's left, the
 /// conversation, the status row, the input -- as a page of its own,
 /// hanging from the title bar as the Prompt Editor's card hangs from its
@@ -327,6 +327,9 @@ private struct AgentConversation: View {
         /// The agent's words -- a part of them -- as written, or being
         /// written.
         case words(String, writing: Bool)
+        /// Its reasoning (a model that thinks): a block of its own, open
+        /// while it is written, folded once the reply is done.
+        case thinking(String, live: Bool)
         /// A block of code fenced in its words (CodeFences): a code
         /// block, `closed` false while it is being written.
         case code(language: String, body: String, closed: Bool)
@@ -427,6 +430,9 @@ private struct AgentConversation: View {
             case "compaction":
                 add(id, .compaction(m.compacted ?? 0))
             case "assistant":
+                if let th = m.thinking, !th.isEmpty {
+                    add("\(id).th", .thinking(th, live: false))
+                }
                 words(id, m.content, writing: false)
                 if let n = m.stats?.cutOff { add("\(id).cut", .cutOff(n)) }
                 takeSteps(m.calls?.count ?? 0)
@@ -441,7 +447,11 @@ private struct AgentConversation: View {
         takeSteps(steps.count - next)
         // What is being written now: the rows its message takes.
         if session.state == "thinking" || session.state == "starting" {
-            words("m\(messages.count)", model.agentWriting, writing: true)
+            let id = "m\(messages.count)"
+            if !model.agentThinking.isEmpty {
+                add("\(id).th", .thinking(model.agentThinking, live: true))
+            }
+            words(id, model.agentWriting, writing: true)
         }
         return out
     }
@@ -455,6 +465,7 @@ private struct AgentConversation: View {
     @ViewBuilder
     private var tail: some View {
         if session.state == "thinking" || session.state == "starting",
+           model.agentThinking.isEmpty,
            model.agentWriting.trimmingCharacters(
                in: .whitespacesAndNewlines).isEmpty {
             ThinkingDots()
@@ -487,7 +498,8 @@ private struct AgentConversation: View {
     }
 
     private var scrollKey: String {
-        "\(model.agentWriting.count)|\(session.steps.count)|"
+        "\(model.agentWriting.count)|\(model.agentThinking.count)|"
+            + "\(session.steps.count)|"
             + "\(session.steps.last?.state ?? "")|\(session.state)|"
             + "\(session.messages?.count ?? 0)"
     }
@@ -514,6 +526,8 @@ private struct AgentConversation: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
         case .code(let language, let body, let closed):
             CodeBlockView(code: body, language: language, closed: closed)
+        case .thinking(let text, let live):
+            ThinkingBlockView(text: text, live: live)
         case .call(let c):
             ToolCallBlockView(call: c)
         case .steps(let steps):

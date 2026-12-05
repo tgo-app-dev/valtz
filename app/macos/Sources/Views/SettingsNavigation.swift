@@ -141,8 +141,8 @@ enum SettingsPlace: Hashable, Sendable {
              String(localized: "Cloud Context"),
              String(localized: "Debugging"),
              String(localized: "Show the Helper's Speed")]
-                // The agent's, while it is switched on: on this page.
-                + (model.agentEnabled ? Self.agentKeywords : [])
+                // The agent's: on this page.
+                + Self.agentKeywords
         case .page(.upscaling):
             // Its upscalers and their options are the core's: named as
             // the page names them.

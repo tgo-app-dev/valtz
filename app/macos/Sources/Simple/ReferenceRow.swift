@@ -382,17 +382,27 @@ private struct ReferenceThumb: View {
             set: { _ in model.setKeyframe(item.id, to) }))
     }
 
-    /// The base toggle: accent on the base, faint on the others.
+    /// The base toggle: accent on the base -- shown whether or not the
+    /// pointer is over it, ringed in white so it reads as on in any
+    /// accent -- faint on the others (shown under the pointer).
     private var pencil: some View {
         Button {
             model.toggleBase(item.id)
         } label: {
             Image(systemName: "pencil")
-                .font(.system(size: 8, weight: .bold))
+                .font(.system(size: 8.8, weight: .bold))
                 .foregroundStyle(.white.opacity(item.isBase ? 1 : 0.85))
-                .frame(width: 16, height: 16)
+                .frame(width: 17.6, height: 17.6)
                 .background(Circle().fill(item.isBase
                     ? Color.accentColor : .black.opacity(0.4)))
+                .overlay {
+                    if item.isBase {
+                        Circle().strokeBorder(.white.opacity(0.9),
+                                              lineWidth: 1)
+                    }
+                }
+                .shadow(color: .black.opacity(item.isBase ? 0.35 : 0),
+                        radius: 1.5, y: 0.5)
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)

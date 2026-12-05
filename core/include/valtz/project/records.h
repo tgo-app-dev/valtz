@@ -248,6 +248,11 @@ struct Transition {
   Json        rest = Json::object();  // keys not read, kept
 };
 
+// An asset of the SCRATCH TRAY (DESIGN §10a Gen): made on the Gen screen
+// and not accepted -- no part of the project: never saved, removed as the
+// project closes.
+inline constexpr const char* kScratchTag = "scratch";
+
 struct Asset {
   AssetId                  id;
   std::string              name;

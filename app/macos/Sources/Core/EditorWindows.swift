@@ -106,8 +106,17 @@ final class EditorWindows {
         // screen, the Dock left clear, and back.
         TitleBarZoom.install()
         let env = ProcessInfo.processInfo.environment
-        let m = make(env["VALTZ_DEFAULT_PROJECT"].map { .open($0) }
-                     ?? .anonymous, createIfMissing: true)
+        let opening: Opening = env["VALTZ_DEFAULT_PROJECT"]
+            .map { .open($0) } ?? .anonymous
+        let m = make(opening, createIfMissing: true)
+        // Valtz opens on the Gen screen (DESIGN §10a Gen) -- a project
+        // opened in the mode it was left in. (A scripted run: the editor,
+        // as its hooks expect, unless VALTZ_SNAPSHOT_LAUNCH_GEN=1.)
+        if case .anonymous = opening, m.projectId != nil,
+           env["VALTZ_SNAPSHOT"] == nil
+               || env["VALTZ_SNAPSHOT_LAUNCH_GEN"] == "1" {
+            m.showGen()
+        }
         unclaimed.append(m)
     }
 

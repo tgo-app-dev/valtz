@@ -467,3 +467,230 @@ struct IntermediatePopover: View {
         }
     }
 }
+
+/// AN EMPTY PROJECT's Information (DESIGN §10a Information): no
+/// composition stands for it yet. Its badge and why; then one CREATED --
+/// a still, a timeline or sound alone, chosen in a glass capsule -- its
+/// settings in a composition's rows (CompositionInfoSection), what can be
+/// set alone (a timeline's length is what it holds: left out), each
+/// row's pencil opening what sets it; Set Up Project makes it.
+struct EmptyProjectSetup: View {
+    @Bindable var model: AppModel
+    @State private var kind = ProjectKind.timeline
+    @State private var width = 832
+    @State private var height = 480
+    /// The project's output as it is (an intermediate format set before
+    /// stays): what the rows set, the project's once it is set up.
+    @State private var output = OutputSettingsDTO()
+    @State private var loaded = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            InfoBadge(text: "Empty Project", accent: true)
+            Text("No composition has been created to represent the project. Its first result makes one -- or create one now.")
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Text("Create one:")
+                .font(.system(size: 11, weight: .semibold))
+            GlassSegments(
+                items: [
+                    GlassSegment(value: ProjectKind.still, label: "Still",
+                                 symbol: "photo"),
+                    GlassSegment(value: ProjectKind.timeline,
+                                 label: "Timeline", symbol: "film"),
+                    GlassSegment(value: ProjectKind.sound, label: "Sound",
+                                 symbol: "waveform"),
+                ],
+                selection: Binding(get: { kind }, set: { pick($0) }))
+                .fixedSize()
+                .frame(maxWidth: .infinity)
+            Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 8,
+                 verticalSpacing: 4) {
+                if kind != .sound {
+                    row("Frame") {
+                        Text(verbatim: frameLine).monospacedDigit()
+                        frameEdit
+                    }
+                    row("Color space") {
+                        Text(OutputFields.colorLabel(output.color))
+                        colorEdit
+                    }
+                }
+                if kind != .still {
+                    row("Sound") {
+                        Text(verbatim: audioLine)
+                        audioEdit
+                    }
+                }
+                row("Intermediate") {
+                    Text(verbatim: OutputFields.intermediateLabel(
+                        output.intermediate))
+                    intermediateEdit
+                }
+            }
+            HStack {
+                Spacer()
+                Button("Set Up Project") {
+                    model.setUpProject(kind, width: max(1, width),
+                                       height: max(1, height),
+                                       output: output)
+                }
+                .buttonStyle(.glassProminent)
+                .buttonBorderShape(.capsule)
+                .controlSize(.regular)
+                .disabled(kind != .sound && (width < 1 || height < 1
+                                             || width > 32768
+                                             || height > 32768))
+                .help("Make the project this composition, set up as shown")
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .onAppear {
+            guard !loaded else { return }
+            loaded = true
+            output = model.projectOutput
+        }
+    }
+
+    /// A clip's usual frame, a picture's -- where it was the other's; a
+    /// colour space a still does not offer back to one it does.
+    private func pick(_ k: ProjectKind) {
+        if k == .still, (width, height) == (832, 480) {
+            (width, height) = (1024, 1024)
+        } else if k == .timeline, (width, height) == (1024, 1024) {
+            (width, height) = (832, 480)
+        }
+        if !OutputFields.colors(for: k).contains(where: {
+            $0.id == output.color }) {
+            output.color = "rec709"
+        }
+        kind = k
+    }
+
+    /// "832 × 480 @ 24 fps".
+    private var frameLine: String {
+        var line = "\(width) × \(height)"
+        if kind == .timeline {
+            line += " @ " + OutputFields.rateLabel(output.fps) + " fps"
+        }
+        return line
+    }
+
+    private var audioLine: String {
+        let ch = output.channels == 1 ? String(localized: "Mono")
+            : String(localized: "Stereo")
+        return ch + " @ " + OutputFields.sampleRateLabel(output.sampleRate)
+    }
+
+    private var frameEdit: some View {
+        InfoEditButton(help: kind == .timeline
+                       ? "Set the frame size and frame rate"
+                       : "Set the frame size") {
+            model.showsCanvasSize = true
+        }
+        .popover(isPresented: $model.showsCanvasSize, arrowEdge: .leading) {
+            FrameSetupPopover(width: $width, height: $height,
+                              fps: kind == .timeline ? $output.fps : nil)
+        }
+    }
+
+    private var colorEdit: some View {
+        InfoEditButton(help: "Set the color space") {
+            model.showsColorSpace = true
+        }
+        .popover(isPresented: $model.showsColorSpace, arrowEdge: .leading) {
+            ColorSpacePopover(kind: kind, output: $output)
+        }
+    }
+
+    private var audioEdit: some View {
+        InfoEditButton(help: "Set the channels and sample rate") {
+            model.showsAudioFormat = true
+        }
+        .popover(isPresented: $model.showsAudioFormat, arrowEdge: .leading) {
+            AudioFormatPopover(output: $output)
+        }
+    }
+
+    private var intermediateEdit: some View {
+        InfoEditButton(help: "Set the intermediate format") {
+            model.showsIntermediate = true
+        }
+        .popover(isPresented: $model.showsIntermediate, arrowEdge: .leading) {
+            IntermediatePopover(output: $output)
+        }
+    }
+
+    private func row<Value: View>(
+        _ label: LocalizedStringKey, @ViewBuilder value: () -> Value
+    ) -> some View {
+        GridRow {
+            Text(label)
+                .foregroundStyle(.secondary)
+                .gridColumnAlignment(.trailing)
+                .frame(minWidth: 72, alignment: .trailing)
+            HStack(spacing: 4) { value() }
+        }
+    }
+}
+
+/// The frame of a project being set up: its width and height -- a
+/// timeline's frame rate too. Nothing is there yet to anchor.
+struct FrameSetupPopover: View {
+    @Binding var width: Int
+    @Binding var height: Int
+    var fps: Binding<[Int64]>?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Frame").font(.headline)
+            Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 8,
+                 verticalSpacing: 8) {
+                GridRow {
+                    Text("Width").gridColumnAlignment(.trailing)
+                    dimension($width)
+                }
+                GridRow {
+                    Text("Height")
+                    dimension($height)
+                }
+                if let fps {
+                    GridRow {
+                        Text("Frame rate")
+                        Picker("Frame rate", selection: fps) {
+                            ForEach(OutputFields.rates, id: \.label) { r in
+                                Text(verbatim: r.label + " fps").tag(r.fps)
+                            }
+                            if !OutputFields.rates.contains(where: {
+                                $0.fps == fps.wrappedValue }) {
+                                Text(verbatim: OutputFields.rateLabel(
+                                    fps.wrappedValue) + " fps")
+                                    .tag(fps.wrappedValue)
+                            }
+                        }
+                        .labelsHidden()
+                        .fixedSize()
+                    }
+                }
+            }
+            Text("The project's canvas, in pixels: what its pictures and clips are placed on, and what exporting it writes.")
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(16)
+        .frame(width: 260)
+    }
+
+    private func dimension(_ v: Binding<Int>) -> some View {
+        HStack(spacing: 4) {
+            TextField("", value: v, format: .number.grouping(.never))
+                .textFieldStyle(.roundedBorder)
+                .frame(width: 72)
+                .monospacedDigit()
+            Text("pixels").foregroundStyle(.secondary)
+        }
+    }
+}

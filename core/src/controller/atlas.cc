@@ -255,6 +255,9 @@ Controller::atlas(ProjectId pid)
     return make_error(Code::NotFound, msg::kProjectNotOpen);
   }
   VALTZ_ASSIGN(auto all, p->assets());
+  // The scratch tray's (DESIGN §10a Gen) is no part of the project until
+  // accepted: not drawn.
+  std::erase_if(all, [](const project::Asset& a) { return is_scratch(a); });
   const auto home = project_composition(pid);
 
   // By creation: the first order of every column, and the loose grid's.
@@ -465,7 +468,10 @@ Controller::atlas(ProjectId pid)
     bool used = n.feeds || (home && *home == a.id);
     if (!used) {
       auto deps = p->dependents(a.id, false);
-      used = !deps.ok() || !deps->empty();
+      used = !deps.ok() ||
+             std::ranges::any_of(*deps, [&](const AssetId& d) {
+               return of.contains(d);
+             });
     }
     n.json["leaf"] = !used;
   }

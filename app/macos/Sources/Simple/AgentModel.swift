@@ -65,6 +65,7 @@ extension AppModel {
         }
         withAnimation(Self.motion) {
             agentWriting = ""
+            agentThinking = ""
             agent = AgentSession(agent: id, project: projectId,
                                  state: "starting",
                                  review: req["review"] as? Bool ?? true,
@@ -177,14 +178,14 @@ extension AppModel {
             && !activeTabDoNotApply
     }
 
-    /// The navigation bar's AGENT tab: where Settings › Experimental has
-    /// the Agent on and it has something to think with -- the model it
+    /// The navigation bar's AGENT tab: where the Agent has something to
+    /// think with -- the model it
     /// thinks with here downloaded (its own, or the Agentic Helper's: the
     /// settings' `using`; another helper downloaded but not chosen would
     /// fail its first turn), or the cloud set up (a key in the Keychain,
     /// or an OpenAI-compatible server's address).
     var agentTabOffered: Bool {
-        guard agentEnabled, let s = agentSettings else { return false }
+        guard let s = agentSettings else { return false }
         if let using = s.using, !using.isEmpty,
            helpers?.models.contains(where: {
                $0.id == using && $0.state == "installed"
@@ -266,6 +267,10 @@ extension AppModel {
         if next.state != "thinking" || was?.state != "thinking"
             || (next.writing ?? "").count > agentWriting.count {
             agentWriting = next.writing ?? ""
+        }
+        if next.state != "thinking" || was?.state != "thinking"
+            || (next.thinking ?? "").count > agentThinking.count {
+            agentThinking = next.thinking ?? ""
         }
         withAnimation(Self.motion) { agent = next }
         showProgramDrawn(was: was, next: next)
@@ -459,7 +464,7 @@ extension AppModel {
     /// A finished session put away: the next request starts another.
     /// A target's sessions put away: those shown or kept for it stopped,
     /// its tabs fresh -- the Agent's, or Procedural's (Settings ›
-    /// Experimental switching it off).
+    /// Experimental switching that off).
     func agentDismiss(_ target: Modality? = nil) {
         let shown = target == nil || target == modality
         if shown {
@@ -467,6 +472,7 @@ extension AppModel {
             withAnimation(Self.motion) {
                 agent = nil
                 agentWriting = ""
+                agentThinking = ""
             }
         }
         if let target, target != modality,
@@ -504,10 +510,11 @@ extension AppModel {
         let t = agentTabs[agentTabIndex]
         agent = t.session
         agentWriting = t.writing
+        agentThinking = ""
         if agent != nil { reloadAgent() }
     }
 
-    // ---- Settings › Experimental › Agent
+    // ---- Settings › Agentic Helper › Agent
 
     func setAgentSettings(_ s: [String: Any]) {
         guard let core else { return }

@@ -9,7 +9,10 @@
 #include <fcntl.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <format>
+#include <set>
+#include <string_view>
 #include <fstream>
 #include <iterator>
 #include <set>
@@ -216,10 +219,94 @@ Project::load(const Json& doc_in)
 
 // ---- the file ---------------------------------------------------------
 
+namespace {
+
+// The SCRATCH TRAY's assets (DESIGN §10a Gen) out of a document: every
+// row of them -- versions, the recipes only they use, history, dependents,
+// subjects' references, the generations recorded for them.
+void
+drop_scratch(Json& d, const std::set<AssetId>& scratch)
+{
+  // The tray is the session's: an accepted asset is saved out of it.
+  for (auto& a : d["tables"]["assets"]) {
+    if (a.contains("tags") && a["tags"].is_array()) {
+      Json& tags = a["tags"];
+      tags.erase(std::remove(tags.begin(), tags.end(), Json("tray")),
+                 tags.end());
+    }
+  }
+  if (scratch.empty()) {
+    return;
+  }
+  std::set<std::string> ids;
+  for (const auto& a : scratch) {
+    ids.insert(a.str());
+  }
+  auto in = [&](const Json& j, const char* key) {
+    return ids.contains(jget<std::string>(j, key, ""));
+  };
+  Json& t = d["tables"];
+  auto keep = [&](const char* table, auto&& gone) {
+    if (!t.contains(table) || !t[table].is_array()) {
+      return;
+    }
+    Json out = Json::array();
+    for (auto& row : t[table]) {
+      if (!gone(row)) {
+        out.push_back(std::move(row));
+      }
+    }
+    t[table] = std::move(out);
+  };
+  // Recipes the saved assets and versions still name.
+  std::set<std::string> recipes, dropped;
+  for (const char* table : {"assets", "versions"}) {
+    for (const auto& row : jget(t, table, Json::array())) {
+      const char* key = std::string_view(table) == "assets" ? "id"
+                                                            : "asset";
+      auto& to = in(row, key) ? dropped : recipes;
+      if (auto r = jget<std::string>(row, "recipe", ""); !r.empty()) {
+        to.insert(r);
+      }
+    }
+  }
+  keep("assets", [&](const Json& r) { return in(r, "id"); });
+  keep("versions", [&](const Json& r) { return in(r, "asset"); });
+  keep("recipes", [&](const Json& r) {
+    const auto id = jget<std::string>(r, "id", "");
+    return dropped.contains(id) && !recipes.contains(id);
+  });
+  keep("history", [&](const Json& r) {
+    return in(r, "asset") || in(r, "generation");
+  });
+  auto pair = [&](const Json& r, std::size_t i) {
+    return r.is_array() && r.size() > i && r[i].is_string() &&
+           ids.contains(r[i].get<std::string>());
+  };
+  keep("dependents", [&](const Json& r) { return pair(r, 0) || pair(r, 1); });
+  keep("subject_refs", [&](const Json& r) { return pair(r, 0); });
+  // The generations recorded as Atlas nodes for them.
+  Json& meta = d["meta"];
+  if (meta.contains("generate_nodes") && meta["generate_nodes"].is_array()) {
+    Json out = Json::array();
+    for (auto& g : meta["generate_nodes"]) {
+      if (!in(jget(g, "started", Json::object()), "asset")) {
+        out.push_back(std::move(g));
+      }
+    }
+    meta["generate_nodes"] = std::move(out);
+  }
+}
+
+}  // namespace
+
 Result<Json>
 project_document(const Project& p, const Json& extensions)
 {
   VALTZ_ASSIGN(Json d, p.dump());
+  // Never saved: the scratch tray's, not accepted.
+  VALTZ_ASSIGN(const auto scratch, p.scratch_assets());
+  drop_scratch(d, scratch);
   Json meta = jget(d, "meta", Json::object());
   Json doc = jget(meta, kFileRest, Json::object());
   if (!doc.is_object()) {

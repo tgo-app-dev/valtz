@@ -291,10 +291,18 @@ Workspace::dirty() const
   return !_undo->at_saved();
 }
 
+Result<std::set<std::string>>
+Workspace::saved_blobs_() const
+{
+  VALTZ_ASSIGN(const auto scratch, _project->scratch_assets());
+  return _project->held_blobs(scratch);
+}
+
 Status
 Workspace::move_held_into_package_()
 {
-  VALTZ_ASSIGN(const auto held, _project->held_blobs());
+  // What a save holds: the scratch tray's media stay in the working copy.
+  VALTZ_ASSIGN(const auto held, saved_blobs_());
   const fs::path to = *_package / "blobs";
   Status st = ok_status();
   for_each_blob(_project->blobs().root(),
@@ -331,8 +339,9 @@ Workspace::save(const Json& extensions)
   fs::remove(*_package / kLegacyDatabase, ec);
   fs::remove(fs::path(*_package / kLegacyDatabase).string() + "-lock", ec);
   // The package's garbage: what no saved record holds goes -- into the
-  // working copy while the history holds it.
-  VALTZ_ASSIGN(const auto held, _project->held_blobs());
+  // working copy while the history, or the scratch tray, holds it.
+  VALTZ_ASSIGN(const auto held, saved_blobs_());
+  VALTZ_ASSIGN(const auto working, _project->held_blobs());
   const auto history = _undo->held_blobs();
   for_each_blob(*_package / "blobs",
                 [&](const std::string& hash, const fs::path& file) {
@@ -340,7 +349,7 @@ Workspace::save(const Json& extensions)
       return;
     }
     std::error_code e2;
-    if (history.contains(hash)) {
+    if (history.contains(hash) || working.contains(hash)) {
       (void)move_file(file, _project->blobs().root() /
                                 file.parent_path().filename() /
                                 file.filename());
@@ -367,8 +376,10 @@ Workspace::save_as(const fs::path& package_in, const Json& extensions)
     return make_error(Code::Io, std::format("create {}: {}",
                                             package.string(), ec.message()));
   }
-  // Every medium the records hold, from wherever it is now.
-  VALTZ_ASSIGN(const auto held, _project->held_blobs());
+  // Every medium the saved records hold, from wherever it is now (the
+  // scratch tray's stay in the working copy).
+  VALTZ_ASSIGN(const auto held, saved_blobs_());
+  VALTZ_ASSIGN(const auto working, _project->held_blobs());
   std::vector<fs::path> roots = _project->blobs().read_roots();
   roots.insert(roots.begin(), _project->blobs().root());
   Status st = ok_status();
@@ -389,6 +400,17 @@ Workspace::save_as(const fs::path& package_in, const Json& extensions)
   }
   VALTZ_ASSIGN(Json doc, project_document(*_project, extensions));
   VALTZ_TRY(write_project_file(package / kProjectFile, doc));
+  // The scratch tray's media read from the old package: brought into the
+  // working copy, which it no longer reads.
+  for (const auto& root : _project->blobs().read_roots()) {
+    for_each_blob(root, [&](const std::string& hash, const fs::path& file) {
+      if (working.contains(hash) && !held.contains(hash)) {
+        (void)clone_into(file, _project->blobs().root() /
+                                   file.parent_path().filename() /
+                                   file.filename());
+      }
+    });
+  }
   // From now on, that package: its blobs read where they are.
   _package = package;
   _project->blobs().clear_read_roots();

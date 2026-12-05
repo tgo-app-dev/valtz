@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 
+#include "valtz/assist/assistant.h"
 #include "valtz/assist/magi2.h"
 #include "valtz/assist/transcript.h"
 #include "valtz/assist/video-summary.h"
@@ -1103,6 +1104,141 @@ TEST(composition, a_file_names_the_one_model_it_was_made_with)
         media::with_model(ctl.software(), "FLUX.3"));
 }
 
+// THE SCRATCH TRAY (DESIGN §10a Gen): what the Gen screen makes is no
+// part of the project -- not in the Atlas -- until accepted, with what it
+// was made from; clearing the tray removes what never was, and the
+// accepted only leave it.
+TEST(composition, a_scratch_result_is_accepted_with_its_chain)
+{
+  Bench b("scratch-tray");
+  REQUIRE(b.ok());
+  Controller& ctl = *b.ctl;
+  auto pic = b.png("pic.png", 16, 16, {0x80, 0x20, 0x20, 0xff});
+  auto other = b.png("other.png", 16, 16, {0x20, 0x80, 0x20, 0xff});
+  REQUIRE(pic && other);
+  REQUIRE_OK(ctl.mark_scratch(b.pid, *pic, false));
+  auto copy = ctl.derive_modified(b.pid, *pic, "marked");
+  REQUIRE_OK(copy);
+  REQUIRE_OK(ctl.mark_scratch(b.pid, *copy, true));
+  REQUIRE_OK(ctl.mark_scratch(b.pid, *other, true));
+  auto tags = [&](AssetId id) {
+    auto a = b.p().asset(id);
+    return a.ok() ? a->tags : std::vector<std::string>{};
+  };
+  auto has = [&](AssetId id, const char* t) {
+    const auto ts = tags(id);
+    return std::ranges::find(ts, t) != ts.end();
+  };
+  auto drawn = [&](AssetId id) {
+    auto g = ctl.atlas(b.pid);
+    if (!g.ok()) {
+      return false;
+    }
+    for (const auto& n : (*g)["nodes"]) {
+      if (jget<std::string>(n, "asset", "") == id.str()) {
+        return true;
+      }
+    }
+    return false;
+  };
+  CHECK(has(*copy, "scratch") && has(*copy, "tray"));
+  CHECK(!drawn(*copy) && !drawn(*pic) && !drawn(*other));
+
+  // SAVED without them: no row of theirs in the file, no medium of theirs
+  // in the package -- still in the working copy, drawn from there.
+  const auto pkg = b.root / "scratch.valtz";
+  REQUIRE_OK(ctl.save_project_as(b.pid, pkg));
+  auto saved_ids = [&] {
+    std::set<std::string> ids;
+    auto doc = project::read_project_file(pkg / "project.cbor");
+    for (const auto& a : jget(jget(doc.ok() ? *doc : Json::object(),
+                                   "tables", Json::object()),
+                              "assets", Json::array())) {
+      ids.insert(jget<std::string>(a, "id", ""));
+    }
+    return ids;
+  };
+  auto in_package = [&](AssetId id) {
+    const auto v = b.p().version(id);
+    if (!v.ok() || v->blob.empty()) {
+      return false;
+    }
+    const std::string hash = v->blob.hash.hex();
+    for (const auto& e : fs::recursive_directory_iterator(pkg / "blobs")) {
+      if (e.path().filename().string().find(hash) != std::string::npos) {
+        return true;
+      }
+    }
+    return false;
+  };
+  CHECK(!saved_ids().contains(other->str()));
+  CHECK(!saved_ids().contains(copy->str()));
+  CHECK(!in_package(*other));
+  CHECK(b.p().asset(*other).ok());
+  CHECK(b.p().media_path(*other).ok() &&
+        fs::exists(*b.p().media_path(*other)));
+
+  // Accepted: it and the picture its layer shows, the project's.
+  REQUIRE_OK(ctl.accept_scratch(b.pid, *copy));
+  CHECK(!has(*copy, "scratch") && has(*copy, "tray"));
+  CHECK(!has(*pic, "scratch"));
+  CHECK(drawn(*copy) && drawn(*pic) && !drawn(*other));
+  // Saved again: the accepted are the project's -- in the file now.
+  REQUIRE_OK(ctl.save_project(b.pid));
+  CHECK(saved_ids().contains(copy->str()) && saved_ids().contains(pic->str()));
+  CHECK(in_package(*pic) && !in_package(*other));
+  // Saved out of the tray: the tray is the session's.
+  {
+    auto doc = project::read_project_file(pkg / "project.cbor");
+    REQUIRE_OK(doc);
+    for (const auto& a : (*doc)["tables"]["assets"]) {
+      const Json tags = jget(a, "tags", Json::array());
+      CHECK(std::ranges::find(tags, Json("tray")) == tags.end());
+    }
+  }
+
+  // Cleared: the one never accepted gone, the accepted kept, out of it.
+  auto gone = ctl.clear_scratch_tray(b.pid);
+  REQUIRE_OK(gone);
+  CHECK(*gone == 1);
+  CHECK(!b.p().asset(*other).ok());
+  CHECK(b.p().asset(*copy).ok() && !has(*copy, "tray"));
+}
+
+// A tray item DROPPED alone (a tile's trash): scratch removed -- not
+// while something is made from it -- accepted only out of the tray; one
+// command each.
+TEST(composition, a_tray_item_is_dropped_alone)
+{
+  Bench b("scratch-drop");
+  REQUIRE(b.ok());
+  Controller& ctl = *b.ctl;
+  auto pic = b.png("pic.png", 16, 16, {0x80, 0x20, 0x20, 0xff});
+  auto other = b.png("other.png", 16, 16, {0x20, 0x80, 0x20, 0xff});
+  REQUIRE(pic && other);
+  REQUIRE_OK(ctl.mark_scratch(b.pid, *pic, true));
+  auto copy = ctl.derive_modified(b.pid, *pic, "marked");
+  REQUIRE_OK(copy);
+  REQUIRE_OK(ctl.mark_scratch(b.pid, *copy, true));
+  REQUIRE_OK(ctl.mark_scratch(b.pid, *other, true));
+  auto has = [&](AssetId id, const char* t) {
+    auto a = b.p().asset(id);
+    return a.ok() && std::ranges::find(a->tags, t) != a->tags.end();
+  };
+  // Made from: refused, kept.
+  CHECK(!ctl.drop_scratch(b.pid, *pic).ok());
+  CHECK(b.p().asset(*pic).ok());
+  // Alone: gone; undone, back in the tray.
+  REQUIRE_OK(ctl.drop_scratch(b.pid, *other));
+  CHECK(!b.p().asset(*other).ok());
+  REQUIRE_OK(ctl.undo(b.pid));
+  CHECK(b.p().asset(*other).ok() && has(*other, "tray"));
+  // Accepted: out of the tray, the project's still.
+  REQUIRE_OK(ctl.accept_scratch(b.pid, *copy));
+  REQUIRE_OK(ctl.drop_scratch(b.pid, *copy));
+  CHECK(b.p().asset(*copy).ok() && !has(*copy, "tray"));
+}
+
 // CANVAS SIZE: a composition on a bigger or smaller canvas, anchored --
 // what is at the anchor stays put, resizes add up -- clear around it;
 // back to its own frame, unset.
@@ -1735,9 +1871,16 @@ TEST(controller, offload_policies_send_jobs_and_sharing_withholds)
   REQUIRE_OK(on_member);
   CHECK(eventually([&] { return host.count() == sent + 1; }, 15));
   CHECK(engine->held() == 0);
-  // Asked to split, with no Mac paired: refused, not made whole; a member
-  // not there, and a place that is none, refused by name.
-  CHECK(ask_on("a stag", "split").error().key == msg::kRunOnNoSplit.key);
+  // Asked to split, with no Mac paired: refused, not made whole -- its
+  // task listed, so FAILED, not an error its record outlives (it stayed
+  // "Queued", no Stop reaching it); a member not there, and a place that
+  // is none, refused by name before any is listed.
+  auto stag = ask_on("a stag", "split");
+  REQUIRE_OK(stag);
+  CHECK(eventually([&] {
+    auto rec = ctl.jobs().get(*stag);
+    return rec && rec->state == JobState::Failed;
+  }, 15));
   CHECK(engine->held() == 0);
   CHECK(ask_on("a hare", "member:nobody").error().key ==
         msg::kRunOnNoMember.key);
@@ -1873,6 +2016,49 @@ TEST(controller, closing_a_project_stops_its_tasks)
 // its asset from the request, listed in the order it runs; the project
 // is edited and undone while they run; undoing a task's request
 // withdraws it -- queued or running, its result never committed.
+// A task LISTED and then refused -- a split asked for with no Mac paired
+// (Start On › Split; the member lacking a model refused alike) -- FAILS,
+// its reason said; never left "Queued" with no Stop reaching it.
+TEST(controller, a_task_refused_once_listed_fails_not_lingers)
+{
+  auto root = test::temp_dir("ctl-refused");
+  const fs::path krea = root / "models" / "krea" / "Krea-2-Turbo";
+  fs::create_directories(krea);
+  std::ofstream(krea / "model.safetensors") << "w";
+  ControllerConfig cfg;
+  cfg.support_root = root / "support";
+  cfg.model_roots = {root / "models"};
+  cfg.with_engine = false;
+  cfg.extensions = false;
+  HeldEngine* engine = nullptr;
+  cfg.engine_factory = [&engine] {
+    auto e = std::make_unique<HeldEngine>();
+    engine = e.get();
+    return std::unique_ptr<engine::Engine>(std::move(e));
+  };
+  auto made = Controller::create(cfg);
+  REQUIRE_OK(made);
+  Controller& ctl = **made;
+  auto pid = ctl.create_project(root / "T.valtz", "refused");
+  REQUIRE_OK(pid);
+  GenerateImageRequest req;
+  req.project = *pid;
+  req.prompt = "a stag";
+  req.model = "krea2-turbo";
+  req.width = 64;
+  req.height = 64;
+  req.run_on = "split";
+  auto j = ctl.generate_image(req);
+  REQUIRE_OK(j);
+  auto rec = ctl.jobs().get(*j);
+  REQUIRE(rec.has_value());
+  CHECK(rec->state == JobState::Failed);
+  CHECK(rec->message.find("split") != std::string::npos ||
+        rec->message.find("Split") != std::string::npos);
+  CHECK(ctl.tasks().empty());
+  CHECK(engine->held() == 0);
+}
+
 TEST(controller, tasks_queue_and_are_withdrawn_by_undo)
 {
   auto root = test::temp_dir("ctl-tasks");
@@ -3948,16 +4134,24 @@ TEST(controller, a_download_is_planned_with_what_it_runs_on)
       CHECK(!id.starts_with("minimax-h3-turbo"));
     }
 
-    // A pi-H3 adapter: the pruned DiT it runs over (int8, recommended
+    // A pi-H3 adapter -- its line's version in use, none here: the
+    // newest, 1.5 -- the pruned DiT it runs over (int8, recommended
     // first) and FL2VA's frame.
     p = ctl.download_plan("minimax-h3-pi-4step-dwd");
     want = parts;
-    want.insert({"minimax-h3-pi-4step-dwd", "minimax-h3-fl2va-pruned-int8"});
+    want.insert({"minimax-h3-pi-4step-dwd-v1.5",
+                 "minimax-h3-fl2va-pruned-int8"});
     CHECK(ids(p, "to_download") == want);
     CHECK(need_state(p, "minimax-h3-fl2va") == "configuration_only");
+    // 1.0 chosen: 1.0's.
+    REQUIRE_OK(ctl.set_model_version("minimax-h3-pi-4step-dwd",
+                                     "minimax-h3-pi-4step-dwd"));
+    CHECK(ids(ctl.download_plan("minimax-h3-pi-4step-dwd"), "to_download")
+              .contains("minimax-h3-pi-4step-dwd"));
+    REQUIRE_OK(ctl.set_model_version("minimax-h3-pi-4step-dwd", ""));
     // ...and the pruned DiT asked for: the adapter its makers recommend.
     p = ctl.download_plan("minimax-h3-fl2va-pruned-bf16");
-    CHECK(ids(p, "to_download").contains("minimax-h3-pi-4step-dwd"));
+    CHECK(ids(p, "to_download").contains("minimax-h3-pi-4step-dwd-v1.5"));
 
     // FL2VA itself: whole, and the lighter ways beside it.
     p = ctl.download_plan("minimax-h3-fl2va");
@@ -12946,6 +13140,22 @@ TEST(controller, upscalers_run_as_settings_have_them)
   CHECK(t["i8_gemm"] == !m5);
   CHECK(t["color_fix"] == "adain");
   CHECK(!t.contains("loras") && !t.contains("steps"));
+  // The PICTURE itself (the Gen stage's Super Resolution): its scale
+  // asked for, beside it; no scale, a layer wanted.
+  Controller::AssetOpRequest flat;
+  flat.project = *pid;
+  flat.asset = *pic;
+  flat.operation = "upscale";
+  flat.options = {{"scale", 3}};
+  auto bigger = ctl.run_asset_operation(flat);
+  REQUIRE_OK(bigger);
+  const engine::JobSpec* fs3 = engine->spec(bigger->job);
+  REQUIRE(fs3 != nullptr);
+  CHECK(fs3->op == engine::kOpUpscaleImage);
+  CHECK(jget(fs3->params, "width", 0) == 96);
+  CHECK(jget(fs3->params, "height", 0) == 72);
+  flat.options = Json::object();
+  CHECK(!ctl.run_asset_operation(flat).ok());
   // Kept for a later run over the same support folder.
   ControllerConfig again = cfg;
   again.engine_factory = nullptr;
@@ -13302,6 +13512,112 @@ TEST(controller, relayvsr_upscales_clips_where_vpipe_has_it)
   CHECK(upscale_at(2) == "relayvsr");
 }
 
+// Kandinsky ImageSR 2.0 (vpipe's kandinsky-image-sr): a picture upscaler,
+// ready only where vpipe has its stage, its Creativity and arithmetic in
+// Settings › Upscaling, run by Render Upscaled on a picture's layer.
+TEST(controller, kandinsky_restores_pictures_where_vpipe_has_it)
+{
+  auto root = test::temp_dir("ctl-kandinsky");
+  const fs::path models = root / "models";
+  auto put = [&](const char* file) {
+    const fs::path f = models / file;
+    fs::create_directories(f.parent_path());
+    std::ofstream(f) << "w";
+  };
+  for (const char* f : {"transformer/config.json",
+                        "transformer/diffusion_pytorch_model.safetensors",
+                        "vae/config.json",
+                        "vae/diffusion_pytorch_model.safetensors"}) {
+    put(("kandinskylab/Kandinsky-ImageSR-2.0/" + std::string(f)).c_str());
+  }
+  ControllerConfig cfg;
+  cfg.support_root = root / "support";
+  cfg.model_roots = {models};
+  cfg.with_engine = false;
+  cfg.extensions = false;
+  HeldEngine* engine = nullptr;
+  cfg.engine_factory = [&engine] {
+    auto e = std::make_unique<HeldEngine>();
+    engine = e.get();
+    return std::unique_ptr<engine::Engine>(std::move(e));
+  };
+  auto made = Controller::create(cfg);
+  REQUIRE_OK(made);
+  REQUIRE(engine != nullptr);
+  Controller& ctl = **made;
+  auto image = [&] {
+    const Json all = ctl.upscale_settings();
+    for (const auto& k : all["kinds"]) {
+      if (k["kind"] == "image") {
+        return k;
+      }
+    }
+    return Json();
+  };
+  auto row = [&] {
+    const Json all = ctl.upscale_settings();
+    for (const auto& u : all["upscalers"]) {
+      if (u["id"] == "kandinsky-image-sr") {
+        return u;
+      }
+    }
+    return Json();
+  };
+  CHECK(jget(row(), "ready", false));
+  CHECK(row()["kind"] == "image");
+  CHECK(row()["family"] == "kandinsky-sr");
+  // The only picture upscaler here: Auto's.
+  CHECK(image()["runs"] == "kandinsky-image-sr");
+  std::set<std::string> keys;
+  const Json k = row();
+  for (const auto& o : k["tuning"]["options"]) {
+    keys.insert(jget<std::string>(o, "key", ""));
+  }
+  for (const char* key : {"creativity", "i8_gemm", "i8_gemm_tier",
+                          "sage_attn", "sage_pv8", "ane_ffn", "ane_qkv"}) {
+    CHECK(keys.contains(key));
+  }
+  CHECK(!keys.contains("steps"));
+  // An older vpipe: not ready, nothing runs pictures.
+  engine->lacks.insert(std::string(engine::kOpUpscaleKandinsky));
+  CHECK(!jget(row(), "ready", true));
+  CHECK(image()["runs"] == "");
+  engine->lacks.clear();
+  REQUIRE_OK(ctl.use_upscaler("image", "kandinsky-image-sr"));
+  REQUIRE_OK(ctl.set_upscale_tuning("kandinsky-image-sr",
+                                    {{"creativity", 2}}));
+  CHECK(image()["chosen"] == "kandinsky-image-sr");
+
+  // Render Upscaled on a picture's layer runs it, Creativity with it.
+  auto pid = ctl.create_project(root / "K.valtz", "kandinsky");
+  REQUIRE_OK(pid);
+  REQUIRE(write_png(root / "small.png", 32, 24, {0x40, 0x80, 0xc0, 0xff}));
+  auto pic = import_and_wait(ctl, *pid, root / "small.png");
+  REQUIRE(pic);
+  auto still = ctl.create_composition(*pid, project::AssetClass::Still,
+                                      {96, 72});
+  REQUIRE_OK(still);
+  auto placed = ctl.instantiate(*pid, *pic, *still);
+  REQUIRE_OK(placed);
+  media::Crop c;
+  c.scale_x = c.scale_y = 3;
+  REQUIRE_OK(ctl.set_crop(*pid, *still, c, placed->second));
+  Controller::AssetOpRequest up;
+  up.project = *pid;
+  up.asset = *still;
+  up.layer = placed->second;
+  up.operation = "upscale";
+  auto job = ctl.run_asset_operation(up);
+  REQUIRE_OK(job);
+  const engine::JobSpec* spec = engine->spec(job->job);
+  REQUIRE(spec);
+  CHECK(spec->op == engine::kOpUpscaleImage);
+  CHECK(spec->model.id == "kandinsky-image-sr");
+  CHECK(jget(jget(spec->params, "tuning", Json::object()), "creativity",
+             0) == 2);
+  CHECK(jget(spec->params, "width", 0) == 96);
+}
+
 TEST(controller, a_video_upscaler_is_auto_or_picked)
 {
   auto root = test::temp_dir("ctl-upscaler-pick");
@@ -13529,6 +13845,28 @@ TEST(controller, a_layers_clip_is_interpolated_to_its_timelines_rate)
   auto drawn = ctl.run_asset_operation(req);
   REQUIRE(!drawn.ok());
   CHECK(drawn.error().key == "core.interpolate_kind");
+  // The CLIP itself (the Gen stage's): twice its rate, whole, beside it.
+  Controller::AssetOpRequest whole;
+  whole.project = *pid;
+  whole.asset = *clip;
+  whole.operation = "interpolate";
+  auto beside = ctl.run_asset_operation(whole);
+  REQUIRE_OK(beside);
+  const auto again = engine->held_of(engine::kOpInterpolateVideo);
+  REQUIRE(again.size() == 1);
+  const engine::JobSpec* w = engine->spec(again[0]);
+  REQUIRE(w != nullptr);
+  CHECK(jget(w->params, "fps", 0.0) == 48.0);
+  CHECK(jget(w->params, "first", -1) == 0);
+  CHECK(jget(w->params, "count", 0) == 24);
+  engine->finish(again[0], *movie);
+  auto tl_after = ctl.project(*pid)->asset(*tl);
+  REQUIRE_OK(tl_after);
+  CHECK(std::ranges::find(tl_after->layers, layer, &project::Layer::id)
+            ->source == made_id);
+  // A picture: refused.
+  whole.asset = *red;
+  CHECK(!ctl.run_asset_operation(whole).ok());
 }
 
 // A TURBO LoRA'S VERSIONS (lightx2v's: v1.0 ... v1.3 of one adapter,
@@ -14402,6 +14740,46 @@ TEST(controller, a_clip_runs_pi_h3_over_the_pruned_dit)
   s = b.job(engine::kOpGenerateVideo, 4);
   REQUIRE(s != nullptr);
   CHECK(!jget<std::string>(s->params, "regenerate", "").empty());
+  // pi-H3 1.5 downloaded beside 1.0: Automatic runs it, recorded by its
+  // own id, its folder the one vpipe reads its grid off; 1.0 chosen, 1.0.
+  const fs::path v15 = b.root / "models/Lakonik/pi-H3/"
+                                "pi_h3_1_5_4step_dwd_adapter";
+  fs::create_directories(v15);
+  std::ofstream(v15 / "diffusion_pytorch_model.safetensors") << "w";
+  std::ofstream(v15 / "config.json") << "{}";
+  b.ctl->rescan_models();
+  const auto versions = b.ctl->model_versions("minimax-h3-pi-4step-dwd");
+  CHECK(jget<std::string>(versions, "in_use", "") ==
+        "minimax-h3-pi-4step-dwd-v1.5");
+  CHECK(jget(versions, "versions", Json::array()).size() == 2);
+  req.width = 832;
+  req.height = 480;
+  req.keep_latents = false;
+  req.tuning = {{"pi_h3", true}};
+  REQUIRE_OK(b.ctl->generate_video(req));
+  s = b.job(engine::kOpGenerateVideo, 5);
+  REQUIRE(s != nullptr);
+  CHECK(jget<std::string>(s->params, "lora", "") ==
+        "minimax-h3-pi-4step-dwd-v1.5");
+  CHECK(s->model.lora.parent_path().filename() ==
+        "pi_h3_1_5_4step_dwd_adapter");
+  CHECK(jget(s->params, "steps", 0) == 4);
+  REQUIRE_OK(b.ctl->set_model_version("minimax-h3-pi-4step-dwd",
+                                      "minimax-h3-pi-4step-dwd"));
+  REQUIRE_OK(b.ctl->generate_video(req));
+  s = b.job(engine::kOpGenerateVideo, 6);
+  REQUIRE(s != nullptr);
+  CHECK(jget<std::string>(s->params, "lora", "") ==
+        "minimax-h3-pi-4step-dwd");
+  CHECK(s->model.lora.parent_path().filename() ==
+        "pi_h3_4step_dwd_adapter");
+  // The 2-step DWD line, none of it here: its download is the newest.
+  const auto* fl2va = b.ctl->catalog().find("minimax-h3-fl2va");
+  REQUIRE(fl2va != nullptr);
+  CHECK(models::missing_loras(*fl2va, b.ctl->tuning_context(*fl2va),
+                              "balanced",
+                              {{"pi_h3", true}, {"pi_h3_steps", "2"}}) ==
+        Json::array({"minimax-h3-pi-2step-dwd-v1.5"}));
 }
 
 // HyperFlow H3 Flash (Custom's hyperflow_flash): its own DiT named to the
@@ -18858,6 +19236,124 @@ TEST(agent, a_model_is_listed_and_chosen_by_name)
 // "Download YuE2": the agent downloads it -- with its VAE, what it needs --
 // beside the work, says how far, is told as it lands; a gated model, one
 // here, one named nothing are refused or said.
+// A model's VERSIONS read and chosen in the chat (the Turbo LoRAs, pi-H3
+// 1.0 / 1.5): model_versions lists them and which runs, set_model_version
+// chooses one -- or Automatic again -- as Capabilities' pop-up does, a
+// version not downloaded chosen and said; model_options marks them.
+TEST(agent, a_models_versions_are_listed_and_chosen)
+{
+  auto root = test::temp_dir("agent-versions");
+  const fs::path models = root / "models";
+  auto put = [&](const std::string& f) {
+    fs::create_directories((models / f).parent_path());
+    std::ofstream(models / f) << "w";
+  };
+  // pi-H3's 4-step DWD adapter, 1.0 and 1.5 both here.
+  for (const char* d : {"pi_h3_4step_dwd_adapter",
+                        "pi_h3_1_5_4step_dwd_adapter"}) {
+    put(std::string("Lakonik/pi-H3/") + d +
+        "/diffusion_pytorch_model.safetensors");
+    put(std::string("Lakonik/pi-H3/") + d + "/config.json");
+  }
+  for (const char* f : {H3_WHOLE_FILES("FL2VA")}) {
+    put(f);
+  }
+  put("Comfy-Org/MiniMax-H3/diffusion_models/"
+      "minimax_h3_fl2va_pruned_int8_convrot.safetensors");
+  auto script = std::make_shared<ScriptedBackend::Shared>();
+  ControllerConfig cfg;
+  cfg.support_root = root / "support";
+  cfg.model_roots = {models};
+  cfg.with_engine = false;
+  cfg.extensions = false;
+  cfg.engine_factory = [] {
+    return std::unique_ptr<engine::Engine>(std::make_unique<HeldEngine>());
+  };
+  cfg.agent_backend = [script] {
+    return std::unique_ptr<agent::Backend>(
+        std::make_unique<ScriptedBackend>(script));
+  };
+  auto made = Controller::create(cfg);
+  REQUIRE_OK(made);
+  Controller& ctl = **made;
+  auto pid = ctl.create_project(root / "V.valtz", "versions");
+  REQUIRE_OK(pid);
+  const std::string line = "minimax-h3-pi-4step-dwd";
+  script->replies = {
+      {call("model_versions", Json::object())},
+      {call("model_versions", {{"model", "pi-H3 4-step DWD"}})},
+      {call("set_model_version", {{"model", "pi-H3 4-step DWD adapter"},
+                                  {"version", "1.0"}})},
+      {call("set_model_version", {{"model", line}, {"version", "v2.0"}})},
+      {call("set_model_version", {{"model", "minimax-h3-pi-2step-dwd"},
+                                  {"version", "1.0"}})},
+      {call("set_model_version", {{"model", line}, {"version", "auto"}})},
+      {call("set_model_version", {{"model", "krea2-turbo"},
+                                  {"version", "1.0"}})},
+      {call("model_options", {{"model", "minimax-h3-fl2va"}})}};
+  AgentRequest req;
+  req.project = *pid;
+  req.prompt = "Which pi-H3 versions are there? Use 1.0.";
+  req.review = false;
+  auto id = ctl.agent_start(req);
+  REQUIRE_OK(id);
+  Json st = agent_wait(ctl, *id, "done");
+  REQUIRE(jget<std::string>(st, "state", "") == "done");
+  const Json steps = jget(st, "steps", Json::array());
+  REQUIRE(steps.size() == 8);
+  auto result = [&](int i) { return jget(steps[i], "result", Json()); };
+  auto error = [&](int i) {
+    return jget<std::string>(steps[i], "error", "");
+  };
+  auto told = [&](const Json& r, const std::string& m) {
+    for (const auto& x : jget(r, "models", Json::array())) {
+      if (jget<std::string>(x, "model", "") == m) {
+        return x;
+      }
+    }
+    return Json();
+  };
+  // Every line: pi-H3's and the Turbo LoRAs'.
+  const Json all = result(0);
+  CHECK(told(all, line).is_object());
+  CHECK(told(all, "minimax-h3-turbo-4step").is_object());
+  // Words of it: that line, 1.5 running (Automatic: the newest here).
+  const Json pi = told(result(1), line);
+  REQUIRE(pi.is_object());
+  CHECK(jget(result(1), "models", Json::array()).size() == 1);
+  CHECK(jget<std::string>(pi, "runs", "") == "v1.5");
+  CHECK(jget<std::string>(pi, "chosen", "") == "auto");
+  CHECK(jget(pi, "versions", Json::array()).size() == 2);
+  // 1.0 chosen: it runs, as the pop-up would have it.
+  CHECK(error(2).empty());
+  CHECK(jget<std::string>(result(2), "runs", "") == "v1.0");
+  CHECK(jget<std::string>(result(2), "chosen", "") == "v1.0");
+  bool runs10 = false;
+  for (const auto& v : jget(result(2), "versions", Json::array())) {
+    runs10 = runs10 || (jget<std::string>(v, "model", "") == line &&
+                        jget(v, "runs", false));
+  }
+  CHECK(runs10);
+  // No such version: refused, naming those there are.
+  CHECK(error(3).find("v1.5") != std::string::npos);
+  // The 2-step DWD's 1.0, not downloaded: chosen, and said.
+  CHECK(error(4).empty());
+  CHECK(jget<std::string>(result(4), "note", "").find("download_model") !=
+        std::string::npos);
+  // Automatic again: 1.5.
+  CHECK(jget<std::string>(result(5), "runs", "") == "v1.5");
+  CHECK(jget<std::string>(ctl.model_versions(line), "chosen", "") == "");
+  // A model without versions: refused.
+  CHECK(error(6).find("no versions") != std::string::npos);
+  // model_options marks pi-H3's adapters' versions.
+  bool marked = false;
+  for (const auto& v : jget(result(7), "versions", Json::array())) {
+    marked = marked || (jget<std::string>(v, "model", "") == line &&
+                        jget<std::string>(v, "runs", "") == "v1.5");
+  }
+  CHECK(marked);
+}
+
 TEST(agent, a_model_is_downloaded_at_the_persons_word)
 {
   auto root = test::temp_dir("agent-downloads");
@@ -22936,6 +23432,126 @@ TEST(controller, minimax_music3_sings_a_description_to_lyrics)
 // tower; with the release's here (deepseek-v4.1-flash-vision, downloaded
 // with it) its chats name it to vpipe's text-chat (vision_model) --
 // wherever the two lie -- and without it, nothing.
+// Qwen4-35B-A3B's GGUFs (vpipe 03b2e6b0): two LINES of quantizations --
+// unsloth's, AtomicChat's uncensored -- each a helper by name listed
+// once, the version in use run (chosen by its own id too); each with its
+// own MTP head, the DFlash 2 drafter and the projector beside it; its
+// thinking kept for the line and sampled as Qwen's thinking mode.
+TEST(controller, qwen4s_gguf_quantizations_are_a_helpers_versions)
+{
+  auto root = test::temp_dir("ctl-qwen4");
+  const fs::path models = root / "models";
+  // unsloth's UD-Q4_K_S and Q8_0 here, each in its folder, the
+  // projector at the repo's root.
+  const fs::path u = models / "unsloth" / "Qwen4-35B-A3B-GGUF";
+  for (const char* q : {"UD-Q4_K_S", "Q8_0"}) {
+    fs::create_directories(u / q);
+    for (int i = 1; i <= 2; ++i) {
+      std::ofstream(u / q / std::format(
+          "Qwen4-35B-A3B-{}-0000{}-of-00002.gguf", q, i)) << "GGUF";
+    }
+  }
+  ControllerConfig cfg;
+  cfg.support_root = root / "support";
+  cfg.model_roots = {models};
+  cfg.with_engine = false;
+  cfg.extensions = false;
+  HeldEngine* engine = nullptr;
+  cfg.engine_factory = [&engine] {
+    auto e = std::make_unique<HeldEngine>();
+    engine = e.get();
+    return std::unique_ptr<engine::Engine>(std::move(e));
+  };
+  auto made = Controller::create(cfg);
+  REQUIRE_OK(made);
+  REQUIRE(engine != nullptr);
+  Controller& ctl = **made;
+  const auto& cat = ctl.catalog();
+  for (const char* line : {"qwen4-35b-a3b-gguf",
+                           "qwen4-35b-a3b-uncensored-gguf"}) {
+    const auto* m = cat.find(line);
+    REQUIRE(m != nullptr);
+    CHECK(m->role == "assistant");
+    CHECK(m->by_name);
+    CHECK(m->versions.size() >= 3);
+    for (const auto& v : m->versions) {
+      const auto* e = cat.find(v);
+      REQUIRE(e != nullptr);
+      CHECK(e->role == "assistant");
+      const Json vp = jget(e->engine, "vpipe", Json::object());
+      CHECK(jget(vp, "mtp", false));
+      CHECK(jget<std::string>(vp, "dflash_drafter", "") ==
+            "qwen4-35b-a3b-dflash2");
+      CHECK(e->has(models::Capability::Caption));
+      // The projector a download brings, beside the model.
+      CHECK(std::ranges::any_of(e->beside, [](const std::string& b) {
+        return b.find("mmproj") != std::string::npos;
+      }));
+    }
+  }
+  // Without its projector, not installed.
+  CHECK(ctl.model_versions("qwen4-35b-a3b-gguf")["in_use"] ==
+        "qwen4-35b-a3b-gguf");
+  std::ofstream(u / "mmproj-BF16.gguf") << "GGUF";
+  ctl.rescan_models();
+  // Auto: the first quantization here -- UD-Q4_K_S before Q8_0.
+  CHECK(ctl.model_versions("qwen4-35b-a3b-gguf")["in_use"] ==
+        "qwen4-35b-a3b-gguf-ud-q4ks");
+  // Chosen by the line: the version in use runs.
+  REQUIRE_OK(ctl.choose_assistant("qwen4-35b-a3b-gguf"));
+  REQUIRE(ctl.assistant_model() != nullptr);
+  CHECK(ctl.assistant_model()->id == "qwen4-35b-a3b-gguf-ud-q4ks");
+  // Chosen by a version's own id: the line kept, that version in use.
+  REQUIRE_OK(ctl.choose_assistant("qwen4-35b-a3b-gguf-q8"));
+  CHECK(jget<std::string>(ctl.assistants(), "choice", "") ==
+        "qwen4-35b-a3b-gguf");
+  CHECK(ctl.assistant_model()->id == "qwen4-35b-a3b-gguf-q8");
+  // Listed once, as its line, its versions beside it.
+  int rows = 0;
+  Json row;
+  for (const auto& h : jget(ctl.assistants(), "models", Json::array())) {
+    const auto id = jget<std::string>(h, "id", "");
+    if (id.starts_with("qwen4-35b-a3b-gguf")) {
+      ++rows;
+      row = h;
+    }
+  }
+  CHECK(rows == 1);
+  CHECK(jget<std::string>(row, "id", "") == "qwen4-35b-a3b-gguf");
+  CHECK(jget<std::string>(row, "version", "") == "Q8_0");
+  CHECK(jget<std::string>(row, "state", "") == "installed");
+  CHECK(jget<std::string>(ctl.assistants(), "using", "") ==
+        "qwen4-35b-a3b-gguf");
+  auto chat_params = [&] {
+    EnhancePromptRequest req;
+    req.prompt = "a fox in snow";
+    auto j = ctl.enhance_prompt(req);
+    if (!j.ok()) { return Json(); }
+    const engine::JobSpec* spec = engine->spec(*j);
+    return spec ? spec->params : Json();
+  };
+  // Its own MTP head; no tower named (vpipe reads the projector beside
+  // the GGUF itself); thinking off: Qwen's non-thinking sampler.
+  Json p = chat_params();
+  CHECK(jget(p, "mtp", false));
+  CHECK(!p.contains("vision_model"));
+  CHECK(jget(p, "disable_thinking", false));
+  CHECK(jget(jget(p, "sampling", Json::object()), "presence_penalty",
+             0.0) == 1.5);
+  // Thinking, set on the line for every version: its own sampler.
+  REQUIRE_OK(ctl.set_helper_thinking("qwen4-35b-a3b-gguf", "high"));
+  p = chat_params();
+  CHECK(!jget(p, "disable_thinking", true));
+  CHECK(jget<std::string>(p, "reasoning_effort", "") == "xhigh");
+  CHECK(jget(jget(p, "sampling", Json::object()), "temperature", 0.0) ==
+        1.0);
+  CHECK(jget(jget(p, "sampling", Json::object()), "presence_penalty",
+             -1.0) == 0.0);
+  REQUIRE_OK(ctl.choose_assistant("qwen4-35b-a3b-gguf-ud-q4ks"));
+  CHECK(jget<std::string>(chat_params(), "reasoning_effort", "") ==
+        "xhigh");
+}
+
 TEST(controller, a_gguf_helper_sees_with_the_tower_beside_it)
 {
   auto root = test::temp_dir("ctl-eyes");
@@ -23162,6 +23778,158 @@ TEST(controller, ternary_bonsai_helps_at_f16_without_a_drafter)
 // no words, then the decode's beside its words -- is the session's state's
 // `live_speed` and an "agent.speed" event, the decode's at most every
 // quarter of a second; the words go on as before.
+// A HELPER'S THINKING (Settings › Agentic Helper): per model, off by
+// default, a level where its chat template takes one -- Enhance and the
+// agent's turns ask it so -- and what a model reasons is never its words:
+// not in the chat as it streams, not in its reply, not in what it is told
+// again (Inkling 2 reasons whatever is asked, between vpipe's markers).
+TEST(agent, a_helpers_thinking_is_set_and_kept_out_of_its_words)
+{
+  auto root = test::temp_dir("agent-thinking");
+  const fs::path dir =
+      root / "models" / "prism-ml" / "Ternary-Bonsai-2-27B-gguf";
+  fs::create_directories(dir);
+  for (const char* f : {"Ternary-Bonsai-2-27B-PTQ1_0.gguf",
+                        "Ternary-Bonsai-2-27B-mmproj-BF16.gguf"}) {
+    std::ofstream(dir / f) << "GGUF";
+  }
+  ControllerConfig cfg;
+  cfg.support_root = root / "support";
+  cfg.model_roots = {root / "models"};
+  cfg.with_engine = false;
+  cfg.extensions = false;
+  HeldEngine* engine = nullptr;
+  cfg.engine_factory = [&engine] {
+    auto e = std::make_unique<HeldEngine>();
+    engine = e.get();
+    return std::unique_ptr<engine::Engine>(std::move(e));
+  };
+  auto made = Controller::create(cfg);
+  REQUIRE_OK(made);
+  REQUIRE(engine != nullptr);
+  Controller& ctl = **made;
+  const std::string bonsai = "ternary-bonsai-2-27b";
+  REQUIRE_OK(ctl.choose_assistant(bonsai));
+  const auto* m = ctl.catalog().find(bonsai);
+  REQUIRE(m != nullptr);
+  CHECK(ctl.thinking_levels(*m) ==
+        (std::vector<std::string>{"off", "low", "medium", "high"}));
+  CHECK(ctl.thinking_of(*m) == "off");
+  // Qwen3.5 takes it on or off; Inkling 2 reasons always.
+  CHECK(ctl.thinking_levels(*ctl.catalog().find("qwen3.5-9b")) ==
+        (std::vector<std::string>{"off", "on"}));
+  // A level it does not take, a model not known: refused.
+  CHECK(!ctl.set_helper_thinking(bonsai, "on").ok());
+  CHECK(!ctl.set_helper_thinking("no-such-model", "low").ok());
+  auto row = [&] {
+    for (const auto& h : jget(ctl.assistants(), "models", Json::array())) {
+      if (jget<std::string>(h, "id", "") == bonsai) {
+        return jget(h, "thinking", Json());
+      }
+    }
+    return Json();
+  };
+  CHECK(jget<std::string>(row(), "level", "") == "off");
+  for (const auto& inkling :
+       jget(ctl.assistants(), "models", Json::array())) {
+    if (jget<std::string>(inkling, "id", "") == "inkling-2-mini-q4km") {
+      CHECK(jget(jget(inkling, "thinking", Json()), "always", false));
+    }
+  }
+  // Enhance at each: off as before; medium; high, vpipe's xhigh.
+  auto enhance = [&]() -> Json {
+    EnhancePromptRequest req;
+    req.prompt = "a fox in snow";
+    const auto n = engine->held_of(engine::kOpChat).size();
+    if (!ctl.enhance_prompt(req).ok()) {
+      return Json();
+    }
+    const auto chats = engine->held_of(engine::kOpChat);
+    return chats.size() > n ? engine->spec(chats.back())->params : Json();
+  };
+  Json p = enhance();
+  CHECK(jget(p, "disable_thinking", false));
+  CHECK(!p.contains("reasoning_effort"));
+  REQUIRE_OK(ctl.set_helper_thinking(bonsai, "medium"));
+  CHECK(jget<std::string>(row(), "level", "") == "medium");
+  p = enhance();
+  CHECK(!jget(p, "disable_thinking", true));
+  CHECK(jget<std::string>(p, "reasoning_effort", "") == "medium");
+  CHECK(jget(p, "reasoning_tokens", 0) == 8192);
+  REQUIRE_OK(ctl.set_helper_thinking(bonsai, "high"));
+  p = enhance();
+  CHECK(jget<std::string>(p, "reasoning_effort", "") == "xhigh");
+
+  // The agent's turn asks it so; its reasoning streamed between the
+  // markers is not said, nor kept in its reply.
+  auto pid = ctl.create_project(root / "T.valtz", "thinking");
+  REQUIRE_OK(pid);
+  AgentRequest req;
+  req.project = *pid;
+  req.prompt = "Say hello";
+  req.review = false;
+  req.skills = "none";
+  auto id = ctl.agent_start(req);
+  REQUIRE_OK(id);
+  std::vector<JobId> turns;
+  REQUIRE(eventually([&] {
+    turns = engine->held_of(std::string(engine::kOpAgentTurn));
+    return !turns.empty();
+  }, 15));
+  const Json tp = engine->spec(turns[0])->params;
+  CHECK(!jget(tp, "disable_thinking", true));
+  CHECK(jget<std::string>(tp, "reasoning_effort", "") == "xhigh");
+  const std::string start(assist::kThinkStart), end(assist::kThinkEnd);
+  for (const std::string& piece :
+       {start, std::string("The person wants "), std::string("a greeting."),
+        end, std::string("\n\n"), std::string("Hello "),
+       std::string("there.")}) {
+    engine->text(turns[0], piece);
+  }
+  REQUIRE(eventually([&] {
+    return jget<std::string>(ctl.agent_state(*id), "writing", "") ==
+           "Hello there.";
+  }, 5));
+  std::string words;
+  {
+    Event ev;
+    while (ctl.events().wait(ev, 50)) {
+      if (ev.kind == "agent.text") {
+        words += jget<std::string>(ev.data, "text", "");
+      }
+    }
+  }
+  CHECK(words == "Hello there.");
+  const std::string raw =
+      start + "The person wants a greeting." + end + "\n\nHello there.";
+  engine->turn(turns[0], {{"text", raw}, {"content", raw},
+                          {"finish", "stop"}, {"ctx_pos", 64}});
+  REQUIRE(eventually([&] {
+    return jget<std::string>(ctl.agent_state(*id), "state", "") == "done";
+  }, 15));
+  // The reply as kept: its words alone, its reasoning apart -- and, to
+  // be given back, the turn's text verbatim (vpipe keys the context it
+  // kept by it: stripped, every thinking turn read its context again).
+  const agent::Reply r = agent::reply_from_turn(
+      {{"text", raw}, {"content", raw}}, 1);
+  CHECK(r.content == "Hello there.");
+  CHECK(r.thinking == "The person wants a greeting.");
+  CHECK(r.raw == raw);
+  // Handed back so in the next turn's beat.
+  const std::vector<agent::Message> back{
+      {.role = "assistant", .content = r.content, .raw = r.raw}};
+  const Json beat = agent::conversation_beat(back, {}, "k", {}, 0);
+  CHECK(jget<std::string>(beat["messages"][0], "content", "") == raw);
+  // A tool call written after its reasoning is read; one inside it is
+  // not.
+  const agent::Reply c = agent::reply_from_turn(
+      {{"text", start + "<tool_call>{\"name\": \"a\"}</tool_call>" + end +
+                    "<tool_call>{\"name\": \"get_project\", "
+                    "\"arguments\": {}}</tool_call>"}}, 2);
+  REQUIRE(c.calls.size() == 1);
+  CHECK(c.calls[0].name == "get_project");
+}
+
 TEST(agent, a_turns_live_speed_is_told_as_it_goes)
 {
   auto root = test::temp_dir("agent-live-speed");

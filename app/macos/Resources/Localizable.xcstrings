@@ -1,7 +1,9 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
-    "" : {},
+    "" : {
+
+    },
     " or " : {
       "localizations" : {
         "zh-Hans" : {
@@ -233,6 +235,16 @@
         }
       }
     },
+    "%@ accepted" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "已接受 %@ 项"
+          }
+        }
+      }
+    },
     "%@ already came down and is kept." : {
       "localizations" : {
         "zh-Hans" : {
@@ -397,6 +409,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "%@ 无法绘制以播放。"
+          }
+        }
+      }
+    },
+    "%@ could not be saved" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "%@ 个未能保存"
           }
         }
       }
@@ -715,6 +737,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "%@ 尚未下载：下载前由 MTP 预测头起草。"
+          }
+        }
+      }
+    },
+    "%@ is not here: the rest of the settings are recalled." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "%@ 不在这台 Mac 上：其余设置已恢复。"
           }
         }
       }
@@ -1736,6 +1768,16 @@
         }
       }
     },
+    "%@, marked up" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "%@（已标注）"
+          }
+        }
+      }
+    },
     "%@-bit" : {
       "localizations" : {
         "zh-Hans" : {
@@ -2057,6 +2099,16 @@
         }
       }
     },
+    "%lld results" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "%lld 个结果"
+          }
+        }
+      }
+    },
     "%lld s" : {
       "localizations" : {
         "zh-Hans" : {
@@ -2151,6 +2203,16 @@
         }
       }
     },
+    "%lld words" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "%lld 个词"
+          }
+        }
+      }
+    },
     "%lld%% of everything" : {
       "localizations" : {
         "zh-Hans" : {
@@ -2218,6 +2280,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "-1：训练的 2%"
+          }
+        }
+      }
+    },
+    "0 faithful to the picture ... 8 invents the most detail" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "0 忠于原图 …… 8 补出最多细节"
           }
         }
       }
@@ -2343,12 +2415,32 @@
         }
       }
     },
+    "1 result" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "1 个结果"
+          }
+        }
+      }
+    },
     "1 voice" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "1 个嗓音"
+          }
+        }
+      }
+    },
+    "1 word" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "1 个词"
           }
         }
       }
@@ -2665,12 +2757,12 @@
         }
       }
     },
-    "A LoRA Trainer in the ☰ column, above the Log: drop pictures or folders of them, set a trigger word, and train a LoRA for Qwen-Image 2.1 on this Mac. Its checkpoints and previews are kept in the models folder; a stopped training resumes where it stopped. Switched off, the trainer goes; a training at work goes on." : {
+    "A LoRA Trainer in the navigation bar, above the Log: drop pictures, clips or folders of them, set a trigger word, and train a LoRA on this Mac for MiniMax H3 (FL2VA or Ref2VA: clips with their sound, or pictures), MiniMax-H3-Image or Qwen-Image 2.1. Its checkpoints and previews are kept in the models folder; a stopped training resumes where it stopped. Switched off, the trainer goes; a training at work goes on." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "needs_review",
-            "value" : "☰ 栏中、日志上方的 LoRA 训练器：拖入图片或图片文件夹，设置触发词，在这台 Mac 上为 Qwen-Image 2.1 训练 LoRA。检查点和预览保存在模型文件夹中；停止的训练会从停下处继续。关闭后训练器消失；正在进行的训练会继续。"
+            "value" : "导航栏中、日志上方的 LoRA 训练器：拖入图片、视频或它们的文件夹，设置触发词，在这台 Mac 上为 MiniMax H3（FL2VA 或 Ref2VA：带声音的视频，或图片）、MiniMax-H3-Image 或 Qwen-Image 2.1 训练 LoRA。检查点和预览保存在模型文件夹中；停止的训练会从停下处继续。关闭后训练器消失；正在进行的训练会继续。"
           }
         }
       }
@@ -2691,6 +2783,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "RefMod 是参考素材：请把它拖到提示词的素材行里"
+          }
+        }
+      }
+    },
+    "A batch runs on this Mac: This Mac Only" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "批量生成只在本机运行：请选择“仅本机”"
           }
         }
       }
@@ -3385,6 +3487,16 @@
         }
       }
     },
+    "A voice's lead and its backing, each a sound into the Scratch Tray — best on vocals already separated" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "将人声分离为主唱与和声，各为一段声音放入草稿盘——最适合已分离出的人声"
+          }
+        }
+      }
+    },
     "AAC (.m4a)" : {
       "localizations" : {
         "zh-Hans" : {
@@ -3572,6 +3684,36 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "接受"
+          }
+        }
+      }
+    },
+    "Accept into the Asset Library, with its prompt and references" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "接受到素材库，连同其提示词和参考"
+          }
+        }
+      }
+    },
+    "Accept to Asset Library" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "接受到素材库"
+          }
+        }
+      }
+    },
+    "Accepted: in the Asset Library" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "已接受：在素材库中"
           }
         }
       }
@@ -4252,6 +4394,7 @@
       }
     },
     "Agent Settings" : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -4277,6 +4420,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "智能体 · %@"
+          }
+        }
+      }
+    },
+    "Agent: ask Valtz's agent, which works on the project with its tools, step by step" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "助手：请 Valtz 的助手用它的工具一步步处理项目"
           }
         }
       }
@@ -4478,6 +4631,46 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "已在素材中"
+          }
+        }
+      }
+    },
+    "Already in the Asset Library" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "已在素材库中"
+          }
+        }
+      }
+    },
+    "Already in the Scratch Tray" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "已在草稿盘中"
+          }
+        }
+      }
+    },
+    "Already in the prompt's row" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "已在提示词的参考行中"
+          }
+        }
+      }
+    },
+    "Already on the stage" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "已在舞台上"
           }
         }
       }
@@ -5093,6 +5286,16 @@
         }
       }
     },
+    "Asset Library" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "素材库"
+          }
+        }
+      }
+    },
     "Asset Names" : {
       "localizations" : {
         "zh-Hans" : {
@@ -5250,6 +5453,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "图谱节点"
+          }
+        }
+      }
+    },
+    "Atlas: the project as a graph — what each asset is made from and goes into, generations set up as nodes" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "图谱：以图的形式查看项目——每个素材由什么生成、用于何处，生成任务以节点设置"
           }
         }
       }
@@ -6078,6 +6291,47 @@
         }
       }
     },
+    "Batch size" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "批量数量"
+          }
+        }
+      }
+    },
+    "Batch:" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "批量："
+          }
+        }
+      }
+    },
+    "Batch: several pictures at once, each at the next seed" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "批量：一次生成多张图片，每张使用下一个种子"
+          }
+        }
+      }
+    },
+    "Batch: several pictures at once; and where Start runs" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "批量：一次生成多张图片；以及在哪里开始运行"
+          }
+        }
+      }
+    },
     "Beats" : {
       "localizations" : {
         "zh-Hans" : {
@@ -6118,6 +6372,16 @@
         }
       }
     },
+    "Before enhancing" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "增强前"
+          }
+        }
+      }
+    },
     "Before the clip's start" : {
       "localizations" : {
         "zh-Hans" : {
@@ -6144,6 +6408,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "在形状的连接点上开始或结束，线条便会与形状保持相连（用工具栏的“连接点”添加）。"
+          }
+        }
+      }
+    },
+    "Behind it, the Asset Library: the project's media, to look at or to use as references. Click its title." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "它后面是素材库：项目中的媒体，可以查看，也可以用作参考。点按它的标题。"
           }
         }
       }
@@ -6334,6 +6608,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "分支"
+          }
+        }
+      }
+    },
+    "Bring %@ to the front" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "将%@移到前面"
           }
         }
       }
@@ -7288,6 +7572,16 @@
         }
       }
     },
+    "Clear Memory" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "清除记忆"
+          }
+        }
+      }
+    },
     "Clear Message" : {
       "localizations" : {
         "zh-Hans" : {
@@ -7304,6 +7598,36 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "清除提示"
+          }
+        }
+      }
+    },
+    "Clear Scratch Tray" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "清空草稿盘"
+          }
+        }
+      }
+    },
+    "Clear Stage" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "清空舞台"
+          }
+        }
+      }
+    },
+    "Clear memory %lld" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "清除记忆 %lld"
           }
         }
       }
@@ -7358,6 +7682,36 @@
         }
       }
     },
+    "Clear the stage: everything sent to it taken off" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "清空舞台：移除送到舞台上的所有内容"
+          }
+        }
+      }
+    },
+    "Clear the tray: what was not accepted is removed; what was stays in the Asset Library" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "清空草稿盘：未接受的内容将被删除；已接受的保留在素材库中"
+          }
+        }
+      }
+    },
+    "Clear: click a number to empty that memory" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "清除：点按一个数字，清空那条记忆"
+          }
+        }
+      }
+    },
     "Click Tune again to close it. Fast, Med and Fine are these settings chosen for you; the panel's Start from puts one back." : {
       "localizations" : {
         "zh-Hans" : {
@@ -7374,6 +7728,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "在圆盘上单击，在该色相处添加一个控制点，再拖动它：向外或向内改变数值，沿圆周改变色相（按住 ⌥ 更精细）。连按两次控制点，或把它拖出圆盘，即可移除。"
+          }
+        }
+      }
+    },
+    "Click a number to keep the settings there" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "点按一个数字，把设置存在那里"
           }
         }
       }
@@ -7414,6 +7778,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "点按或拖移以设置色调：沿色轮一周为色相，由中心向外为强度。按住 ⇧ 保持色相；连按两次取消色调。"
+          }
+        }
+      }
+    },
+    "Click the Scratch Tray's title to bring it to the front again." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "点按草稿盘的标题，把它重新放到前面。"
           }
         }
       }
@@ -8076,6 +8450,16 @@
         }
       }
     },
+    "Compare the two pictures on the stage" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "比较舞台上的两张图片"
+          }
+        }
+      }
+    },
     "Compare with Viewer (as B)" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -8083,6 +8467,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "在查看器中对比（作为 B）"
+          }
+        }
+      }
+    },
+    "Compare: put two pictures alone on the stage" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "比较：只在舞台上放两张图片"
           }
         }
       }
@@ -8726,6 +9120,16 @@
         }
       }
     },
+    "Copy its reasoning" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "拷贝它的思考过程"
+          }
+        }
+      }
+    },
     "Copy the %@-bit compressed copy %@ made of it (%@) over Thunderbolt (%@ cable(s), %@ Gb/s) -- it runs here as that copy, Download brings the original" : {
       "localizations" : {
         "en" : {
@@ -8970,6 +9374,16 @@
         }
       }
     },
+    "Create one:" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "新建一个："
+          }
+        }
+      }
+    },
     "Created" : {
       "localizations" : {
         "zh-Hans" : {
@@ -8986,6 +9400,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "创意"
+          }
+        }
+      }
+    },
+    "Creativity" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "创造力"
           }
         }
       }
@@ -9321,6 +9745,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "导入或生成时间"
+          }
+        }
+      }
+    },
+    "Date Made" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "生成日期"
           }
         }
       }
@@ -10119,6 +10553,26 @@
         }
       }
     },
+    "Done Marking Up" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "完成标注"
+          }
+        }
+      }
+    },
+    "Done: the marked-up copy goes to the Scratch Tray" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "完成：标注后的副本放入草稿盘"
+          }
+        }
+      }
+    },
     "Dotted" : {
       "localizations" : {
         "zh-Hans" : {
@@ -10571,12 +11025,32 @@
         }
       }
     },
+    "Drag into the prompt box to use it as a reference" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "拖入提示框，用作参考"
+          }
+        }
+      }
+    },
     "Drag its ends on the picture" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "在画面上拖动它的两端"
+          }
+        }
+      }
+    },
+    "Drag pictures, clips and sounds here from the Scratch Tray or the Asset Library — or double-click one" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "从草稿盘或素材库把图片、视频和声音拖到这里——或双击其中一个"
           }
         }
       }
@@ -11437,6 +11911,46 @@
         }
       }
     },
+    "Edit: The Project" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "编辑：项目本身"
+          }
+        }
+      }
+    },
+    "Edit: the project itself" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "编辑：项目本身"
+          }
+        }
+      }
+    },
+    "Edit: the project itself -- timelines and pages, layers and markup, looks and keyframes. The prompt and its settings are Gen's; what is made here goes into the project. Click it." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "编辑：项目本身——时间线与页面、图层与标注、外观与关键帧。提示词及其设置与生成相同；在这里生成的内容会进入项目。点按它。"
+          }
+        }
+      }
+    },
+    "Edit: the project itself — timelines and booklets of pages, layers and markup, clips continued, looks, crops and keyframes that never change the originals" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "编辑：项目本身——时间线与多页册子、图层与标注、视频续接、调色、裁剪与关键帧，都不改动原始素材"
+          }
+        }
+      }
+    },
     "Edited" : {
       "localizations" : {
         "zh-Hans" : {
@@ -11537,6 +12051,16 @@
         }
       }
     },
+    "Empty Project" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "空项目"
+          }
+        }
+      }
+    },
     "Enabled" : {
       "localizations" : {
         "zh-Hans" : {
@@ -11573,6 +12097,17 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "正在编码数据集"
+          }
+        }
+      }
+    },
+    "End" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "结尾"
           }
         }
       }
@@ -11736,6 +12271,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "增强：助手为模型把你的文字写完整，由你应用或拒绝。提示词为空时，它会列出模型的模板。"
+          }
+        }
+      }
+    },
+    "Enhanced" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "已增强"
           }
         }
       }
@@ -12014,6 +12559,7 @@
       }
     },
     "Experimental: what is still being built." : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -12063,6 +12609,16 @@
         }
       }
     },
+    "Export Here" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "导出到此处"
+          }
+        }
+      }
+    },
     "Export Image…" : {
       "localizations" : {
         "zh-Hans" : {
@@ -12103,6 +12659,16 @@
         }
       }
     },
+    "Export what is on the stage to files" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "将舞台上的内容导出为文件"
+          }
+        }
+      }
+    },
     "Export · preparing…" : {
       "localizations" : {
         "zh-Hans" : {
@@ -12119,6 +12685,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "导出 · 排队中"
+          }
+        }
+      }
+    },
+    "Exported %@ items" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "已导出 %@ 项"
           }
         }
       }
@@ -13449,6 +14025,36 @@
         }
       }
     },
+    "Gen: Making" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "生成：创作"
+          }
+        }
+      }
+    },
+    "Gen: one-off generations — try prompts, models, batches and seeds; what is made waits in the Scratch Tray, temporary, and joins the project only once accepted" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "生成：一次性生成——尝试提示词、模型、批量与种子；生成的内容临时放在草稿盘中，接受后才加入项目"
+          }
+        }
+      }
+    },
+    "Gen: where things are made. Try prompts, models, batches and seeds; what is made waits in the Scratch Tray until you accept it into the project. Click it." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "生成：在这里创作。尝试不同的提示词、模型、批次和种子；生成的内容会留在草稿盘中，直到你把它接受进项目。点按它。"
+          }
+        }
+      }
+    },
     "General" : {
       "localizations" : {
         "zh-Hans" : {
@@ -13677,6 +14283,17 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "正在生成"
+          }
+        }
+      }
+    },
+    "Generating · %lld%%" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "正在生成 · %lld%%"
           }
         }
       }
@@ -14303,6 +14920,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "隐藏其中的图层"
+          }
+        }
+      }
+    },
+    "Hide its reasoning" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "隐藏它的思考过程"
           }
         }
       }
@@ -15294,6 +15921,16 @@
         }
       }
     },
+    "In the Asset Library" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "在素材库中"
+          }
+        }
+      }
+    },
     "In the queue: it runs when the tasks before it are done." : {
       "localizations" : {
         "zh-Hans" : {
@@ -15381,6 +16018,28 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "传入连接"
+          }
+        }
+      }
+    },
+    "Incremental" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "递增"
+          }
+        }
+      }
+    },
+    "Incremental: each picture at the next seed, so any can be made again. Random: each drawn anew" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "递增：每张图片使用下一个种子，任何一张都可以重新生成。随机：每张重新抽取种子"
           }
         }
       }
@@ -15525,12 +16184,32 @@
         }
       }
     },
+    "Interpolate" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "插帧"
+          }
+        }
+      }
+    },
     "Interpolate With" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "插帧使用"
+          }
+        }
+      }
+    },
+    "Interpolate: download a RIFE in Settings › Temporal Resampling" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "插帧：请在“设置 › 时间重采样”中下载 RIFE"
           }
         }
       }
@@ -15737,23 +16416,12 @@
         }
       }
     },
-    "It works on the project of the window in front; the agent may pick another open one. Codex — and any client that starts its servers itself — reaches it through Valtz's valtzctl, which reads the token here. With the Agent switched on in Experimental, each client's steps show in the Agent chat, to approve or stop. Enhance prompts with the agent itself: it is handed the chosen model's prompt-writing skill and writes the prompt on its own model; Valtz reads it as it reads its helper's." : {
-      "extractionState" : "stale",
+    "It works on the project of the window in front; the agent may pick another open one. Codex — and any client that starts its servers itself — reaches it through Valtz's valtzctl, which reads the token here. Each client's steps show in the Agent chat, to approve or stop. Enhance prompts with the agent itself: it is handed the chosen model's prompt-writing skill and writes the prompt on its own model; Valtz reads it as it reads its helper's. Write programs with the agent itself: its make_program hands it Valtz's procedural guide and the task, and it draws its code with render_program; or Valtz's own procedural agent writes and draws it. Each step an agent starts is said on Valtz's screen." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "needs_review",
-            "value" : "它处理最前面窗口的项目；代理可选择另一个已打开的项目。Codex——以及任何自行启动服务器的客户端——通过 Valtz 的 valtzctl 连接，它会读取这里的令牌。在“实验性”中打开代理后，每个客户端的步骤都会显示在代理聊天中，可批准或停止。用代理自身增强提示词时，它会收到所选模型的提示词写作技能，并用它自己的模型写出提示词；Valtz 会像读取助手的回复一样读取它。"
-          }
-        }
-      }
-    },
-    "It works on the project of the window in front; the agent may pick another open one. Codex — and any client that starts its servers itself — reaches it through Valtz's valtzctl, which reads the token here. With the Agent switched on in Experimental, each client's steps show in the Agent chat, to approve or stop. Enhance prompts with the agent itself: it is handed the chosen model's prompt-writing skill and writes the prompt on its own model; Valtz reads it as it reads its helper's. Write programs with the agent itself: its make_program hands it Valtz's procedural guide and the task, and it draws its code with render_program; or Valtz's own procedural agent writes and draws it. Each step an agent starts is said on Valtz's screen." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "它作用于最前面窗口的项目；智能体也可以选择另一个已打开的项目。Codex，以及任何自行启动服务器的客户端，通过 Valtz 的 valtzctl 连接，它会读取这里的令牌。在“实验性”中打开智能体后，每个客户端的步骤都会显示在智能体对话中，可批准或停止。由智能体自己增强提示词：它会拿到所选模型的提示词写作技能，用它自己的模型写出提示词；Valtz 像读取助手的回复一样读取它。由智能体自己编写程序：它的 make_program 会拿到 Valtz 的程序指南和任务，再用 render_program 绘制自己写的代码；或者由 Valtz 自己的程序智能体编写并绘制。智能体开始的每一步都会在 Valtz 的屏幕上提示。"
+            "value" : "它作用于最前面窗口的项目；智能体也可以选择另一个已打开的项目。Codex，以及任何自行启动服务器的客户端，通过 Valtz 的 valtzctl 连接，它会读取这里的令牌。每个客户端的步骤都会显示在智能体对话中，可批准或停止。由智能体自己增强提示词：它会拿到所选模型的提示词写作技能，用它自己的模型写出提示词；Valtz 像读取助手的回复一样读取它。由智能体自己编写程序：它的 make_program 会拿到 Valtz 的程序指南和任务，再用 render_program 绘制自己写的代码；或者由 Valtz 自己的程序智能体编写并绘制。智能体开始的每一步都会在 Valtz 的屏幕上提示。"
           }
         }
       }
@@ -15875,6 +16543,7 @@
       }
     },
     "Its first result makes the project a still or a timeline. Or set it up now:" : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -16106,6 +16775,16 @@
         }
       }
     },
+    "Its voice and its accompaniment, each a sound into the Scratch Tray" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "将人声与伴奏分离，各为一段声音放入草稿盘"
+          }
+        }
+      }
+    },
     "Its voice and its accompaniment, each into a sound of its own" : {
       "localizations" : {
         "zh-Hans" : {
@@ -16202,6 +16881,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "两端对齐"
+          }
+        }
+      }
+    },
+    "Kandinsky ImageSR 2.0's presets, as its release calibrates them: each level a time step the model was trained at, how far its one step may move from the picture. Low keeps it faithful -- sharper edges, cleaner texture, little else changed; high invents more detail and can change what is there, faces and lettering among it. 4, the release's default, sits between. The levels differ by its factor (2x, 4x): 4 is a stronger step at 4x." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Kandinsky ImageSR 2.0 发布时校准的预设：每一级是模型训练时的一个时间步，决定它这一步能离原图多远。低档保持忠实——边缘更锐、纹理更干净，其余几乎不变；高档补出更多细节，也可能改动原有内容，包括人脸和文字。4 是发布时的默认值，居中。各档随倍数（2 倍、4 倍）不同：同为 4，在 4 倍时步子更大。"
           }
         }
       }
@@ -16407,6 +17096,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "保持提示词不变"
+          }
+        }
+      }
+    },
+    "Keep the settings in memory %lld" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "把设置存入记忆 %lld"
           }
         }
       }
@@ -16938,12 +17637,32 @@
         }
       }
     },
+    "Lead and Backing Vocals" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "主唱与和声"
+          }
+        }
+      }
+    },
     "Lead and backing vocals" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "主唱与和声"
+          }
+        }
+      }
+    },
+    "Lead and backing: download BS-RoFormer Karaoke in Settings › Capabilities › Stem Separation" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "主唱与和声：请在“设置 › 功能 › 音轨分离”中下载 BS-RoFormer Karaoke"
           }
         }
       }
@@ -16964,6 +17683,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "最低"
+          }
+        }
+      }
+    },
+    "Least: it always reasons" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "最少：它总会推理"
           }
         }
       }
@@ -17510,6 +18239,16 @@
         }
       }
     },
+    "Load into the prompt box" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "载入提示框"
+          }
+        }
+      }
+    },
     "Loaded with these words" : {
       "localizations" : {
         "zh-Hans" : {
@@ -17627,6 +18366,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "日志"
+          }
+        }
+      }
+    },
+    "Log: what Valtz and its engine report, to search and copy" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "日志：Valtz 及其引擎的报告，可搜索和复制"
           }
         }
       }
@@ -17787,6 +18536,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "循环播放"
+          }
+        }
+      }
+    },
+    "Low" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "低"
           }
         }
       }
@@ -18134,6 +18893,16 @@
         }
       }
     },
+    "Make the project this composition, set up as shown" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "以所示设置建立合成，作为项目"
+          }
+        }
+      }
+    },
     "Make this composition the project's" : {
       "localizations" : {
         "zh-Hans" : {
@@ -18225,6 +18994,16 @@
         }
       }
     },
+    "Mark Up a Copy" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "标注副本"
+          }
+        }
+      }
+    },
     "Mark in" : {
       "localizations" : {
         "zh-Hans" : {
@@ -18241,6 +19020,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "出点"
+          }
+        }
+      }
+    },
+    "Mark up a copy of the picture on the stage" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "在舞台上图片的副本上标注"
           }
         }
       }
@@ -18440,6 +19229,16 @@
         }
       }
     },
+    "Medium" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "中"
+          }
+        }
+      }
+    },
     "Melody" : {
       "localizations" : {
         "zh-Hans" : {
@@ -18470,6 +19269,42 @@
         }
       }
     },
+    "Memory %lld" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "记忆 %lld"
+          }
+        }
+      }
+    },
+    "Memory %lld is cleared." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "记忆 %lld 已清除。"
+          }
+        }
+      }
+    },
+    "Memory %lld is empty: click M, then %lld, to keep the settings there" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Memory %1$lld is empty: click M, then %2$lld, to keep the settings there"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "记忆 %lld 为空：先点按 M，再点按 %lld，即可把设置存在那里"
+          }
+        }
+      }
+    },
     "Memory tier: %lld GB" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -18477,6 +19312,27 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "内存档位：%lld GB"
+          }
+        }
+      }
+    },
+    "Memory: click M, then a number, to keep these settings there" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "记忆：先点按 M，再点按一个数字，即可把这些设置存在那里"
+          }
+        }
+      }
+    },
+    "Memory: click M, then a number, to keep these settings there; with ⌘ held, MC empties one" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "记忆：先点按 M，再点按一个数字，即可把这些设置存在那里；按住 ⌘ 时为 MC，可清空一条"
           }
         }
       }
@@ -18688,6 +19544,27 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "混合"
+          }
+        }
+      }
+    },
+    "Mode" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "模式"
+          }
+        }
+      }
+    },
+    "Mode:" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "模式："
           }
         }
       }
@@ -19125,6 +20002,17 @@
         }
       }
     },
+    "Mute the sounds (several clips play muted)" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "静音声音（多个视频片段始终静音播放）"
+          }
+        }
+      }
+    },
     "Muted" : {
       "localizations" : {
         "zh-Hans" : {
@@ -19417,6 +20305,7 @@
       }
     },
     "New Project" : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -19808,6 +20697,16 @@
         }
       }
     },
+    "No composition has been created to represent the project. Its first result makes one -- or create one now." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "还没有建立代表项目的合成。第一个生成结果会建立一个——也可以现在就新建。"
+          }
+        }
+      }
+    },
     "No edit model" : {
       "localizations" : {
         "zh-Hans" : {
@@ -20032,6 +20931,7 @@
       }
     },
     "No picture: sounds alone, mixed." : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -20150,6 +21050,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "尚未下载用于图片的放大模型。"
+          }
+        }
+      }
+    },
+    "No upscaler for this here: download one in Settings › Capabilities › Upscalers." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "这台 Mac 上没有可用的超分辨率模型：请在“设置 › 功能 › 放大器”中下载。"
           }
         }
       }
@@ -21079,6 +21989,16 @@
         }
       }
     },
+    "On the stage" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "在舞台上"
+          }
+        }
+      }
+    },
     "On the stage, drag from a colour: across for its saturation, up or down for its luminance, ⌘ and up or down for its hue." : {
       "localizations" : {
         "zh-Hans" : {
@@ -21207,6 +22127,26 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "单页"
+          }
+        }
+      }
+    },
+    "One picture fewer" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "少一张"
+          }
+        }
+      }
+    },
+    "One picture more" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "多一张"
           }
         }
       }
@@ -21876,6 +22816,16 @@
         }
       }
     },
+    "Parallel" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "并行"
+          }
+        }
+      }
+    },
     "Partial" : {
       "localizations" : {
         "zh-Hans" : {
@@ -22028,6 +22978,17 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "改为暂停"
+          }
+        }
+      }
+    },
+    "Pause all" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "全部暂停"
           }
         }
       }
@@ -22228,6 +23189,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "根据文字生成图片，也能编辑你自己的图片"
+          }
+        }
+      }
+    },
+    "Pictures in the batch: 1 to 9" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "批量中的图片数：1 到 9"
           }
         }
       }
@@ -22584,6 +23555,27 @@
         }
       }
     },
+    "Play again and again" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "循环播放"
+          }
+        }
+      }
+    },
+    "Play all in step" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "同步播放全部"
+          }
+        }
+      }
+    },
     "Play backward" : {
       "localizations" : {
         "zh-Hans" : {
@@ -22605,6 +23597,16 @@
       }
     },
     "Play it once" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "只播放一次"
+          }
+        }
+      }
+    },
+    "Play once" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -23275,6 +24277,16 @@
         }
       }
     },
+    "Prompts, before and after enhancement" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "提示词：增强前与增强后"
+          }
+        }
+      }
+    },
     "Proof on Dark" : {
       "localizations" : {
         "zh-Hans" : {
@@ -23341,6 +24353,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "收起：下一个请求将重新开始"
+          }
+        }
+      }
+    },
+    "Put something on the stage to export it" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "先将内容放到舞台上再导出"
           }
         }
       }
@@ -23878,6 +24900,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "Rec. 709"
+          }
+        }
+      }
+    },
+    "Recall the settings kept in memory %lld" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "恢复记忆 %lld 中的设置"
           }
         }
       }
@@ -24466,6 +25498,16 @@
         }
       }
     },
+    "Remove from Scratch Tray" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "从草稿盘移除"
+          }
+        }
+      }
+    },
     "Remove from the list" : {
       "localizations" : {
         "zh-Hans" : {
@@ -24482,6 +25524,26 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "从提示中移除"
+          }
+        }
+      }
+    },
+    "Remove from the stage" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "从舞台移除"
+          }
+        }
+      }
+    },
+    "Remove it from the Scratch Tray" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "从草稿盘移除"
           }
         }
       }
@@ -25026,6 +26088,16 @@
         }
       }
     },
+    "Restore it larger, into the Scratch Tray" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "放大修复，结果放入草稿盘"
+          }
+        }
+      }
+    },
     "Restored in tiles at the size it was trained at, or at once" : {
       "localizations" : {
         "zh-Hans" : {
@@ -25042,6 +26114,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "每次还原视频片段中的一组帧，每组一步完成。它的注意力已由自身权重稀疏化，因此不使用 Sol-Attn。"
+          }
+        }
+      }
+    },
+    "Restores a picture in one step, in tiles of 1024 pixels, at exactly twice or four times the size it reads: twice where a layer is scaled 2x or less, else four times, then fitted to the size shown. It reads no prompt and draws no noise, so the same picture and settings give the same result. Its Creativity says how far it may move from the picture: low keeps it faithful, high invents more detail and can change what is there." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "一步修复图片，以 1024 像素的图块进行，输出恰为读入尺寸的 2 倍或 4 倍：图层放大 2 倍及以下时用 2 倍，否则用 4 倍，再缩放到显示的尺寸。它不读提示词，也不加噪声，同一张图、同样的设置得到同样的结果。“创造力”决定它能离原图多远：低档保持忠实，高档补出更多细节，也可能改动原有内容。"
           }
         }
       }
@@ -25092,6 +26174,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "结果 · %@"
+          }
+        }
+      }
+    },
+    "Results" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "结果"
           }
         }
       }
@@ -25877,6 +26969,16 @@
         }
       }
     },
+    "Scale" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "倍数"
+          }
+        }
+      }
+    },
     "Scale to Fit the Canvas" : {
       "localizations" : {
         "zh-Hans" : {
@@ -25953,6 +27055,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "暂存 %@"
+          }
+        }
+      }
+    },
+    "Scratch Tray" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "草稿盘"
           }
         }
       }
@@ -26118,6 +27230,7 @@
       }
     },
     "Section" : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -26153,6 +27266,27 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "种子：相同的种子和文字会得到相同的结果；骰子会换一个新种子。"
+          }
+        }
+      }
+    },
+    "Seeds" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "种子"
+          }
+        }
+      }
+    },
+    "Seeds:" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "种子："
           }
         }
       }
@@ -26298,6 +27432,37 @@
         }
       }
     },
+    "Send pictures, clips and sounds here from the Scratch Tray or the Asset Library" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "从草稿盘或素材库将图片、视频和声音送到这里"
+          }
+        }
+      }
+    },
+    "Send to the prompt's references" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "送到提示词的参考"
+          }
+        }
+      }
+    },
+    "Send to the stage" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "送到舞台"
+          }
+        }
+      }
+    },
     "Send: it reads your words at its next turn (Return)" : {
       "localizations" : {
         "zh-Hans" : {
@@ -26428,6 +27593,36 @@
         }
       }
     },
+    "Separating: download a BS-RoFormer in Settings › Capabilities › Stem Separation" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "分离：请在“设置 › 功能 › 音轨分离”中下载 BS-RoFormer"
+          }
+        }
+      }
+    },
+    "Serial" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "逐张"
+          }
+        }
+      }
+    },
+    "Serial: one picture after another, each done as soon as it is. Parallel: all stepped together, every preview moving at once" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "逐张：一张接一张生成，每张完成即结束。并行：所有图片一起逐步生成，预览同时推进"
+          }
+        }
+      }
+    },
     "Server" : {
       "localizations" : {
         "zh-Hans" : {
@@ -26539,7 +27734,58 @@
         }
       }
     },
+    "Set the channels and sample rate" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "设置声道和采样率"
+          }
+        }
+      }
+    },
+    "Set the color space" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "设置色彩空间"
+          }
+        }
+      }
+    },
+    "Set the frame size" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "设置画面尺寸"
+          }
+        }
+      }
+    },
+    "Set the frame size and frame rate" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "设置画面尺寸和帧率"
+          }
+        }
+      }
+    },
+    "Set the intermediate format" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "设置中间格式"
+          }
+        }
+      }
+    },
     "Set up a new project composition; this one stays an asset" : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -26585,6 +27831,27 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "设置：Valtz 运行的所有模型，以及它们的运行方式。打开它。"
+          }
+        }
+      }
+    },
+    "Settings: models and their downloads, storage, the helper, the fleet and how Valtz runs (⌘,)" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "设置：模型与下载、存储、助手、机群，以及 Valtz 的运行方式（⌘,）"
+          }
+        }
+      }
+    },
+    "Several clips play muted" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "多个视频片段静音播放"
           }
         }
       }
@@ -26947,6 +28214,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "显示其中的图层"
+          }
+        }
+      }
+    },
+    "Show its reasoning" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "显示它的思考过程"
           }
         }
       }
@@ -27712,6 +28989,16 @@
         }
       }
     },
+    "Sort" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "排序"
+          }
+        }
+      }
+    },
     "Sort By" : {
       "localizations" : {
         "zh-Hans" : {
@@ -28187,6 +29474,17 @@
         }
       }
     },
+    "Start Options" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "开始选项"
+          }
+        }
+      }
+    },
     "Start Over" : {
       "localizations" : {
         "zh-Hans" : {
@@ -28290,11 +29588,22 @@
       }
     },
     "Start makes it; Stop beside it ends it. In the tour nothing is made." : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "“开始”生成；旁边的“停止”结束生成。导览中不会真的生成。"
+          }
+        }
+      }
+    },
+    "Start makes it; Stop beside it ends it. Its arrow makes a batch -- up to nine at once, each with its own seed -- and says where it runs. In the tour nothing is made." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "开始用来生成；旁边的停止可以结束它。它的箭头可以一次生成一批——最多九个，各有自己的种子——还可以选择在哪里运行。导览中不会生成任何内容。"
           }
         }
       }
@@ -28326,6 +29635,17 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "要重新开始吗？"
+          }
+        }
+      }
+    },
+    "Start the batch: its pictures made together, each at the next seed" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "开始批量生成：同时生成这些图片，每张使用下一个种子"
           }
         }
       }
@@ -28401,6 +29721,16 @@
         }
       }
     },
+    "Step" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "步进"
+          }
+        }
+      }
+    },
     "Step %@ of %@" : {
       "localizations" : {
         "en" : {
@@ -28466,6 +29796,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "前进一步"
+          }
+        }
+      }
+    },
+    "Step: each picture at the next seed, so any can be made again. Random: each drawn anew" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "步进：每张图片使用下一个种子，任何一张都可以重新生成。随机：每张重新抽取种子"
           }
         }
       }
@@ -28681,6 +30021,16 @@
         }
       }
     },
+    "Stop this picture: the others go on" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "停止这张图片：其余继续生成"
+          }
+        }
+      }
+    },
     "Stop: the adapter and its state are kept, and Start with the same name trains on from there" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -28873,6 +30223,16 @@
         }
       }
     },
+    "Super Resolution" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "超分辨率"
+          }
+        }
+      }
+    },
     "Support Us" : {
       "localizations" : {
         "zh-Hans" : {
@@ -28925,6 +30285,7 @@
       }
     },
     "Switch the Agent on." : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -29110,12 +30471,32 @@
         }
       }
     },
+    "Take it off the stage" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "从舞台移除"
+          }
+        }
+      }
+    },
     "Take it out" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "移除"
+          }
+        }
+      }
+    },
+    "Take it out of the Scratch Tray — it stays in the Asset Library" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "从草稿盘取出——它仍留在素材库中"
           }
         }
       }
@@ -29410,6 +30791,16 @@
         }
       }
     },
+    "That picture is already made" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "这张图片已经生成好了"
+          }
+        }
+      }
+    },
     "The %@ that has come down is deleted; downloading it again starts from the beginning." : {
       "localizations" : {
         "zh-Hans" : {
@@ -29457,6 +30848,7 @@
       }
     },
     "The Agent is switched on in Settings. Open them." : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -29467,6 +30859,7 @@
       }
     },
     "The Agent tab over the prompt: ask for a deck, a poster or a video of your clips with music, and a model builds it in your document with the editor's tools, a step at a time. Switched off, the tab goes, and a session at work stops. Switched on, its settings are in Agentic Helper." : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -29658,6 +31051,7 @@
       }
     },
     "The Prompt" : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -29673,6 +31067,26 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "提示词编辑器：提示词占满窗口高度，多个提示词分标签页。"
+          }
+        }
+      }
+    },
+    "The Scratch Tray" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "草稿盘"
+          }
+        }
+      }
+    },
+    "The Scratch Tray: what Gen makes lands here, for now. On a result, the tick accepts it into the project with its prompt and references, the eye puts it on the stage -- several at once, two compared -- and the trash removes it. Its Prompts view loads any prompt you used back into the box." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "草稿盘：生成的内容会先放在这里。在某个结果上，对勾会把它连同提示词和参考一起接受进项目，眼睛会把它放到舞台上——可以同时放好几个，也可以两个对比——垃圾桶则将它移除。它的提示词视图可以把你用过的任何提示词重新载入输入框。"
           }
         }
       }
@@ -29885,6 +31299,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "每一步生成中的片段"
+          }
+        }
+      }
+    },
+    "The clip at twice its frame rate, its frames between made by RIFE, into the Scratch Tray" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "以两倍帧率重制视频，中间帧由 RIFE 生成，结果放入草稿盘"
           }
         }
       }
@@ -30126,6 +31550,16 @@
         }
       }
     },
+    "The frame where the clock is, as a picture in the Scratch Tray" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "将当前时间处的画面截为图片，放入草稿盘"
+          }
+        }
+      }
+    },
     "The frame's own resolution" : {
       "localizations" : {
         "zh-Hans" : {
@@ -30166,12 +31600,12 @@
         }
       }
     },
-    "The helper reads a conversation up to its context. Auto gives it as much of the model’s own as this Mac’s memory holds, its words kept beside the model; less leaves more memory for the pictures. Past it, the agent compacts the conversation: the model writes notes on the work so far, and goes on from them and its latest turns. Switched off, a session stops there. For sessions started after a change; the Agent is in Settings › Experimental." : {
+    "The helper reads a conversation up to its context. Auto gives it as much of the model’s own as this Mac’s memory holds, its words kept beside the model; less leaves more memory for the pictures. Past it, the agent compacts the conversation: the model writes notes on the work so far, and goes on from them and its latest turns. Switched off, a session stops there. For sessions started after a change." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "needs_review",
-            "value" : "助手读取的对话以其上下文为限。“自动”会在这台 Mac 的内存容得下的范围内给它尽量多的模型自身上下文，词元保存在模型旁；设得更小，则为图片留出更多内存。超过上下文时，智能体会压缩对话：模型为迄今的工作写下笔记，再从这些笔记和最近几轮继续。关闭后，会话会在那里停止。更改只对之后开始的会话生效；智能体位于“设置 › 实验性功能”。"
+            "value" : "助手读取的对话以其上下文为限。“自动”会在这台 Mac 的内存容得下的范围内给它尽量多的模型自身上下文，词元保存在模型旁；设得更小，则为图片留出更多内存。超过上下文时，智能体会压缩对话：模型为迄今的工作写下笔记，再从这些笔记和最近几轮继续。关闭后，会话会在那里停止。更改只对之后开始的会话生效。"
           }
         }
       }
@@ -30741,6 +32175,26 @@
         }
       }
     },
+    "The project's canvas, in pixels: what its pictures and clips are placed on, and what exporting it writes." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "项目的画布，以像素计：图片和视频片段放在上面，导出时也按它写出。"
+          }
+        }
+      }
+    },
+    "The project's pictures, clips and sounds." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "项目中的图片、视频和声音。"
+          }
+        }
+      }
+    },
     "The prompt's fields (Instruction, Quality, Language …) steer the whole of it" : {
       "localizations" : {
         "zh-Hans" : {
@@ -30767,6 +32221,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "提示词、结果和设置都将被清空，本次会话的图像也会从磁盘上删除。请先存储想保留的内容。"
+          }
+        }
+      }
+    },
+    "The prompts of what you generate here show here — as you wrote them, and as enhanced." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "在这里生成的内容所用的提示词显示于此——你写下的原文，以及增强后的版本。"
           }
         }
       }
@@ -30922,6 +32386,16 @@
         }
       }
     },
+    "The settings are kept in memory %lld." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "设置已存入记忆 %lld。"
+          }
+        }
+      }
+    },
     "The slow models folder is not there: is its drive connected?" : {
       "localizations" : {
         "zh-Hans" : {
@@ -31058,6 +32532,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "舞台显示选中的样本：%@"
+          }
+        }
+      }
+    },
+    "The stage's %@ items are saved here, each as its own file." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "舞台上的 %@ 项将各自保存为文件，存放在这里。"
           }
         }
       }
@@ -31342,6 +32826,16 @@
         }
       }
     },
+    "Thinking, the model reasons before it answers: better on hard requests, slower. Its reasoning is never shown as its answer." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "开启思考后，模型会先推理再作答：难题答得更好，但更慢。它的推理过程不会作为回答显示。"
+          }
+        }
+      }
+    },
     "Thinking…" : {
       "localizations" : {
         "zh-Hans" : {
@@ -31570,6 +33064,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "该图层已不存在。"
+          }
+        }
+      }
+    },
+    "This model always reasons; Off asks it for the least. Its reasoning is never shown as its answer." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "此模型总会推理；“关闭”只是让它推理得最少。它的推理过程不会作为回答显示。"
           }
         }
       }
@@ -32120,6 +33624,16 @@
         }
       }
     },
+    "Train: teach a model a subject or a style — a LoRA trained from your pictures and clips" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "训练：用你的图片和视频训练 LoRA，让模型学会一个主体或风格"
+          }
+        }
+      }
+    },
     "Trained" : {
       "localizations" : {
         "zh-Hans" : {
@@ -32543,6 +34057,7 @@
       }
     },
     "Type" : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -32663,23 +34178,12 @@
         }
       }
     },
-    "Under each of the agent's turns and each suggested prompt, in small type: the tokens it read (prefill) and wrote (decode), how fast, how many tokens a round of its drafter bought and how many of its drafts were kept, and how much of the conversation it went on from. The Agent is switched on in Settings › Experimental." : {
+    "Under each of the agent's turns and each suggested prompt, in small type: the tokens it read (prefill) and wrote (decode), how fast, how many tokens a round of its drafter bought and how many of its drafts were kept, and how much of the conversation it went on from." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "needs_review",
-            "value" : "在智能体的每一轮和每条建议的提示词下方以小字显示：它读入（预填充）和写出（解码）的词元数、速度，草稿模型每轮换来多少词元、保留了多少草稿，以及沿用了多少已有对话。智能体在“设置 › 实验性功能”中开启。"
-          }
-        }
-      }
-    },
-    "Under each of the agent's turns, in small type: the tokens it read (prefill) and wrote (decode), how fast, and how much of the conversation it went on from. The Agent is in Settings › Experimental." : {
-      "extractionState" : "stale",
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "needs_review",
-            "value" : "在智能体的每一轮下方以小字显示：它读入（预填充）和写出（解码）的词元数、速度，以及沿用了多少已有对话。智能体位于“设置 › 实验性功能”。"
+            "value" : "在智能体的每一轮和每条建议的提示词下方以小字显示：它读入（预填充）和写出（解码）的词元数、速度，草稿模型每轮换来多少词元、保留了多少草稿，以及沿用了多少已有对话。"
           }
         }
       }
@@ -32892,6 +34396,17 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "取消静音"
+          }
+        }
+      }
+    },
+    "Unmute the sounds (several clips play muted)" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "取消声音静音（多个视频片段始终静音播放）"
           }
         }
       }
@@ -33819,12 +35334,32 @@
         }
       }
     },
+    "View: the stage alone, nothing to change — to look at the work or show it (Tab)" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "检视：只看舞台，不做改动——用来查看或展示作品（Tab）"
+          }
+        }
+      }
+    },
     "Viewing %@" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "正在查看 %@"
+          }
+        }
+      }
+    },
+    "Vocals and Accompaniment" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "人声与伴奏"
           }
         }
       }
@@ -34448,6 +35983,16 @@
         }
       }
     },
+    "What you generate here lands in the tray. Accept it to keep it in the project." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "在这里生成的内容会放入草稿盘。接受后才会保留在项目中。"
+          }
+        }
+      }
+    },
     "What you import, make and put together shows here, each thing beside what it was made from." : {
       "localizations" : {
         "zh-Hans" : {
@@ -34549,6 +36094,7 @@
       }
     },
     "Where it thinks, its model and memory" : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -36024,6 +37570,40 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "它在等待 {model} 下载完成，但下载已停止。"
+          }
+        }
+      }
+    },
+    "core.batch_here_only" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A batch runs on this Mac: start it with This Mac Only."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "批量生成只在本机运行：请选择“仅本机”开始。"
+          }
+        }
+      }
+    },
+    "core.batch_not_for_model" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "{model} makes one picture at a time: no batch."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "{model} 一次只能生成一张图片，不能批量生成。"
           }
         }
       }
@@ -40891,6 +42471,23 @@
         }
       }
     },
+    "gen.tray.clear" : {
+      "extractionState" : "extracted_with_value",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Clear"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "清空"
+          }
+        }
+      }
+    },
     "int8" : {
       "localizations" : {
         "zh-Hans" : {
@@ -41122,6 +42719,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "助手"
+          }
+        }
+      }
+    },
+    "nav.gen" : {
+      "extractionState" : "extracted_with_value",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Gen"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "生成"
           }
         }
       }
@@ -41520,6 +43134,23 @@
         }
       }
     },
+    "thinking.high" : {
+      "extractionState" : "extracted_with_value",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "High"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "高"
+          }
+        }
+      }
+    },
     "this Mac's helper" : {
       "localizations" : {
         "zh-Hans" : {
@@ -41745,6 +43376,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "“%@”已在素材中：智能体正在处理此项目，因此没有放到舞台上。"
+          }
+        }
+      }
+    },
+    "“%@” is in the Asset Library" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "“%@”已在素材库中"
           }
         }
       }

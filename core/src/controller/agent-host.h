@@ -265,6 +265,9 @@ public:
     // The person's question it asked (ask_user), and the answer.
     std::optional<std::string>          answer;
     std::string                         writing;
+    // Its reasoning so far this turn (a model that thinks): the chat's
+    // Thinking block while it is written.
+    std::string                         thinking;
     // The helper's live speed, the last it told (agent::Backend::
     // set_live_speed): the status row's meter. Null until one is told.
     Json                                live_speed;
@@ -554,6 +557,23 @@ private:
   // A download paused, or cancelled (Controller::stop_download).
   Result<Json> t_stop_download(Session&, Step&, const Json&,
                                std::vector<std::filesystem::path>&);
+  // A model's VERSIONS (catalog `versions`: lightx2v's Turbo LoRAs,
+  // pi-H3 1.0 / 1.5 ...): each with its state and size, the one that
+  // runs, chosen or Automatic -- one line named loosely, or every line.
+  Result<Json> t_model_versions(Session&, Step&, const Json&,
+                                std::vector<std::filesystem::path>&);
+  // The version a line runs, chosen at the person's word, or Automatic
+  // again (Controller::set_model_version, as Capabilities' pop-up).
+  Result<Json> t_set_model_version(Session&, Step&, const Json&,
+                                   std::vector<std::filesystem::path>&);
+  // The lines of versions a name means: its id or name -- a version's
+  // gives its line -- else every line whose id, name, Capabilities label
+  // or a version's name holds each of its words; every line for none.
+  std::vector<const models::ModelEntry*> version_lines_(
+      const std::string& named) const;
+  // A line of versions as the agent is told it (Controller::
+  // model_versions): `line` its id.
+  Json versions_told_(const models::ModelEntry& line) const;
   // A catalog model by its id or name, loosely -- any task's, here or
   // not (model_for_ is a task's).
   // The plan of a download_model / download_plan call (Controller::

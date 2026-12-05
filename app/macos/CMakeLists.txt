@@ -97,6 +97,7 @@ set(VALTZ_APP_SOURCES
   Sources/Views/CanvasSize.swift
   Sources/Views/CompositionInfo.swift
   Sources/Views/TilePlayer.swift
+  Sources/Views/GenShelf.swift
   Sources/Views/AtlasTitleBar.swift
   Sources/Views/AtlasCards.swift
   Sources/Views/ProjectOutput.swift
@@ -136,6 +137,9 @@ set(VALTZ_APP_SOURCES
   Sources/Simple/AgentChat.swift
   Sources/Simple/AgentTabs.swift
   Sources/Simple/CodeBlock.swift
+  Sources/Simple/GenerationMemory.swift
+  Sources/Simple/GenMode.swift
+  Sources/Simple/BatchMenu.swift
   Sources/Simple/CodeEditor.swift
   Sources/Simple/DialCurve.swift
   Sources/Simple/AgentModel.swift
@@ -156,6 +160,7 @@ set(VALTZ_APP_SOURCES
   Sources/Viewer/GPUPicture.swift
   Sources/Viewer/StackCompositor.swift
   Sources/Viewer/AudioWaveform.swift
+  Sources/Viewer/GenStage.swift
   Sources/Viewer/MotionViews.swift
   Sources/Viewer/ClipZoom.swift
   Sources/Viewer/ClipMarkup.swift

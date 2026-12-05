@@ -487,10 +487,15 @@ struct RecipeParamsDTO: Decodable, Sendable, Hashable {
     /// A program's drawing (DESIGN §4t): its rate.
     var fpsNum: Int?
     var fpsDen: Int?
+    /// A batch's picture: how many pictures the batch was asked for,
+    /// and how it ran them ("parallel" | "serial": set on a batch alone).
+    var batchSize: Int?
+    var batchMode: String?
 
     private enum K: String, CodingKey {
         case prompt, negative, seed, steps, width, height, frames, lora
         case cot, maxSeconds, writtenFor, fpsNum, fpsDen
+        case batchSize, batchMode
     }
 
     /// Any key: the slots' files, read by name.
@@ -524,6 +529,8 @@ struct RecipeParamsDTO: Decodable, Sendable, Hashable {
         maxSeconds = try? c.decode(Double.self, forKey: .maxSeconds)
         fpsNum = try? c.decode(Int.self, forKey: .fpsNum)
         fpsDen = try? c.decode(Int.self, forKey: .fpsDen)
+        batchSize = try? c.decode(Int.self, forKey: .batchSize)
+        batchMode = try? c.decode(String.self, forKey: .batchMode)
     }
 }
 
@@ -1042,7 +1049,13 @@ struct AssetDTO: Decodable, Sendable, Identifiable, Hashable {
 
     /// Kept out of the asset list (core tag "hidden": the Valtz mark's
     /// clip, still and sound), shown by the layers it is on.
-    var isHidden: Bool { (tags ?? []).contains("hidden") }
+    var isHidden: Bool { (tags ?? []).contains("hidden") || isScratch }
+    /// The Gen screen's, not accepted (core tag "scratch", DESIGN §10a
+    /// Gen): no part of the project -- not in Assets, not in the Atlas.
+    var isScratch: Bool { (tags ?? []).contains("scratch") }
+    /// In the scratch tray (core tag "tray"): made on the Gen screen, kept
+    /// there -- accepted or not -- until the tray is cleared.
+    var inTray: Bool { (tags ?? []).contains("tray") }
     /// A beats asset: Detect Beats' text (core tag "beats").
     var isBeats: Bool { kind == "text" && (tags ?? []).contains("beats") }
     /// A text whose moments may be bookmarks (DESIGN §4w): Transcribe's
@@ -2102,6 +2115,9 @@ struct AgentMessage: Decodable, Sendable, Equatable {
     /// were, and Valtz's notes), and the assets they attached.
     var said: String?
     var attached: [String]?
+    /// An assistant's reasoning (a model that thinks): the chat's
+    /// Thinking block, folded.
+    var thinking: String?
     /// The skills the person loaded with it, by name (their text is the
     /// model's alone).
     var skills: [String]?
@@ -2239,6 +2255,8 @@ struct AgentSession: Decodable, Sendable, Equatable {
     /// the UI's language (L10n.coreMessage).
     var errorFields: AgentMessageFields?
     var writing: String?
+    /// Its reasoning so far this turn (a model that thinks).
+    var thinking: String?
     var turns: Int?
     var pending: Int?
     var steps: [AgentStep]

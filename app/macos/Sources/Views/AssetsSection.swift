@@ -20,10 +20,24 @@ extension AppModel {
                                   : nil
     }
 
-    /// The asset a drag from the list carries.
+    /// The asset a drag from the list carries -- the first, where it
+    /// carries several.
     static func draggedAsset(_ s: String) -> String? {
-        s.hasPrefix(assetPrefix) ? String(s.dropFirst(assetPrefix.count))
-                                 : nil
+        draggedAssetList(s).first
+    }
+
+    /// The assets a drag carries: "valtz-asset:<id>", or several picked
+    /// together (the Gen screen's tray) "valtz-asset:<id>,<id>,..." -- one
+    /// pasteboard item, as a SwiftUI drag makes one.
+    static func draggedAssetList(_ s: String) -> [String] {
+        guard s.hasPrefix(assetPrefix) else { return [] }
+        return s.dropFirst(assetPrefix.count).split(separator: ",")
+            .map(String.init).filter { !$0.isEmpty }
+    }
+
+    /// What a drag of `ids` carries.
+    static func assetDrag(_ ids: [String]) -> String {
+        assetPrefix + ids.joined(separator: ",")
     }
 
     /// The assets a drop carries as URLs. A row's "valtz-asset:<id>" has a
@@ -31,7 +45,7 @@ extension AppModel {
     /// destination for URLs (files) is the one that gets it: each such
     /// destination asks this first, or the drop is accepted and lost.
     static func draggedAssets(_ urls: [URL]) -> [String] {
-        urls.compactMap { draggedAsset($0.absoluteString) }
+        urls.flatMap { draggedAssetList($0.absoluteString) }
     }
 
     /// Drops meant for Assets, said in the system log (category
@@ -512,10 +526,22 @@ extension AppModel {
         guard stageBarFrame.contains(at) else { return }
         let fr = w.firstResponder.map { String(describing: type(of: $0)) }
             ?? "-"
+        // What AppKit hands the press to, and its ancestors: the
+        // scrubber's view, the window's SwiftUI (a transport button) --
+        // or something else lying over the bar unseen.
+        var chain: [String] = []
+        var v = w.contentView?.superview?.hitTest(p)
+        while let x = v, chain.count < 4 {
+            chain.append(String(describing: type(of: x)))
+            v = x.superview
+        }
         noteBar("press at \(Int(at.x)),\(Int(at.y)) key=\(w.isKeyWindow)"
                 + " active=\(NSApp.isActive) responder=\(fr)"
                 + " band=\(stageDragReady) viewing=\(viewedAsset != nil)"
-                + " rate=\(videoRate)")
+                + " rate=\(videoRate) bar=\(Int(stageBarFrame.minX)),"
+                + "\(Int(stageBarFrame.minY)),\(Int(stageBarFrame.width))x"
+                + "\(Int(stageBarFrame.height)) hit="
+                + (chain.isEmpty ? "-" : chain.joined(separator: "<")))
     }
 
     /// A transport button's or the scrubber's action, as it runs.
@@ -1090,9 +1116,15 @@ struct AssetsSection: View {
                     Button("New Audio") { model.newBlankAsset(.sound) }
                 } label: {
                     Image(systemName: "plus.rectangle.on.folder")
+                        .foregroundStyle(.secondary)
                         .frame(width: 22, height: 20)
+                        .contentShape(Rectangle())
                 }
-                .menuStyle(.borderlessButton)
+                // A borderless BUTTON's look and grey, as the tools beside
+                // it: a borderless menu drew its symbol in the text's
+                // darker colour.
+                .menuStyle(.button)
+                .buttonStyle(.plain)
                 .menuIndicator(.hidden)
                 .fixedSize()
                 .help("A new, blank asset: a composition (a timeline), a still composition, or audio to record into")

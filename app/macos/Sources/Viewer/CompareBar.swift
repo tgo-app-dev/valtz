@@ -30,6 +30,8 @@ struct CompareBar: View {
     /// The side showing the current state; nil while compared pictures
     /// hold both.
     var current: StageSlot? = .a
+    /// ↩ offered while neither side is the current state (the editor's).
+    var offersReturn = true
     let setMode: (CompareMode) -> Void
     let toggleWipeLine: () -> Void
     let swap: () -> Void
@@ -47,7 +49,7 @@ struct CompareBar: View {
         if hasB || takesPictures {
             GlassEffectContainer(spacing: 16) {
                 HStack(spacing: 16) {
-                    if current == nil {
+                    if current == nil && offersReturn {
                         TitleBarButton(symbol: "arrow.uturn.backward",
                                        title: "Return to current",
                                        help: "Show the current picture in A again",

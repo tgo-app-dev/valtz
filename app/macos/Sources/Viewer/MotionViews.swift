@@ -20,6 +20,9 @@ struct PreviewClip {
 /// frame on the main thread. A new clip replaces the animation.
 struct ClipView: NSViewRepresentable {
     let clip: PreviewClip
+    /// Filling its frame, cut, on no ground (Gen's tile); else fitted on
+    /// black (the stage).
+    var fill = false
 
     final class Coordinator {
         var step = -1
@@ -33,8 +36,9 @@ struct ClipView: NSViewRepresentable {
         let v = NSView()
         v.wantsLayer = true
         let layer = CALayer()
-        layer.contentsGravity = .resizeAspect
-        layer.backgroundColor = NSColor.black.cgColor
+        layer.contentsGravity = fill ? .resizeAspectFill : .resizeAspect
+        layer.backgroundColor = fill ? nil : NSColor.black.cgColor
+        layer.masksToBounds = fill
         v.layer = layer
         return v
     }

@@ -116,6 +116,8 @@ all_messages()
     kTrainNoCaptioner,
     kTrainCaptionFailed,
     kSizeTooLarge,
+    kBatchNotForModel,
+    kBatchHereOnly,
     kCheckConfirmed, kCheckWhole, kCheckUnconfirmed, kCheckNotThere,
     kCheckWrongModel, kCheckWrongPart, kCheckWrongTensors, kCheckNoWeights,
     kCheckCutShort, kCheckUnreadable, kCheckPartsMissing,

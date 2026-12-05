@@ -111,6 +111,7 @@ extension AppModel {
         let t = agentTabs[i]
         agent = t.session
         agentWriting = t.writing
+        agentThinking = ""
         promptAttachments = t.attachments
         setPromptWords(t.words)
         if agent != nil { reloadAgent() }
@@ -127,6 +128,7 @@ extension AppModel {
         agentTabIndex = agentTabs.count - 1
         agent = nil
         agentWriting = ""
+        agentThinking = ""
         promptAttachments = []
         setPromptWords(PromptWords())
     }

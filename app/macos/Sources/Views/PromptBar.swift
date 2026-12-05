@@ -177,6 +177,7 @@ struct PromptBar: View {
         }
         Button("Start", action: model.startPressed)
             .buttonStyle(.borderedProminent)
+            .buttonBorderShape(.capsule)
             .keyboardShortcut(.return, modifiers: .command)
             .shortcutHint("⌘↩")
             .disabled(!model.canStart)

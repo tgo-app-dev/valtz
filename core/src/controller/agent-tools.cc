@@ -3059,6 +3059,32 @@ Controller::AgentHost::tools()
                                        "false by default: paused")}},
                   {"model"}),
            &H::t_stop_download});
+      t.push_back(
+          {"model_versions", "read", "Look at a model's versions",
+           "A model's VERSIONS -- lightx2v's few-step Turbo LoRAs (v1.0 "
+           "... v1.3), pi-H3's adapters (1.0, 1.5) and others published "
+           "anew under one name -- each with whether it is downloaded and "
+           "its size, and the one that RUNS: chosen by the person, or "
+           "Automatic (the newest downloaded, else the newest). When the "
+           "person asks which versions there are, or for one by its "
+           "number, look here. Named loosely (\"pi-H3 4-step DWD\", \"the "
+           "8-step Turbo LoRA\"); omitted: every model that has versions.",
+           schema({{"model", str("its id or name, or words of it; "
+                                 "omitted: all")}}),
+           &H::t_model_versions});
+      t.push_back(
+          {"set_model_version", "edit", "Choose a model's version",
+           "The VERSION a model runs from now on, as Settings > "
+           "Capabilities' version pop-up sets it -- every generation that "
+           "uses it, and its downloads -- or `auto` (the newest "
+           "downloaded). Only at the person's word. A version not "
+           "downloaded is chosen all the same, and said: offer to "
+           "download it (download_model, the person approving).",
+           schema({{"model", str("its id or name (model_versions)")},
+                   {"version", str("the version (\"1.0\", \"v1.3\") "
+                                   "or its id, or \"auto\"")}},
+                  {"model", "version"}),
+           &H::t_set_model_version});
     }
     t.push_back({"get_composition", "read", "Look at a composition",
                  "A composition's size, pages and layers, bottom first: "
@@ -4489,7 +4515,7 @@ Controller::AgentHost::chat_tools()
     static constexpr std::string_view kKept[] = {
         "get_project",  "list_models",   "model_options",
         "download_plan", "download_model", "download_status",
-        "stop_download",
+        "stop_download", "model_versions", "set_model_version",
         "get_composition",
         "view_page",    "view_asset",    "get_exif",     "get_recipe",
         "grab_frame",   "make_refmod",
@@ -4803,9 +4829,18 @@ frame_dits_here(const models::Catalog& cat, const models::ModelStore& store,
   for (const auto& d : jget(pi, "dits", Json::array())) {
     dit = dit || (d.is_string() && here(d.get<std::string>()));
   }
+  // An adapter here in any version of its line (pi-H3 1.0, 1.5).
   const Json adapters = jget(pi, "adapters", Json::object());
   for (const auto& [k, a] : adapters.items()) {
-    adapter = adapter || (a.is_string() && here(a.get<std::string>()));
+    if (!a.is_string()) {
+      continue;
+    }
+    adapter = adapter || here(a.get<std::string>());
+    if (const auto* line = cat.find(a.get<std::string>())) {
+      for (const auto& v : line->versions) {
+        adapter = adapter || here(v);
+      }
+    }
   }
   if (dit && adapter) {
     out.push_back("pi_h3");
@@ -5199,6 +5234,209 @@ Controller::AgentHost::t_stop_download(Session&, Step&, const Json& args,
               {"note", discard ? "what came down is deleted"
                                : "what came down is kept: download_model "
                                  "goes on from there"}};
+}
+
+Json
+Controller::AgentHost::versions_told_(const models::ModelEntry& line) const
+{
+  const Json v = _c.model_versions(line.id);
+  // What Settings > Capabilities calls it (its family's label), else
+  // its name.
+  std::string label;
+  for (const auto& f : _c._catalog.families()) {
+    for (const auto& mem : f.members) {
+      if (mem.model == line.id) {
+        label = mem.label;
+      }
+    }
+  }
+  const auto in_use = jget<std::string>(v, "in_use", "");
+  const auto chosen = jget<std::string>(v, "chosen", "");
+  Json list = Json::array();
+  std::string runs;
+  for (const auto& x : jget(v, "versions", Json::array())) {
+    const auto id = jget<std::string>(x, "model", "");
+    const auto ver = jget<std::string>(x, "version", "");
+    const auto state = jget<std::string>(x, "state", "");
+    Json j = {{"version", ver}, {"model", id},
+              {"downloaded", state == "installed"},
+              {"gb", jget(x, "disk_gb", 0.0)}};
+    if (state != "installed" && state != "missing") {
+      j["state"] = state;
+    }
+    if (id == in_use) {
+      j["runs"] = true;
+      runs = ver;
+    }
+    list.push_back(std::move(j));
+  }
+  Json r = {{"model", line.id},
+            {"name", label.empty() ? line.name : label},
+            {"runs", runs},
+            {"chosen", chosen.empty() ? std::string("auto") : runs},
+            {"versions", std::move(list)}};
+  return r;
+}
+
+std::vector<const models::ModelEntry*>
+Controller::AgentHost::version_lines_(const std::string& named) const
+{
+  // Every line of versions (an entry naming its `versions`).
+  std::vector<const models::ModelEntry*> lines;
+  for (const auto& e : _c._catalog.models()) {
+    if (!e.versions.empty() && e.version_of.empty()) {
+      lines.push_back(&e);
+    }
+  }
+  std::vector<const models::ModelEntry*> picked;
+  if (named.empty()) {
+    picked = lines;
+  } else if (auto e = catalog_named_(named);
+             e.ok() && (!(*e)->versions.empty() ||
+                        !(*e)->version_of.empty())) {
+    picked.push_back((*e)->version_of.empty()
+                         ? *e
+                         : _c._catalog.find((*e)->version_of));
+  } else {
+    // Words of it: each word in the line's id, name or label, or a
+    // version's ("pi-H3 4-step DWD": the 4-step DWD adapter's line).
+    std::vector<std::string> words;
+    std::string w;
+    for (const char ch : named + " ") {
+      if (std::isalnum(static_cast<unsigned char>(ch))) {
+        w.push_back(static_cast<char>(
+            std::tolower(static_cast<unsigned char>(ch))));
+      } else if (!w.empty()) {
+        words.push_back(std::move(w));
+        w.clear();
+      }
+    }
+    for (const auto* l : lines) {
+      std::string hay = squeezed(l->id) + " " + squeezed(l->name);
+      for (const auto& f : _c._catalog.families()) {
+        for (const auto& mem : f.members) {
+          if (mem.model == l->id) {
+            hay += " " + squeezed(mem.label);
+          }
+        }
+      }
+      for (const auto& v : l->versions) {
+        if (const auto* ve = _c._catalog.find(v)) {
+          hay += " " + squeezed(ve->name);
+        }
+      }
+      if (std::ranges::all_of(words, [&](const std::string& x) {
+            return hay.find(x) != std::string::npos;
+          })) {
+        picked.push_back(l);
+      }
+    }
+  }
+  if (!picked.empty() && picked.front() == nullptr) {
+    picked.clear();
+  }
+  return picked;
+}
+
+Result<Json>
+Controller::AgentHost::t_model_versions(Session&, Step&, const Json& args,
+                                        std::vector<fs::path>&)
+{
+  const std::string named = text_arg(args, "model");
+  const auto picked = version_lines_(named);
+  if (picked.empty()) {
+    return make_error(Code::NotFound, std::format(
+        "no model with versions is named \"{}\" (model_versions with no "
+        "model lists them all)", named));
+  }
+  Json out = Json::array();
+  for (const auto* l : picked) {
+    out.push_back(versions_told_(*l));
+  }
+  return Json{{"models", std::move(out)},
+              {"note", "`runs` is the version every generation using the "
+                       "model runs, and what download_model of it "
+                       "fetches; `chosen` auto: the newest downloaded. "
+                       "set_model_version chooses one at the person's "
+                       "word."}};
+}
+
+Result<Json>
+Controller::AgentHost::t_set_model_version(Session&, Step&, const Json& args,
+                                           std::vector<fs::path>&)
+{
+  const std::string named = text_arg(args, "model");
+  const auto lines = version_lines_(named);
+  if (lines.size() != 1) {
+    if (lines.empty()) {
+      // A model by that name, without versions -- or none at all.
+      VALTZ_ASSIGN(const models::ModelEntry* e, catalog_named_(named));
+      return make_error(Code::InvalidArgument, std::format(
+          "{} has no versions to choose from (model_versions lists those "
+          "that have)", e->name));
+    }
+    std::string which;
+    for (const auto* l : lines) {
+      which += (which.empty() ? "" : ", ") + l->id;
+    }
+    return make_error(Code::InvalidArgument, std::format(
+        "\"{}\" names several: {} -- give one's id", named, which));
+  }
+  const models::ModelEntry* line = lines.front();
+  const std::string asked = text_arg(args, "version");
+  // "1.5", "v1.5", "V1.5", a version's id -- or auto.
+  auto bare = [](std::string s) {
+    std::string out;
+    for (const char ch : s) {
+      if (ch != ' ') {
+        out.push_back(static_cast<char>(
+            std::tolower(static_cast<unsigned char>(ch))));
+      }
+    }
+    if (out.starts_with("version")) {
+      out.erase(0, 7);
+    }
+    if (out.starts_with("v")) {
+      out.erase(0, 1);
+    }
+    return out;
+  };
+  std::string pick;
+  const std::string want = bare(asked);
+  if (want != "auto" && want != "automatic" && !want.empty()) {
+    std::string seen;
+    for (const auto& v : line->versions) {
+      const auto* ve = _c._catalog.find(v);
+      if (!ve) {
+        continue;
+      }
+      seen += (seen.empty() ? "" : ", ") + ve->version;
+      if (ve->id == asked || bare(ve->version) == want) {
+        pick = ve->id;
+      }
+    }
+    if (pick.empty()) {
+      return make_error(Code::NotFound, std::format(
+          "{} has no version \"{}\" (its versions: {})",
+          versions_told_(*line).value("name", line->name), asked, seen));
+    }
+  } else if (want.empty()) {
+    return make_error(Code::InvalidArgument,
+                      "which version? its number (\"1.0\") or \"auto\"");
+  }
+  VALTZ_TRY(_c.set_model_version(line->id, pick));
+  Json r = versions_told_(*line);
+  if (!pick.empty()) {
+    if (const auto* pe = _c._catalog.find(pick);
+        pe && _c._store->info(*pe).state !=
+                  models::InstallState::Installed) {
+      r["note"] = std::format(
+          "chosen, not downloaded ({:.1f} GB): it runs once it is -- "
+          "offer download_model \"{}\" (the person approving)",
+          pe->disk_gb, line->id);
+    }
+  }
+  return r;
 }
 
 Result<AssetId>
@@ -10204,6 +10442,52 @@ Controller::AgentHost::t_model_options(Session&, Step&, const Json& args,
   }
   Json r = {{"model", m->id}, {"name", m->name}, {"task", task},
             {"favor", std::move(favor)}, {"options", std::move(opts)}};
+  // The adapters it runs that come in VERSIONS (a few-step LoRA, pi-H3's
+  // adapters): which runs, which there are -- model_versions for more,
+  // set_model_version at the person's word.
+  {
+    std::vector<std::string> ids;
+    for (const auto& f : few) {
+      ids.push_back(jget<std::string>(f, "id", ""));
+    }
+    const Json mvp = jget(m->engine, "vpipe", Json::object());
+    const Json pia = jget(jget(mvp, "pi_h3", Json::object()), "adapters",
+                          Json::object());
+    for (const auto& [k, id] : pia.items()) {
+      if (id.is_string()) {
+        ids.push_back(id.get<std::string>());
+      }
+    }
+    Json vs = Json::array();
+    std::set<std::string> seen;
+    for (const auto& id : ids) {
+      const auto* e = _c._catalog.find(id);
+      if (e && !e->version_of.empty()) {
+        e = _c._catalog.find(e->version_of);
+      }
+      if (!e || e->versions.empty() || !seen.insert(e->id).second) {
+        continue;
+      }
+      const Json t = versions_told_(*e);
+      Json offered = Json::array();
+      for (const auto& v : jget(t, "versions", Json::array())) {
+        offered.push_back(jget<std::string>(v, "version", ""));
+      }
+      vs.push_back({{"model", e->id}, {"name", t["name"]},
+                    {"runs", t["runs"]}, {"chosen", t["chosen"]},
+                    {"versions", std::move(offered)}});
+    }
+    for (auto& f : few) {
+      for (const auto& v : vs) {
+        if (v["model"] == f["id"]) {
+          f["version"] = v["runs"];
+        }
+      }
+    }
+    if (!vs.empty()) {
+      r["versions"] = std::move(vs);
+    }
+  }
   if (!few.empty()) {
     r["few_step_loras"] = std::move(few);
   }
@@ -10214,7 +10498,9 @@ Controller::AgentHost::t_model_options(Session&, Step&, const Json& args,
       "SWITCHES that bring their adapter WITH its own steps and schedule: "
       "a person's \"Pika LoRA\" or \"HyperFlow LoRA\" is that switch, "
       "never a LoRA laid on alone. A few-step LoRA is one of "
-      "few_step_loras.";
+      "few_step_loras. `versions`: adapters published anew under one name "
+      "-- the one that runs, and set_model_version to choose another at "
+      "the person's word.";
   return r;
 }
 

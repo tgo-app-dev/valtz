@@ -127,6 +127,13 @@ extension AppModel {
     /// .txt.
     func exportAtlasSelection() {
         guard let a = atlasSelectedAsset, atlasExportable(a) else { return }
+        exportAsset(a)
+    }
+
+    /// An asset to a file, through Save…'s panel and formats: the
+    /// Atlas's Export, Gen's of the one item on its stage.
+    func exportAsset(_ a: AssetDTO) {
+        guard atlasExportable(a) else { return }
         let panel = NSSavePanel()
         panel.canCreateDirectories = true
         panel.directoryURL = panelFolder(.export)

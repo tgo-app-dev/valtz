@@ -4,6 +4,7 @@
 
 #include "controller/agent-host.h"
 
+#include "valtz/assist/assistant.h"
 #include "valtz/base/log.h"
 #include "valtz/base/message.h"
 #include "valtz/base/text.h"
@@ -403,7 +404,14 @@ public:
     spec.id = JobId::make();
     spec.op = std::string(engine::kOpAgentTurn);
     spec.params = m ? _c.helper_params_(*m) : Json::object();
-    spec.params["disable_thinking"] = true;
+    // Its thinking as Settings › Agentic Helper sets it for the model
+    // (off by default); its reasoning kept out of the reply and the chat
+    // (reply_from_turn, the words streamed).
+    if (m) {
+      _c.thinking_params_(*m, spec.params);
+    } else {
+      spec.params["disable_thinking"] = true;
+    }
     // The provider's own: its sampling laid over the model's, the rest
     // as given.
     for (const auto& [k, v] : _extra.items()) {
@@ -1144,7 +1152,10 @@ Controller::AgentHost::settings() const
   std::lock_guard lk(_mu);
   Json s = {{"backend", jget<std::string>(_settings, "backend", "helper")},
             {"model", jget<std::string>(_settings, "model", "")},
-            {"using", using_ ? using_->id : std::string()},
+            // A version in use as its line: the row it is listed as.
+            {"using", !using_ ? std::string()
+                      : using_->version_of.empty() ? using_->id
+                                                   : using_->version_of},
             {"memory_gb", std::max(0, jget(_settings, "memory_gb", 0))},
             {"expert_cache_gb",
              std::max(0, jget(_settings, "expert_cache_gb", 0))},
@@ -1223,10 +1234,18 @@ Controller::AgentHost::set_settings(const Json& j)
         "the agent's n-gram table in memory is true or false, not {}",
         to_text(j["ngram_resident"])));
   }
+  // A VERSION named (a quantization of a GGUF line): kept as the line,
+  // that version made the one in use (Capabilities' version pop-up).
+  std::string model = jget<std::string>(j, "model", "");
+  if (const auto* m = model.empty() ? nullptr : _c._catalog.find(model);
+      m && !m->version_of.empty()) {
+    VALTZ_TRY(_c.set_model_version(m->version_of, m->id));
+    model = m->version_of;
+  }
   std::lock_guard lk(_mu);
   Json next = _settings;
   if (j.contains("model")) {
-    next["model"] = jget<std::string>(j, "model", "");
+    next["model"] = model;
   }
   if (j.contains("ngram_resident")) {
     next["ngram_resident"] = jget(j, "ngram_resident", false);
@@ -1901,8 +1920,12 @@ Controller::AgentHost::transcript_text_(const Session& s) const
       const std::string words = one_line(m.content).empty()
                                     ? std::string()
                                     : m.content;
-      if (!words.empty() || !m.calls.empty()) {
+      if (!words.empty() || !m.calls.empty() || !m.thinking.empty()) {
         heading("agent", "Agent");
+      }
+      // Its reasoning: a fenced block of its own, before its words.
+      if (!m.thinking.empty()) {
+        t += "*Thinking:*\n\n```text\n" + m.thinking + "\n```\n\n";
       }
       if (!words.empty()) {
         t += words;
@@ -2253,6 +2276,7 @@ Controller::AgentHost::state_json_(const Session& s, bool messages) const
             {"error_fields", s.error.empty() ? Json::object()
                                              : s.error_fields},
             {"writing", s.writing},
+            {"thinking", s.thinking},
             {"live_speed", s.live_speed},
             {"turns", s.turns},
             {"usage", s.usage},
@@ -2308,6 +2332,9 @@ Controller::AgentHost::state_json_(const Session& s, bool messages) const
       }
       if (!m.attached.empty()) {
         x["attached"] = m.attached;
+      }
+      if (!m.thinking.empty()) {
+        x["thinking"] = m.thinking;
       }
       if (!m.skills.empty()) {
         x["skills"] = m.skills;
@@ -2493,6 +2520,7 @@ Controller::AgentHost::run_(Session& s)
     {
       std::lock_guard lk(s.mu);
       s.writing.clear();
+      s.thinking.clear();
     }
     set_state_(s, "thinking");
     std::vector<agent::Message> msgs;
@@ -2504,17 +2532,50 @@ Controller::AgentHost::run_(Session& s)
     // words, and the whole turn. Shared: a late word may come after.
     const auto t_turn = std::chrono::steady_clock::now();
     auto first_ns = std::make_shared<std::atomic<std::int64_t>>(-1);
-    auto on_text = [this, &s, t_turn, first_ns](std::string_view t) {
+    // Its words as they come, its REASONING left out: a model that thinks
+    // -- asked to, or always (Inkling 2) -- streams it between vpipe's
+    // markers first, which the chat would show as written. What is
+    // outside them is said, as it grows.
+    struct Stream {
+      std::string raw;
+      std::size_t said = 0;
+      std::size_t thought = 0;
+    };
+    auto stream = std::make_shared<Stream>();
+    auto on_text = [this, &s, t_turn, first_ns,
+                    stream](std::string_view t) {
       std::int64_t none = -1;
       first_ns->compare_exchange_strong(
           none, std::chrono::duration_cast<std::chrono::nanoseconds>(
                     std::chrono::steady_clock::now() - t_turn).count());
+      stream->raw.append(t);
+      // Its reasoning as it grows: the chat's Thinking block, live.
+      if (std::string th = assist::inside_thinking(stream->raw);
+          th.size() > stream->thought) {
+        std::string add = th.substr(stream->thought);
+        stream->thought = th.size();
+        {
+          std::lock_guard lk(s.mu);
+          s.thinking = std::move(th);
+        }
+        _c.post_("agent.thinking", JobId{},
+                 {{"agent", s.id}, {"text", std::move(add)}});
+      }
+      // The blank lines it writes after its reasoning go with it.
+      std::string shown = assist::outside_thinking(stream->raw);
+      shown.erase(0, std::min(shown.size(),
+                              shown.find_first_not_of(" \t\r\n")));
+      if (shown.size() <= stream->said) {
+        return;
+      }
+      std::string add = shown.substr(stream->said);
+      stream->said = shown.size();
       {
         std::lock_guard lk(s.mu);
-        s.writing.append(t);
+        s.writing.append(add);
       }
       _c.post_("agent.text", JobId{},
-               {{"agent", s.id}, {"text", std::string(t)}});
+               {{"agent", s.id}, {"text", std::move(add)}});
     };
     // Its live speed (the helper's): kept for the state, and told the
     // app at most every quarter of a second -- a decode's every token
@@ -2614,7 +2675,8 @@ Controller::AgentHost::run_(Session& s)
                             .content = reply->content,
                             .raw = reply->raw,
                             .calls = calls,
-                            .stats = std::move(stats)});
+                            .stats = std::move(stats),
+                            .thinking = reply->thinking});
       // What the conversation took, its reply in it: the next turn's
       // count starts from here.
       s.ctx_used = agent::context_used(reply->usage);
@@ -2624,7 +2686,8 @@ Controller::AgentHost::run_(Session& s)
     // A call written that neither the helper's parser nor Valtz's
     // lenient reading could make out (the 27B's, 2026-10-20: the session
     // ended "done" on its first turn): said, and the turn taken again.
-    if (const char* again = unread_call_form(reply->raw);
+    if (const char* again =
+            unread_call_form(assist::outside_thinking(reply->raw));
         calls.empty() && again != nullptr && unread < kUnreadCalls) {
       ++unread;
       VALTZ_LOG_WARN("agent", "session {}: a tool call it wrote could "

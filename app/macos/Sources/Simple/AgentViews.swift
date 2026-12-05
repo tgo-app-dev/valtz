@@ -227,6 +227,7 @@ struct AgentHoldNote: View {
                             Label("Following", systemImage: "eye.fill")
                         }
                         .buttonStyle(.borderedProminent)
+                        .buttonBorderShape(.capsule)
                         .controlSize(.small)
                         .help("The stage follows the agent: what it works on, and a clip it makes playing its preview as it is made. Click to stay where you are; click again to follow it")
                     } else {
@@ -235,6 +236,7 @@ struct AgentHoldNote: View {
                         } label: {
                             Label("Follow", systemImage: "eye")
                         }
+                        .buttonBorderShape(.capsule)
                         .controlSize(.small)
                         .help("Show what the agent is working on, and follow it again")
                     }

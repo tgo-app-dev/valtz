@@ -17,7 +17,7 @@ import AppKit
 ///   Storage       what Valtz keeps on the internal SSD (StorageView)
 ///   Permissions   what Valtz may ask macOS to use (PermissionsView)
 ///   Experimental  what is still being built, switched on to try it --
-///                 the Agent (ExperimentalView)
+///                 Procedural, the LoRA Trainer (ExperimentalView)
 ///
 /// The sidebar is System Settings' measure -- 32 pt rows inset 10 pt, 20
 /// pt icons, 13 pt names -- with the selection in Valtz's own accent (a

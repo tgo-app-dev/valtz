@@ -32,7 +32,7 @@ struct TrainerView: View {
     var body: some View {
         HStack(alignment: .top, spacing: Self.gap) {
             VStack(spacing: Self.gap) {
-                TrainerStage(trainer: trainer)
+                TrainerStage(model: model, trainer: trainer)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 TrainerProgress(trainer: trainer)
                     .frame(height: trainer.progressHeight)
@@ -557,6 +557,7 @@ enum TrainerThumbs {
 /// as the title bar's Sample | Preview says (a sample clicked, a preview
 /// clicked: it follows). Fitted, or at the title bar's zoom, scrolled.
 private struct TrainerStage: View {
+    @Bindable var model: AppModel
     @Bindable var trainer: TrainerModel
     @State private var image: NSImage?
 
@@ -620,11 +621,11 @@ private struct TrainerStage: View {
                 .scrollIndicators(.automatic)
             }
         } else {
-            VStack(spacing: 8) {
-                Image(systemName: trainer.stageShows == .sample
-                      ? "photo" : "sparkles")
-                    .font(.system(size: 30))
-                    .foregroundStyle(.tertiary)
+            VStack(spacing: 12) {
+                // The editor's mark, its sweep once as the trainer first
+                // shows it empty.
+                HeroMark(sweep: model.markSweep, replay: model.replaySweep)
+                    .onAppear { model.startupSweep("trainer") }
                 Text(trainer.stageShows == .sample
                      ? "Select a sample in Samples"
                      : "Previews come at each checkpoint")

@@ -28,6 +28,11 @@ struct RootView: View {
                     if model.showsInspectorColumn {
                         InspectorColumn(model: model)
                     }
+                    // Gen (DESIGN §10a Gen): the scratch tray and the
+                    // asset library in the inspector's place.
+                    if model.genMode && model.screen == .editor {
+                        GenShelfColumn(model: model)
+                    }
                 }
                 // The room the inspector's width is held to (the editor
                 // keeps its least): the bar's is not the editor's.
@@ -42,6 +47,7 @@ struct RootView: View {
             .onChange(of: model.showsInspectorColumn) { _, _ in
                 model.fitWindowToInspector()
             }
+            .animation(AppModel.motion, value: model.genMode)
             // The machine's load and thermal state, the window's width
             // (View › Show Status Bar).
             if model.showsStatusBar {
@@ -380,30 +386,26 @@ extension Color {
     })
 }
 
-/// The NAVIGATION BAR: the screens as card TABS down the window's left
-/// -- Edit, View (the editor view only; Tab too), Atlas at the top; Train
-/// (Settings › Experimental's LoRA trainer) and Log, which are not the
-/// project's, a group of their own above Settings (⌘,) at the foot --
-/// each its icon over its word. The tabs are all the screen's sheet's
-/// colour, as the tray's headers are their cards': they lie tucked under
-/// the sheet, which casts its shadow along its left edge over them, and
-/// the selected one -- joined to the sheet by fillets, of a piece with
-/// the screen it shows -- casts its own over its neighbours. They lie on
-/// a darker ground in a light window, a grey just lighter than they are
-/// in a dark one, so they float. ☰ in the title bar hides it
-/// and shows it again (AppModel.navOpen, remembered).
+/// The NAVIGATION BAR: the screens down the window's left -- Edit, View
+/// (the editor view only; Tab too), Atlas at the top; Train (Settings ›
+/// Experimental's LoRA trainer) and Log, which are not the project's, a
+/// group of their own above Settings (⌘,) at the foot -- each its icon
+/// over its word. It lies on the window's own ground, no seam between
+/// it and the screen: the icons ENGRAVED in it, the selected one -- and
+/// the one under the pointer -- raised in a Liquid Glass bubble (a
+/// circle for Settings). ☰ in the title bar hides it and shows it again
+/// (AppModel.navOpen, remembered).
 struct NavBar: View {
     @Bindable var model: AppModel
     @Environment(\.openSettings) private var openSettings
     @Environment(\.colorScheme) private var scheme
+    @State private var settingsHover = false
 
-    /// Its width: the tabs' faces and their shadows' room on the left.
-    static let width: CGFloat = lead + NavTab.width
-    static let lead: CGFloat = 8
-    private static let gap: CGFloat = 7
-    private static let top: CGFloat = 12
-    static let radius: CGFloat = 10
-    static let fillet: CGFloat = 6
+    /// Its width: the tabs' bubbles and the room either side of them.
+    static let width: CGFloat = 2 * side + NavTab.width
+    static let side: CGFloat = 6
+    private static let gap: CGFloat = 4
+    private static let top: CGFloat = 10
 
     /// A tab: what it shows and whether it is the one selected.
     private struct Tab: Identifiable {
@@ -412,6 +414,8 @@ struct NavBar: View {
         let symbol: String
         let selected: Bool
         let hint: String?
+        /// What the screen is for: its tooltip.
+        var about: String = ""
         let action: () -> Void
     }
 
@@ -420,14 +424,25 @@ struct NavBar: View {
     private var projectTabs: [Tab] {
         let editing = model.screen == .editor
         return [
+            // Gen (DESIGN §10a Gen): the editor made for making.
+            Tab(id: "gen",
+                title: String(localized: "nav.gen", defaultValue: "Gen"),
+                symbol: "wand.and.stars",
+                selected: editing && model.genMode, hint: nil,
+                about: String(localized: "Gen: one-off generations — try prompts, models, batches and seeds; what is made waits in the Scratch Tray, temporary, and joins the project only once accepted")) {
+                model.showGen()
+            },
             Tab(id: "edit", title: AppScreen.editor.tabLabel,
                 symbol: AppScreen.editor.symbol,
-                selected: editing && !model.viewOnly, hint: nil) {
+                selected: editing && !model.viewOnly && !model.genMode,
+                hint: nil,
+                about: String(localized: "Edit: the project itself — timelines and booklets of pages, layers and markup, clips continued, looks, crops and keyframes that never change the originals")) {
                 model.show(.editor)
             },
             Tab(id: "view", title: String(localized: "View"),
                 symbol: "eye", selected: editing && model.viewOnly,
-                hint: String(localized: "Tab")) {
+                hint: String(localized: "Tab"),
+                about: String(localized: "View: the stage alone, nothing to change — to look at the work or show it (Tab)")) {
                 model.showViewOnly()
             },
             screenTab(.atlas),
@@ -442,93 +457,75 @@ struct NavBar: View {
 
     private func screenTab(_ s: AppScreen) -> Tab {
         Tab(id: s.rawValue, title: s.tabLabel, symbol: s.symbol,
-            selected: model.screen == s, hint: nil) { model.show(s) }
+            selected: model.screen == s, hint: nil,
+            about: Self.about(s)) { model.show(s) }
     }
 
-    /// The ground the tabs lie on: dark grey in a light window; in a
-    /// dark one a grey just lighter than the tabs (30 of 255) -- a light
-    /// one glared in a dark room.
-    static func ground(_ s: ColorScheme) -> Color {
-        s == .dark ? Color(white: 0.20) : Color(white: 0.34)
+    /// What each screen is for: its tab's tooltip.
+    private static func about(_ s: AppScreen) -> String {
+        switch s {
+        case .editor:
+            String(localized: "Edit: the project itself")
+        case .atlas:
+            String(localized: "Atlas: the project as a graph — what each asset is made from and goes into, generations set up as nodes")
+        case .agent:
+            String(localized: "Agent: ask Valtz's agent, which works on the project with its tools, step by step")
+        case .trainer:
+            String(localized: "Train: teach a model a subject or a style — a LoRA trained from your pictures and clips")
+        case .log:
+            String(localized: "Log: what Valtz and its engine report, to search and copy")
+        }
     }
 
     var body: some View {
-        let top = projectTabs, foot = otherTabs
-        ZStack(alignment: .topLeading) {
-            Self.ground(scheme)
-            // The tabs behind the sheet, then its shadow over them, then
-            // the selected tab over that, joined to the sheet, its shadow
-            // over its neighbours.
-            column(top, foot, front: false)
-            sheetShadow
-            column(top, foot, front: true)
+        GlassEffectContainer(spacing: Self.gap) {
+            VStack(spacing: Self.gap) {
+                ForEach(projectTabs) { tab($0) }
+                Spacer(minLength: 20)
+                ForEach(otherTabs) { tab($0) }
+                settings
+                    .padding(.top, 8)
+            }
+            .padding(.top, Self.top)
+            .padding(.bottom, 12)
         }
         .frame(width: Self.width)
-        .frame(maxHeight: .infinity)
-        // Nothing of the tabs' shadows crosses onto the sheet.
-        .clipped()
-    }
-
-    /// The tabs laid out alike in both layers: the selected one alone in
-    /// front, the rest -- and Settings -- behind.
-    private func column(_ top: [Tab], _ foot: [Tab],
-                        front: Bool) -> some View {
-        VStack(alignment: .leading, spacing: Self.gap) {
-            ForEach(top) { tab($0, front: front) }
-            Spacer(minLength: 20)
-            ForEach(foot) { tab($0, front: front) }
-            settings
-                .opacity(front ? 0 : 1)
-                .allowsHitTesting(!front)
-                .padding(.top, 10)
-        }
-        .padding(.top, Self.top)
-        .padding(.bottom, 12)
-        .padding(.leading, Self.lead)
-        .frame(width: Self.width, alignment: .leading)
         .frame(maxHeight: .infinity, alignment: .top)
+        // The window's own ground: no seam between it and the screen.
+        .background(Color(nsColor: .windowBackgroundColor))
     }
 
-    private func tab(_ t: Tab, front: Bool) -> some View {
-        NavTab(title: t.title, symbol: t.symbol, selected: t.selected,
-               scheme: scheme, action: t.action)
-            .opacity(t.selected == front ? 1 : 0)
-            .allowsHitTesting(t.selected == front)
-            .modifier(HintIf(hint: t.selected == front ? t.hint : nil))
+    private func tab(_ t: Tab) -> some View {
+        NavTab(title: t.title, about: t.about, symbol: t.symbol,
+               selected: t.selected,
+               probed: model.navHoverProbe == t.id, scheme: scheme,
+               action: t.action)
+            .modifier(HintIf(hint: t.hint))
+            // The intro's tour points at a screen's tab: "nav.gen", ...
+            .tourTarget("nav.\(t.id)")
     }
 
-    /// The screen's sheet's shadow along its left edge, on the ground and
-    /// the tabs behind it.
-    private var sheetShadow: some View {
-        HStack(spacing: 0) {
-            Spacer(minLength: 0)
-            LinearGradient(
-                colors: [.black.opacity(0),
-                         .black.opacity(scheme == .dark ? 0.36 : 0.22)],
-                startPoint: .leading, endPoint: .trailing)
-                .frame(width: 14)
-        }
-        .allowsHitTesting(false)
-    }
-
-    /// Settings (⌘,): a round button at the foot, the tabs' colour.
+    /// Settings (⌘,): its gear engraved, a glass circle under the
+    /// pointer.
     private var settings: some View {
         Button { openSettings() } label: {
             Image(systemName: "gearshape")
-                .font(.system(size: 14))
-                .foregroundStyle(.secondary)
-                .frame(width: 30, height: 30)
-                .background(Circle().fill(NavTab.card))
-                .shadow(color: .black.opacity(0.18), radius: 6, y: 3)
+                .font(.system(size: 15.5))
+                .modifier(Engraved(scheme: scheme, on: true))
+                .frame(width: 34, height: 34)
+                .glassEffect(settingsHover
+                             || model.navHoverProbe == "settings"
+                             ? .regular : .identity,
+                             in: Circle())
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .help(String(localized: "Settings"))
+        .help(String(localized: "Settings: models and their downloads, storage, the helper, the fleet and how Valtz runs (⌘,)"))
         .accessibilityLabel(Text("Settings"))
         .shortcutHint("⌘,")
         .tourTarget("nav.settings")
-        // Centred under the tabs' faces.
-        .frame(width: NavTab.width)
+        .onHover { settingsHover = $0 }
+        .animation(.smooth(duration: 0.18), value: settingsHover)
     }
 }
 
@@ -540,105 +537,86 @@ private struct HintIf: ViewModifier {
     }
 }
 
-/// One card tab: its icon over its word, a card lying on its side whose
-/// right end runs under the sheet -- or, selected, joins it.
+/// Engraved in the window: the mark's own colour darkened inside along
+/// its upper edge, a hairline of light under its lower one -- as a
+/// letterpress cut catches the light. Off, the mark in `plain`. (It
+/// sets the colour itself: a style set inside it would win.)
+private struct Engraved: ViewModifier {
+    let scheme: ColorScheme
+    let on: Bool
+    var plain: Color = .primary
+    func body(content: Content) -> some View {
+        if on {
+            let dark = scheme == .dark
+            content
+                .foregroundStyle(Color.primary.opacity(dark ? 0.42 : 0.40)
+                    .shadow(.inner(color: .black.opacity(dark ? 0.85
+                                                              : 0.55),
+                                   radius: 0.5, y: 1)))
+                .shadow(color: .white.opacity(dark ? 0.13 : 0.95),
+                        radius: 0, y: 1)
+        } else {
+            content.foregroundStyle(plain)
+        }
+    }
+}
+
+/// One tab: its icon over its word -- engraved, or, selected or under
+/// the pointer, raised in a glass bubble.
 private struct NavTab: View {
     let title: String   // already localized
+    let about: String   // its tooltip, already localized
     let symbol: String
     let selected: Bool
+    /// Drawn as under the pointer (a snapshot run's).
+    let probed: Bool
     let scheme: ColorScheme
     let action: () -> Void
     @State private var hovering = false
 
     /// Its icon's box, and the room round it -- the same above it, left
     /// and right of it; its word under it, no wider than it.
-    static let icon: CGFloat = 24
-    static let pad: CGFloat = 8
-    /// From its left end to the sheet's edge: the icon and its padding.
+    static let icon: CGFloat = 26.5
+    static let pad: CGFloat = 7
+    /// Its bubble's width: the icon and its padding.
     static let width: CGFloat = icon + 2 * pad
-
-    /// Every tab's colour: the sheet's, the selected one's.
-    static let card = Color(nsColor: .windowBackgroundColor)
+    static let radius: CGFloat = 12
 
     var body: some View {
+        let raised = selected || hovering || probed
         Button(action: action) {
             VStack(spacing: 2) {
                 Image(systemName: symbol)
-                    .font(.system(size: 17))
+                    .font(.system(size: 18.7))
                     .frame(width: Self.icon, height: Self.icon)
-                    .foregroundStyle(selected ? Color.accentColor
-                                              : Color.secondary)
+                    .modifier(Engraved(scheme: scheme, on: !selected,
+                                       plain: .accentColor))
                 Text(verbatim: title)
-                    .font(.system(size: 8.5,
-                                  weight: selected ? .semibold : .regular))
-                    .foregroundStyle(selected ? Color.primary
-                                              : Color.secondary)
+                    .font(.system(size: 9.35,
+                                  weight: selected ? .semibold : .medium))
+                    .modifier(Engraved(scheme: scheme, on: !selected))
                     .lineLimit(1)
-                    // Never wider than the icon: a longer word shrinks.
+                    // Never wider than the bubble: a longer word shrinks.
                     .minimumScaleFactor(0.6)
-                    .frame(width: Self.icon)
+                    .frame(width: Self.width - 4)
             }
             .padding(.top, Self.pad)
             .padding(.bottom, Self.pad - 1)
             .frame(width: Self.width)
-            .background {
-                NavTabShape(radius: NavBar.radius, fillet: NavBar.fillet,
-                            joined: selected)
-                    .fill(Self.card)
-                    .overlay {
-                        if hovering && !selected {
-                            NavTabShape(radius: NavBar.radius,
-                                        fillet: NavBar.fillet, joined: false)
-                                .fill(Color.primary.opacity(0.04))
-                        }
-                    }
-                    .shadow(color: .black.opacity(selected ? 0.30 : 0.14),
-                            radius: selected ? 9 : 6, y: 3)
-            }
-            .contentShape(Rectangle())
+            .glassEffect(raised ? .regular : .identity,
+                         in: RoundedRectangle(cornerRadius: Self.radius,
+                                              style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: Self.radius,
+                                           style: .continuous))
         }
         .buttonStyle(.plain)
-        .help(title)
+        .help(about.isEmpty ? title : about)
         .accessibilityLabel(Text(verbatim: title))
         .accessibilityAddTraits(selected ? [.isSelected, .isButton]
                                          : .isButton)
         .onHover { hovering = $0 }
-        .animation(.smooth(duration: 0.15), value: hovering)
-    }
-}
-
-/// A tab's card: rounded on its left, square where it meets the sheet on
-/// its right -- and, joined, that edge's corners filleted out into the
-/// sheet's edge above and below it, so the tab and the sheet are one.
-struct NavTabShape: Shape {
-    let radius: CGFloat
-    let fillet: CGFloat
-    let joined: Bool
-
-    func path(in r: CGRect) -> Path {
-        var p = Path()
-        let x0 = r.minX, x1 = r.maxX, y0 = r.minY, y1 = r.maxY
-        let f = joined ? fillet : 0
-        p.move(to: CGPoint(x: x1, y: y0 - f))
-        if joined {
-            // Down the sheet's edge, then left along the tab's top: the
-            // turn rounded about a centre outside the tab -- a fillet.
-            p.addArc(tangent1End: CGPoint(x: x1, y: y0),
-                     tangent2End: CGPoint(x: x0, y: y0), radius: f)
-        }
-        p.addArc(tangent1End: CGPoint(x: x0, y: y0),
-                 tangent2End: CGPoint(x: x0, y: y1), radius: radius)
-        p.addArc(tangent1End: CGPoint(x: x0, y: y1),
-                 tangent2End: CGPoint(x: x1, y: y1), radius: radius)
-        if joined {
-            p.addArc(tangent1End: CGPoint(x: x1, y: y1),
-                     tangent2End: CGPoint(x: x1, y: y1 + f), radius: f)
-            p.addLine(to: CGPoint(x: x1, y: y1 + f))
-        } else {
-            p.addLine(to: CGPoint(x: x1, y: y1))
-        }
-        p.closeSubpath()
-        return p
+        .animation(.smooth(duration: 0.18), value: hovering)
+        .animation(.smooth(duration: 0.18), value: selected)
     }
 }
 
@@ -770,8 +748,13 @@ private struct WindowReader: NSViewRepresentable {
 
     func updateNSView(_ v: Probe, context: Context) {}
 
+    /// Behind the whole editor: it takes no click or hover -- AppKit
+    /// handed it every point SwiftUI left unclaimed (the gaps in the
+    /// stage's bar among them).
     final class Probe: NSView {
         var found: ((NSWindow) -> Void)?
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()

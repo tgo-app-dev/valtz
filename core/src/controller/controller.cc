@@ -736,6 +736,11 @@ Controller::shutdown()
   // A working copy with unsaved changes stays, to be resumed -- every
   // one, where they live on between runs (valtzctl).
   for (auto& [id, op] : _projects) {
+    // Its scratch tray emptied (DESIGN §10a Gen), as at any close.
+    if (op.ws) {
+      db::Env::Unjournaled quiet;
+      (void)empty_tray_(op.ws->project(), id);
+    }
     if (op.ws && !_keep_working_copies) {
       (void)op.ws->close(false);
     }
@@ -2823,6 +2828,10 @@ Controller::tuning_context(const models::ModelEntry& m) const
     for (const auto& [k, id] : adapters.items()) {
       const auto* e = id.is_string() ? _catalog.find(id.get<std::string>())
                                      : nullptr;
+      e = e ? version_in_use(*e) : nullptr;
+      if (e) {
+        c.pi_adapter_ids[k] = e->id;
+      }
       if (e && coming_(*e)) {
         c.pi_adapters.insert(k);
       }
@@ -2962,10 +2971,16 @@ Controller::apply_tuning_(project::Recipe& r, const models::ModelEntry& m,
     // pi-H3's adapter, at 1.0 (its overwrites apply whole while it is
     // live), over the PRUNED DiT it was trained on -- recorded by its id
     // (resolved where the job runs, ModelRef::dit), the first here.
+    // The version of its line in use (pi-H3 1.0, 1.5), recorded by
+    // its own id: a rebuild makes that file again.
     const Json pi = jget(vp, "pi_h3", Json::object());
     const std::string key = models::pi_h3_key(t);
-    slots.push_back({jget<std::string>(jget(pi, "adapters", Json::object()),
-                                       key.c_str(), ""), "", 1.0});
+    std::string pid = jget<std::string>(jget(pi, "adapters", Json::object()),
+                                        key.c_str(), "");
+    if (const auto* pe = _catalog.find(pid)) {
+      pid = version_in_use(*pe)->id;
+    }
+    slots.push_back({pid, "", 1.0});
     // With HyperFlow H3 Flash too (BennyDaBall930's pi-H3 Adapter for
     // HyperFlow, its pi-H3 time path): Flash's blocks are the DiT, the
     // pruned DiT their time curve and AdaLN (`curve_model`).
@@ -3724,18 +3739,21 @@ Controller::auto_models() const
 const models::ModelEntry*
 Controller::assistant_model() const
 {
+  // A line of VERSIONS (a GGUF's quantizations) runs the one in use.
   if (!_assistant.empty()) {
     if (const auto* m = _catalog.find(_assistant);
         m && m->role == "assistant") {
-      return m;
+      return m->versions.empty() ? m : version_in_use(*m);
     }
   }
   // Chosen, it runs where it is READY -- what it reads beside it here
   // too (DeepSeek's GGUFs their n-gram table).
   if (!_assistant_choice.empty()) {
-    if (const auto* m = _catalog.find(_assistant_choice);
-        m && m->role == "assistant" && ready_(*m)) {
-      return m;
+    if (const auto* m = _catalog.find(_assistant_choice)) {
+      m = version_in_use(*m);
+      if (m->role == "assistant" && ready_(*m)) {
+        return m;
+      }
     }
   }
   return models::pick_assistant(_catalog, *_store, _hw);
@@ -3747,9 +3765,11 @@ Controller::agent_model() const
   // A helper for this run (VALTZ_ASSISTANT, valtzctl --assistant) is the
   // agent's too: the 9B on a 24 GB Mac whatever is chosen.
   if (_agent && _assistant.empty()) {
-    if (const auto* m = _catalog.find(_agent->model_choice());
-        m && m->role == "assistant" && ready_(*m)) {
-      return m;
+    if (const auto* m = _catalog.find(_agent->model_choice())) {
+      m = version_in_use(*m);
+      if (m->role == "assistant" && ready_(*m)) {
+        return m;
+      }
     }
   }
   return assistant_model();
@@ -6585,6 +6605,10 @@ Controller::close_project(ProjectId id, bool discard)
       (void)cancel(j.id);
     }
   }
+  // The scratch tray (DESIGN §10a Gen) goes with it: what was never
+  // accepted is removed -- never saved, it is lost -- and the accepted
+  // leave the tray.
+  empty_tray_at_close_(id);
   std::unique_ptr<project::Workspace> ws;
   {
     std::lock_guard lk(_projects_mu);
@@ -6712,15 +6736,23 @@ Controller::choose_assistant(const std::string& id)
                         {{"model", m->name}});
     }
   }
+  // A VERSION chosen (a GGUF line's quantization): the line kept, that
+  // version the one in use.
+  std::string line = id;
+  if (const auto* m = id.empty() ? nullptr : _catalog.find(id);
+      m && !m->version_of.empty()) {
+    VALTZ_TRY(set_model_version(m->version_of, m->id));
+    line = m->version_of;
+  }
   const fs::path file = _paths.support / "assistant.json";
   Json j = read_settings(file);
   if (!j.is_object()) {
     j = Json::object();
   }
-  j["model"] = id;
+  j["model"] = line;
   VALTZ_TRY(write_settings(file, j));
-  _assistant_choice = id;
-  post_("assistant.changed", JobId{}, {{"choice", id}});
+  _assistant_choice = line;
+  post_("assistant.changed", JobId{}, {{"choice", line}});
   return ok_status();
 }
 
@@ -6751,6 +6783,92 @@ Controller::set_assistant_context(std::int64_t tokens)
   _assistant_context = tokens;
   post_("assistant.changed", JobId{}, {{"context", tokens}});
   return ok_status();
+}
+
+std::vector<std::string>
+Controller::thinking_levels(const models::ModelEntry& m) const
+{
+  const Json th = jget(jget(m.engine, "vpipe", Json::object()), "thinking",
+                       Json::object());
+  auto levels = jget(th, "levels", std::vector<std::string>{});
+  if (levels.empty()) {
+    levels = {"off", "on"};
+  }
+  return levels;
+}
+
+std::string
+Controller::thinking_of(const models::ModelEntry& m) const
+{
+  const Json set = jget(read_settings(_paths.support / "assistant.json"),
+                        "thinking", Json::object());
+  // A line's versions share one: kept under the line's id.
+  const std::string& key = m.version_of.empty() ? m.id : m.version_of;
+  const auto level = jget<std::string>(
+      set, key.c_str(), jget<std::string>(set, m.id.c_str(), ""));
+  const auto levels = thinking_levels(m);
+  if (std::ranges::find(levels, level) != levels.end()) {
+    return level;
+  }
+  return "off";
+}
+
+Status
+Controller::set_helper_thinking(const std::string& model,
+                                const std::string& level)
+{
+  const auto* m = _catalog.find(model);
+  if (!m) {
+    return make_error(Code::NotFound, msg::kUnknownModel,
+                      {{"model", model}});
+  }
+  const auto levels = thinking_levels(*m);
+  if (std::ranges::find(levels, level) == levels.end()) {
+    std::string list;
+    for (const auto& l : levels) {
+      list += (list.empty() ? "" : ", ") + l;
+    }
+    return make_error(Code::InvalidArgument, std::format(
+        "{} thinks at {}, not {}", m->name, list, level));
+  }
+  const fs::path file = _paths.support / "assistant.json";
+  Json j = read_settings(file);
+  if (!j["thinking"].is_object()) {
+    j["thinking"] = Json::object();
+  }
+  j["thinking"][m->version_of.empty() ? m->id : m->version_of] = level;
+  VALTZ_TRY(write_settings(file, j));
+  post_("assistant.changed", JobId{},
+        {{"thinking", level}, {"model", model}});
+  return ok_status();
+}
+
+void
+Controller::thinking_params_(const models::ModelEntry& m,
+                             Json& params) const
+{
+  const std::string level = thinking_of(m);
+  params["disable_thinking"] = level == "off";
+  params.erase("reasoning_effort");
+  if (level == "low" || level == "medium" || level == "high") {
+    params["reasoning_effort"] = level == "high" ? "xhigh" : level;
+  }
+  // Room for the reasoning, past each reply's own budget (the graph
+  // adds it): the catalog's where it states one (a model that always
+  // reasons), else, thinking on, 8,192 tokens.
+  if (level != "off" && jget(params, "reasoning_tokens", 0) <= 0) {
+    params["reasoning_tokens"] = 8192;
+  }
+  // Thinking, the sampler its makers give for it where it differs
+  // (engine.vpipe.sampling_thinking: Qwen4's temperature 1.0, top-p
+  // 0.95, no presence penalty, against 0.7 / 0.8 / 1.5 without).
+  if (level != "off") {
+    const Json st = jget(jget(m.engine, "vpipe", Json::object()),
+                         "sampling_thinking", Json());
+    if (st.is_object() && !st.empty()) {
+      params["sampling"] = st;
+    }
+  }
 }
 
 Status
@@ -6848,14 +6966,19 @@ Controller::assistants() const
   const auto* pick = models::pick_assistant(_catalog, *_store, _hw);
   const auto* in_use = assistant_model();
   Json list = Json::array();
-  for (const auto* e : _catalog.serving(models::Capability::PromptEnhance)) {
-    if (e->role != "assistant") {
+  for (const auto* listed :
+       _catalog.serving(models::Capability::PromptEnhance)) {
+    // A line of VERSIONS (a GGUF's quantizations) listed once, under its
+    // id, as the version in use -- chosen in Capabilities' pop-up.
+    if (listed->role != "assistant" || !listed->version_of.empty()) {
       continue;
     }
+    const auto* e = listed->versions.empty() ? listed
+                                             : version_in_use(*listed);
     const Json vp = jget(e->engine, "vpipe", Json::object());
     // pick_assistant's measure.
     const bool fits = models::fits_as_assistant(*e, _hw);
-    Json row = {{"id", e->id},
+    Json row = {{"id", listed->id},
                 {"name", e->name},
                 {"state", models::to_str(_store->info(*e).state)},
                 {"fits", fits},
@@ -6878,6 +7001,14 @@ Controller::assistants() const
                                                e->context_bytes_per_token)
                                          : lc.kv_bytes}};
     }
+    // Its thinking: the levels it takes, the one set, whether it reasons
+    // whatever is asked (Inkling 2: "off" its least).
+    row["thinking"] = {
+        {"levels", thinking_levels(*e)},
+        {"level", thinking_of(*e)},
+        {"always", jget(jget(jget(e->engine, "vpipe", Json::object()),
+                             "thinking", Json::object()),
+                        "always", false)}};
     // Its MTP drafter shipped apart (engine.vpipe.mtp_drafter, named to
     // the chat), or a draft head the ENGINE finds by itself beside the
     // checkpoint (engine.vpipe.mtp_head: DeepSeek's GGUF's DSpark, the
@@ -6900,11 +7031,19 @@ Controller::assistants() const
                                              Json::object()),
                                         "held_gb", Json::object())}};
     }
+    // Its versions (the quantizations of a GGUF line), the one in use.
+    if (!listed->versions.empty()) {
+      row["versions"] = model_versions(listed->id);
+      row["version"] = e->version;
+    }
     list.push_back(std::move(row));
   }
+  // A version in use reported as its line: the row it is listed as.
   return {{"choice", _assistant_choice},
           {"auto", pick ? pick->id : std::string()},
-          {"using", in_use ? in_use->id : std::string()},
+          {"using", !in_use ? std::string()
+                    : in_use->version_of.empty() ? in_use->id
+                                                 : in_use->version_of},
           {"keep_loaded", _assistant_keep},
           {"drafter", _assistant_drafter},
           {"drafter_bits", _assistant_drafter_bits},
@@ -7434,7 +7573,10 @@ Controller::chat_spec_(JobId id, std::string text,
   // Without thinking, decoded as the helper is set to.
   spec.params = helper_params_(*m);
   spec.params["text"] = std::move(text);
-  spec.params["disable_thinking"] = true;
+  // Its thinking as Settings › Agentic Helper sets it for the model
+  // (off by default: it answers straight away); what it says after its
+  // reasoning is read (outside_thinking).
+  thinking_params_(*m, spec.params);
   spec.params["max_new_tokens"] = max_new_tokens;
   // Its makers' way: their system message, their sampler, their
   // thinking.
@@ -9460,6 +9602,35 @@ Controller::generate_image(GenerateImageRequest req)
                                         ? one_line(laid)
                                         : one_line(assist::without_markdown(
                                               words)));
+  // A BATCH: one picture an asset, picture i at the seed plus i (vpipe's
+  // seed_sequence "increment"), each said by its output.
+  const int batch = std::clamp(req.batch, 1, 9);
+  if (batch > 1) {
+    if (jget<std::string>(jget(m->engine, "vpipe", Json::object()),
+                          "shape", "") == "h3-image" ||
+        req.tensor_parallel.is_object()) {
+      return make_error(Code::Unsupported, msg::kBatchNotForModel,
+                        {{"model", m->name}});
+    }
+    // Its pictures come back as one job's outputs, any of them stopped
+    // here: never sent to a member, nor split.
+    if (req.run_on == "split" || req.run_on.starts_with("member:")) {
+      return make_error(Code::Unsupported, msg::kBatchHereOnly);
+    }
+    r.params["output"] = "picture-0";
+    // How many it was asked for: each picture's share of the time the
+    // batch took (the Gen tray's label).
+    r.params["batch_size"] = batch;
+    r.params["batch_seeds"] =
+        req.batch_seeds == "random" ? "random" : "increment";
+    r.params["batch_mode"] =
+        req.batch_mode == "serial" ? "serial" : "parallel";
+    // Made here: its pictures come back as one job's outputs.
+    if (req.run_on.empty()) {
+      req.run_on = "here";
+    }
+  }
+  const std::string base_name = name;
   VALTZ_ASSIGN(project::Asset a,
                p->define_derived(std::move(name), project::AssetKind::Image,
                                  r, 48, req.name.empty()));
@@ -9467,7 +9638,25 @@ Controller::generate_image(GenerateImageRequest req)
                                     {"asset", a.id},
                                     {"reason", "defined"}});
   note_run_on_(a.id, req.run_on);
-  VALTZ_ASSIGN(JobId job, submit_build_(req.project, a.id, a.name));
+  VALTZ_TRY(scratch_made_(*p, req.project, a.id, pin.asset, req.scratch));
+  std::vector<std::pair<std::string, AssetId>> companions;
+  const std::int64_t seed0 = jget<std::int64_t>(r.params, "seed", 0);
+  for (int i = 1; i < batch; ++i) {
+    project::Recipe ri = r;
+    ri.params["seed"] = seed0 + i;
+    ri.params["output"] = std::format("picture-{}", i);
+    VALTZ_ASSIGN(project::Asset c,
+                 p->define_derived(base_name, project::AssetKind::Image,
+                                   std::move(ri), 48, req.name.empty()));
+    post_("assets.changed", JobId{}, {{"project", req.project},
+                                      {"asset", c.id},
+                                      {"reason", "defined"}});
+    VALTZ_TRY(scratch_made_(*p, req.project, c.id, pin.asset,
+                            req.scratch));
+    companions.emplace_back(std::format("picture-{}", i), c.id);
+  }
+  VALTZ_ASSIGN(JobId job, submit_build_(req.project, a.id, a.name,
+                                        std::move(companions)));
   // Recorded as a node that ran, to be recalled and made again from the
   // Atlas: its pictures in the row's order -- the one edited named, the
   // whole row where it holds more than them -- and what else it asked.
@@ -9964,6 +10153,7 @@ Controller::generate_video(GenerateVideoRequest req)
                                     {"asset", a.id},
                                     {"reason", "defined"}});
   note_run_on_(a.id, req.run_on);
+  VALTZ_TRY(scratch_made_(*p, req.project, a.id, pin.asset, req.scratch));
   VALTZ_ASSIGN(JobId job, submit_build_(req.project, a.id, a.name, {},
                                         std::nullopt, rewrite));
   // Recorded as a node that ran (as a picture's): its keyframes or its
@@ -10815,7 +11005,11 @@ Controller::upscaler_runs_(const models::ModelEntry& e) const
       jget(jget(e.engine, "vpipe", Json::object()), "upscale",
            Json::object()),
       "kind", "");
-  return kind != "relayvsr" || _engine->supports(engine::kOpUpscaleRelay);
+  if (kind == "relayvsr") {
+    return _engine->supports(engine::kOpUpscaleRelay);
+  }
+  return kind != "kandinsky" ||
+         _engine->supports(engine::kOpUpscaleKandinsky);
 }
 
 const models::ModelEntry*
@@ -11357,8 +11551,12 @@ Result<Controller::AssetOpResult>
 Controller::upscale_(const AssetOpRequest& req, project::Project& p,
                      const project::Asset& comp)
 {
+  // On the ASSET itself (the Gen stage's Super Resolution): a picture or
+  // a clip with no layers, made at option `scale` times its size, whole,
+  // its result beside it -- no layer to show it.
+  const bool whole = comp.layers.empty() && req.options.contains("scale");
   VALTZ_TRY(unlocked_(comp, req.layer));
-  if (comp.layers.empty()) {
+  if (comp.layers.empty() && !whole) {
     return make_error(Code::InvalidArgument, msg::kNotComposition,
                       {{"name", comp.name}});
   }
@@ -11368,10 +11566,12 @@ Controller::upscale_(const AssetOpRequest& req, project::Project& p,
       layer = &l;
     }
   }
-  if (!layer || !layer->source) {
+  if (!whole && (!layer || !layer->source)) {
     return make_error(Code::InvalidArgument, "no such layer");
   }
-  VALTZ_ASSIGN(project::Asset src, p.asset(*layer->source));
+  VALTZ_ASSIGN(project::Asset src,
+               whole ? Result<project::Asset>(comp)
+                     : p.asset(*layer->source));
   // A composition is many things drawn: flat first (flatten_layer).
   if (src.cls == project::AssetClass::Composition ||
       src.cls == project::AssetClass::Still ||
@@ -11386,17 +11586,20 @@ Controller::upscale_(const AssetOpRequest& req, project::Project& p,
   const auto need = clip ? models::Capability::UpscaleVideo
                          : models::Capability::UpscaleImage;
   VALTZ_ASSIGN(project::AssetVersion v, p.version(src.id));
-  // One size: the crop's one key (or none: nothing to upscale).
-  const media::KeyedCrop keys = crop_keys_of(comp, req.layer);
+  // One size: the crop's one key (or none: nothing to upscale) -- or,
+  // whole, the scale asked for.
+  const media::KeyedCrop keys =
+      whole ? media::KeyedCrop{} : crop_keys_of(comp, req.layer);
   if (keys.place.keys.size() > 1) {
     return make_error(Code::InvalidArgument, msg::kUpscaleKeyed,
                       {{"name", src.name}});
   }
   const media::Crop c = keys.place.at(0);
   const media::PixelSize from{v.info.frame.width, v.info.frame.height};
+  const double asked = std::clamp(jget(req.options, "scale", 1.0), 1.0, 8.0);
   // Its size either way: a flip is not a scale.
-  const double sx = std::max(1.0, std::abs(c.scale_x));
-  const double sy = std::max(1.0, std::abs(c.scale_y));
+  const double sx = whole ? asked : std::max(1.0, std::abs(c.scale_x));
+  const double sy = whole ? asked : std::max(1.0, std::abs(c.scale_y));
   if ((sx <= 1.0 && sy <= 1.0) || from.width <= 0 || from.height <= 0) {
     return make_error(Code::InvalidArgument, msg::kUpscaleNotScaled,
                       {{"name", src.name}});
@@ -11416,7 +11619,9 @@ Controller::upscale_(const AssetOpRequest& req, project::Project& p,
   }
   // Its span: the layer's marks (at their own rate), else the whole clip.
   const Rational own = v.info.frame_rate;
-  const Rational marks = layer->time.rate;
+  const project::LayerTime time = whole ? project::LayerTime{}
+                                        : layer->time;
+  const Rational marks = time.rate;
   auto in_source = [&](std::int64_t f) {
     if (f < 0 || marks.num <= 0 || own.num <= 0 || marks == own) {
       return f;
@@ -11425,8 +11630,8 @@ Controller::upscale_(const AssetOpRequest& req, project::Project& p,
         f * own.to_double() / marks.to_double()));
   };
   const std::int64_t first =
-      std::max<std::int64_t>(0, in_source(layer->time.in));
-  const std::int64_t out = in_source(layer->time.out);
+      std::max<std::int64_t>(0, in_source(time.in));
+  const std::int64_t out = in_source(time.out);
   const std::int64_t last = out >= first ? out : v.info.frame_count - 1;
   const std::int64_t count = std::max<std::int64_t>(1, last - first + 1);
   const Json up = jget(jget(m->engine, "vpipe", Json::object()), "upscale",
@@ -11468,7 +11673,7 @@ Controller::upscale_(const AssetOpRequest& req, project::Project& p,
     auto grid = [&](int v) {
       return std::max(32, static_cast<int>(std::lround(v * k / 32)) * 32);
     };
-    const std::string asked = jget<std::string>(req.options, "prompt", "");
+    const std::string words = jget<std::string>(req.options, "prompt", "");
     r.op = std::string(engine::kOpUpscaleVideo);
     r.params = {{"width", to.width},
                 {"height", to.height},
@@ -11477,8 +11682,8 @@ Controller::upscale_(const AssetOpRequest& req, project::Project& p,
                 {"first", first},
                 {"count", count},
                 {"seed", seed},
-                {"prompt", !asked.empty()
-                               ? asked
+                {"prompt", !words.empty()
+                               ? words
                                : clip_words_(p, src, kRegenerateWords)},
                 {"regenerate", m->id},
                 {"base", jget<std::string>(regen, "base", "")},
@@ -11515,11 +11720,14 @@ Controller::upscale_(const AssetOpRequest& req, project::Project& p,
                   clip ? project::AssetKind::Video
                        : project::AssetKind::Image,
                   std::move(r), ""});
-  // Its layer, to show it once it is made (apply_upscale_).
+  // Its layer, to show it once it is made (apply_upscale_); whole, none.
   const UpscaleTarget target{req.asset, req.layer, from, to};
   return make_from_(
       req.project, p, src, std::move(made), false,
       [&](const std::vector<AssetId>& ids) {
+        if (whole) {
+          return;
+        }
         std::lock_guard lk(_upscale_mu);
         _upscale_targets[ids.front()] = target;
       },
@@ -11539,8 +11747,13 @@ Result<Controller::AssetOpResult>
 Controller::interpolate_(const AssetOpRequest& req, project::Project& p,
                          const project::Asset& comp)
 {
+  // On the CLIP itself (the Gen stage's Interpolate): a clip with no
+  // layers made at option `fps` -- twice its own rate where none is
+  // asked -- whole, its result beside it.
+  const bool whole = comp.layers.empty() &&
+                     comp.kind == project::AssetKind::Video;
   VALTZ_TRY(unlocked_(comp, req.layer));
-  if (comp.layers.empty()) {
+  if (comp.layers.empty() && !whole) {
     return make_error(Code::InvalidArgument, msg::kNotComposition,
                       {{"name", comp.name}});
   }
@@ -11550,10 +11763,12 @@ Controller::interpolate_(const AssetOpRequest& req, project::Project& p,
       layer = &l;
     }
   }
-  if (!layer || !layer->source) {
+  if (!whole && (!layer || !layer->source)) {
     return make_error(Code::InvalidArgument, "no such layer");
   }
-  VALTZ_ASSIGN(project::Asset src, p.asset(*layer->source));
+  VALTZ_ASSIGN(project::Asset src,
+               whole ? Result<project::Asset>(comp)
+                     : p.asset(*layer->source));
   if (src.cls == project::AssetClass::Composition ||
       src.cls == project::AssetClass::Still) {
     return make_error(Code::InvalidArgument, msg::kInterpolateFlattenFirst,
@@ -11565,8 +11780,12 @@ Controller::interpolate_(const AssetOpRequest& req, project::Project& p,
   VALTZ_ASSIGN(project::AssetVersion v, p.version(src.id));
   const Rational own = v.info.frame_rate.num > 0 ? v.info.frame_rate
                                                  : Rational{24, 1};
-  // The rate it is shown at: the timeline's over its slowest speed.
+  // The rate it is shown at: the timeline's over its slowest speed --
+  // whole, twice its own.
   double fps = jget(req.options, "fps", 0.0);
+  if (fps <= 0 && whole) {
+    fps = 2 * own.to_double();
+  }
   if (fps <= 0) {
     const double tl = rate_of_(p, comp).to_double();
     double slowest = 1.0;
@@ -11590,7 +11809,9 @@ Controller::interpolate_(const AssetOpRequest& req, project::Project& p,
     return make_error(Code::NotFound, msg::kNoInterpolator);
   }
   // Its span: the layer's marks (at their own rate), else the whole clip.
-  const Rational marks = layer->time.rate;
+  const project::LayerTime time = whole ? project::LayerTime{}
+                                        : layer->time;
+  const Rational marks = time.rate;
   auto in_source = [&](std::int64_t f) {
     if (f < 0 || marks.num <= 0 || marks == own) {
       return f;
@@ -11599,8 +11820,8 @@ Controller::interpolate_(const AssetOpRequest& req, project::Project& p,
         f * own.to_double() / marks.to_double()));
   };
   const std::int64_t first =
-      std::max<std::int64_t>(0, in_source(layer->time.in));
-  const std::int64_t out = in_source(layer->time.out);
+      std::max<std::int64_t>(0, in_source(time.in));
+  const std::int64_t out = in_source(time.out);
   const std::int64_t last = out >= first ? out : v.info.frame_count - 1;
   const std::int64_t count = std::max<std::int64_t>(1, last - first + 1);
   project::Recipe r;
@@ -11619,11 +11840,14 @@ Controller::interpolate_(const AssetOpRequest& req, project::Project& p,
   made.push_back({std::format("{} {:g} fps", src.name, fps),
                   project::AssetKind::Video, std::move(r), ""});
   // Its layer, to show it once it is made -- as an upscale's, the same
-  // size: its look unchanged (apply_upscale_).
+  // size: its look unchanged (apply_upscale_); whole, none.
   const UpscaleTarget target{req.asset, req.layer, size, size};
   return make_from_(
       req.project, p, src, std::move(made), false,
       [&](const std::vector<AssetId>& ids) {
+        if (whole) {
+          return;
+        }
         std::lock_guard lk(_upscale_mu);
         _upscale_targets[ids.front()] = target;
       },
@@ -11954,6 +12178,7 @@ Controller::generate_audio(GenerateAudioRequest req)
                                     {"asset", a.id},
                                     {"reason", "defined"}});
   note_run_on_(a.id, req.run_on);
+  VALTZ_TRY(scratch_made_(*p, req.project, a.id, pin.asset, req.scratch));
   VALTZ_ASSIGN(JobId job, submit_build_(req.project, a.id, a.name));
   record(job, pin, *m);
   // Named after its prompt: the micro agent's short name (DESIGN §9c).
@@ -12058,6 +12283,7 @@ Controller::generate_speech_(GenerateAudioRequest& req,
                                     {"asset", a.id},
                                     {"reason", "defined"}});
   note_run_on_(a.id, req.run_on);
+  VALTZ_TRY(scratch_made_(p, req.project, a.id, prompt.asset, req.scratch));
   VALTZ_ASSIGN(JobId job, submit_build_(req.project, a.id, a.name));
   // Named after its prompt: the micro agent's short name (DESIGN §9c).
   if (req.name.empty()) {
@@ -12168,6 +12394,7 @@ Controller::drama_speech_(GenerateAudioRequest& req,
                                     {"asset", a.id},
                                     {"reason", "defined"}});
   note_run_on_(a.id, req.run_on);
+  VALTZ_TRY(scratch_made_(p, req.project, a.id, prompt.asset, req.scratch));
   VALTZ_ASSIGN(JobId job, submit_build_(req.project, a.id, a.name));
   // Named after its prompt: the micro agent's short name (DESIGN §9c).
   if (req.name.empty()) {
@@ -12922,6 +13149,14 @@ Controller::submit_build_(
   spec.model = ref;
   spec.params = r.params;
   spec.params.update(helpers);
+  // A BATCH's pictures, its companions "picture-<i>": made by one
+  // generate-image, together -- an asset made again alone is one picture.
+  if (!companions.empty() &&
+      std::ranges::all_of(companions, [](const auto& c) {
+        return c.first.starts_with("picture-");
+      })) {
+    spec.params["batch_size"] = static_cast<int>(companions.size()) + 1;
+  }
   spec.output_dir = p->blobs().tmp_dir();
   project::BlobRef rendered_base;
   for (const auto& in : inputs) {
@@ -13103,6 +13338,21 @@ Controller::submit_build_(
   engine::JobSink sink = [this](const engine::JobEvent& ev) {
     on_build_event_(ev);
   };
+  // Past here the job is LISTED (its task, its tile): a refusal ends it
+  // as a FAILURE, said through its events as one mid-run is -- never an
+  // error returned that the record outlives. A split asked for whose
+  // member lacked a model left a task "Queued" for good, in no engine
+  // queue and no split: no Stop reached it, nothing removed it.
+  const auto refused = [this, id = rec.id](const Error& e) -> JobId {
+    engine::JobEvent ev;
+    ev.job = id;
+    ev.kind = engine::JobEventKind::Failed;
+    ev.error = e.code;
+    ev.text = e.message;
+    ev.data = message_fields(e);
+    on_build_event_(ev);
+    return id;
+  };
   if (!awaits.empty()) {
     std::string names;
     for (const auto& id : awaits) {
@@ -13148,18 +13398,21 @@ Controller::submit_build_(
   if (here.ok() && awaits.empty() && !fleet_only && !run_here) {
     auto plan = split_plan_(r, spec.model, carried, rec.id);
     if (plan.ok()) {
-      VALTZ_TRY(run_split_(std::move(*plan), std::move(spec), r, rec.title,
-                           std::move(sink)));
+      if (Status st = run_split_(std::move(*plan), std::move(spec), r,
+                                 rec.title, std::move(sink));
+          !st.ok()) {
+        return refused(st.error());
+      }
       return rec.id;
     }
     // Asked to split: why not, said -- not made whole.
     if (run_split) {
       const auto* sm = _catalog.find(r.model);
       if (plan.error().code == Code::Unsupported) {
-        return plan.error();
+        return refused(plan.error());
       }
-      return make_error(Code::Unsupported, msg::kRunOnNoSplit,
-                        {{"model", sm ? sm->name : r.model}});
+      return refused(make_error(Code::Unsupported, msg::kRunOnNoSplit,
+                                {{"model", sm ? sm->name : r.model}}));
     }
     if (plan.error().code == Code::Unsupported) {
       VALTZ_LOG_INFO("fleet", "{}: not split -- {}", rec.title,
@@ -13170,7 +13423,10 @@ Controller::submit_build_(
     }
   }
   if (members.empty()) {
-    VALTZ_TRY(_engine->submit(std::move(spec), std::move(sink)));
+    if (Status st = _engine->submit(std::move(spec), std::move(sink));
+        !st.ok()) {
+      return refused(st.error());
+    }
     return rec.id;
   }
   fleet::Offer offer{spec.id, r.op, r.model, rec.title, r.params,
@@ -13197,8 +13453,11 @@ Controller::submit_build_(
   if (here.ok() && !fleet_only) {
     local = std::move(spec);
   }
-  VALTZ_TRY(run_remote_(std::move(members), std::move(offer), out,
-                        std::move(local), std::move(sink)));
+  if (Status st = run_remote_(std::move(members), std::move(offer), out,
+                              std::move(local), std::move(sink));
+      !st.ok()) {
+    return refused(st.error());
+  }
   return rec.id;
 }
 
@@ -13531,6 +13790,12 @@ Controller::on_build_event_(const engine::JobEvent& ev)
     break;
   case engine::JobEventKind::Progress:
   case engine::JobEventKind::Preview: {
+    // A batch of random seeds: what vpipe drew, asked once it denoises
+    // (its stage takes commands from then on).
+    if (ev.kind == engine::JobEventKind::Preview ||
+        jget<std::string>(ev.data, "phase", "") == engine::kPhaseDenoise) {
+      ask_batch_seeds_(ev.job);
+    }
     _jobs.update(ev.job, [&](JobRecord& r) {
       if (ev.progress >= 0) {
         r.progress = ev.progress;
@@ -13543,7 +13808,8 @@ Controller::on_build_event_(const engine::JobEvent& ev)
       // draft says so -- an export's frame and phase; a refined clip's
       // refine steps (after the preview's own).
       for (const char* k : {"frames", "fps", "frame", "phase", "draft",
-                            "refine_steps"}) {
+                            "refine_steps", "mosaic", "batch_index",
+                            "batch_size"}) {
         if (ev.data.is_object() && ev.data.contains(k)) {
           d[k] = ev.data[k];
         }
@@ -13578,6 +13844,34 @@ Controller::on_build_event_(const engine::JobEvent& ev)
       // Its request was undone while it ran: nothing to commit it to.
       VALTZ_LOG_INFO("build", "job {}: withdrawn, its result dropped",
                      ev.job.str());
+      break;
+    }
+    // A batch's picture at a seed vpipe drew: that seed its recipe's.
+    if (auto seed = batch_seed_(ev.job,
+                                jget<std::string>(ev.data, "output", ""))) {
+      const auto out = jget<std::string>(ev.data, "output", "");
+      AssetId id = jget<std::string>(rec->recipe.params, "output", "") == out
+                       ? rec->asset : AssetId{};
+      for (const auto& [name, cid] : rec->companions) {
+        if (name == out) {
+          id = cid;
+        }
+      }
+      if (auto a = id.is_nil() ? Result<project::Asset>(
+                                     make_error(Code::NotFound, ""))
+                               : p->asset(id);
+          a.ok()) {
+        if (auto r = p->recipe(a->recipe); r.ok()) {
+          r->params["seed"] = *seed;
+          (void)p->set_recipe(id, *r);
+        }
+      }
+    }
+    // A batch's picture stopped while it was made: vpipe's all-zero
+    // stand-in, dropped -- its asset goes as the job ends.
+    if (batch_stopped_(ev.job, jget<std::string>(ev.data, "output", ""))) {
+      std::error_code ec;
+      fs::remove(ev.output, ec);
       break;
     }
     // A job that makes several assets (a separation's sources): the one
@@ -13674,6 +13968,7 @@ Controller::on_build_event_(const engine::JobEvent& ev)
     break;
   }
   case engine::JobEventKind::Finished: {
+    drop_unmade_batch_(ev.job);
     auto rec = _jobs.get(ev.job);
     if (withdrawn_(ev.job)) {
       // Done before the cancel reached it: as far as anyone asked, it
@@ -13688,9 +13983,17 @@ Controller::on_build_event_(const engine::JobEvent& ev)
       d = {{"project", rec->project}, {"asset", rec->asset}};
       // Every asset it made, its own first.
       if (!rec->companions.empty()) {
-        Json all = Json::array({rec->asset.str()});
+        // Those made: a batch's stopped pictures are gone.
+        project::Project* p = project(rec->project);
+        Json all = Json::array();
+        auto made = [&](AssetId id) { return p && p->asset(id).ok(); };
+        if (made(rec->asset)) {
+          all.push_back(rec->asset.str());
+        }
         for (const auto& c : rec->companions) {
-          all.push_back(c.second.str());
+          if (made(c.second)) {
+            all.push_back(c.second.str());
+          }
         }
         d["assets"] = std::move(all);
       }

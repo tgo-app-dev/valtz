@@ -1324,7 +1324,7 @@ Controller::run_split_(SplitPlan plan, engine::JobSpec spec,
         member = m;
       }
     }
-    auto after = [s, send, unsplit, offer,
+    auto after = [this, s, send, unsplit, offer,
                   id = plan.member](Status st) mutable {
       {
         std::lock_guard lk(s->mu);
@@ -1338,6 +1338,29 @@ Controller::run_split_(SplitPlan plan, engine::JobSpec spec,
         if (st.ok()) {
           return;
         }
+      }
+      // Its push STOPPED (Stop while its weights went, which reaches the
+      // push alone): the job stopped -- not made whole here.
+      if (st.error().code == Code::Cancelled) {
+        {
+          std::lock_guard lk(s->mu);
+          if (s->ended) {
+            return;
+          }
+          s->ended = true;
+          s->cancelled = true;
+          s->whole.reset();
+          s->local.reset();
+        }
+        {
+          std::lock_guard g(_splits_mu);
+          _splits.erase(s->id);
+        }
+        engine::JobEvent c;
+        c.job = s->id;
+        c.kind = engine::JobEventKind::Cancelled;
+        s->sink(c);
+        return;
       }
       VALTZ_LOG_INFO("fleet", "{}: its weights not sent to {}: {}",
                      s->title, s->name, st.error().message);

@@ -262,7 +262,7 @@ extension AppModel {
     /// Its switch is offered beside the prompt.
     /// Not while VIEW ONLY: its wish kept for after (setViewOnly).
     var timelineAvailable: Bool {
-        !promptImmersive && !viewOnly
+        !promptImmersive && !viewOnly && !genMode
             // A voice-over's take: its card, and Stop, stay in sight.
             && !voiceOverRecording
     }

@@ -95,6 +95,7 @@ set(VALTZ_CORE_SOURCES
   src/controller/asset-ops.cc
   src/controller/atlas.cc
   src/controller/compositions.cc
+  src/controller/scratch.cc
   src/controller/valtz-mark.cc
   src/controller/procedural.cc
   src/controller/split.cc

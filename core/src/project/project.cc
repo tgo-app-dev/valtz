@@ -1402,12 +1402,35 @@ Project::remove_asset(AssetId id)
 Result<std::set<std::string>>
 Project::held_blobs() const
 {
+  return held_blobs(std::set<AssetId>{});
+}
+
+Result<std::set<AssetId>>
+Project::scratch_assets() const
+{
+  VALTZ_ASSIGN(auto all, assets());
+  std::set<AssetId> out;
+  for (const auto& a : all) {
+    if (std::ranges::find(a.tags, std::string(kScratchTag)) !=
+        a.tags.end()) {
+      out.insert(a.id);
+    }
+  }
+  return out;
+}
+
+Result<std::set<std::string>>
+Project::held_blobs(const std::set<AssetId>& skip) const
+{
   std::set<std::string> held;
   VALTZ_TRY(_env->read([&](db::Txn& txn) -> Status {
     VALTZ_TRY(db::for_each_prefix(txn, _db.versions, {},
         [&](const db::Cursor::Entry& e) {
           if (auto j = from_cbor(e.value); j.ok()) {
             const AssetVersion v = j->get<AssetVersion>();
+            if (skip.contains(v.asset)) {
+              return true;
+            }
             if (!v.blob.empty()) {
               held.insert(v.blob.hash.hex());
             }
@@ -1427,7 +1450,11 @@ Project::held_blobs() const
     VALTZ_TRY(db::for_each_prefix(txn, _db.history, {},
         [&](const db::Cursor::Entry& e) {
           if (auto j = from_cbor(e.value); j.ok()) {
-            if (const auto b = j->get<HistoryEntry>().picture; !b.empty()) {
+            const HistoryEntry h = j->get<HistoryEntry>();
+            if (skip.contains(h.asset) || skip.contains(h.generation)) {
+              return true;
+            }
+            if (const auto b = h.picture; !b.empty()) {
               held.insert(b.hash.hex());
             }
           }
@@ -1437,6 +1464,9 @@ Project::held_blobs() const
         [&](const db::Cursor::Entry& e) {
           if (auto j = from_cbor(e.value); j.ok()) {
             const Asset a = j->get<Asset>();
+            if (skip.contains(a.id)) {
+              return true;
+            }
             // A markup ASSET's painting (since 2026-10-04), and a layer's
             // from before -- and its LIFTED drawings' pictures (objects of
             // kind "drawing", 2026-10-13): Save and the working copy's

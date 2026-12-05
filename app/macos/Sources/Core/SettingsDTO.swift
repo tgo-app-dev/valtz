@@ -535,6 +535,16 @@ struct HelperList: Decodable, Sendable {
         /// Its context: its own, what this Mac's memory holds of it
         /// (Auto), and what it is given; installed only.
         var context: Context?
+        /// How it thinks for Enhance and the agent: the levels it takes
+        /// ("off", "on", "low", "medium", "high"), the one set, and
+        /// whether it reasons whatever is asked (Inkling 2).
+        var thinking: Thinking?
+    }
+
+    struct Thinking: Decodable, Sendable, Equatable {
+        var levels: [String]
+        var level: String
+        var always: Bool
     }
 
     struct Context: Decodable, Sendable, Equatable {

@@ -420,6 +420,13 @@ Core::choose_assistant(const std::string& request_json)
         return st.ok() ? ok() : err(st.error());
       }
     }
+    // A helper's thinking ("thinking": level, "thinking_model": its id).
+    if (j->contains("thinking")) {
+      auto st = _impl->ctl->set_helper_thinking(
+          jget<std::string>(*j, "thinking_model", ""),
+          jget<std::string>(*j, "thinking", "off"));
+      return st.ok() ? ok() : err(st.error());
+    }
     if (j->contains("video_every")) {
       auto st = _impl->ctl->set_video_every(jget(*j, "video_every", 0.0));
       if (!st.ok() || (!j->contains("model") &&
@@ -1645,6 +1652,23 @@ Core::asset_op(const std::string& request_json)
                           {"asset", r->enhanced.str()}})
                     : err(r.error());
     }
+    // Pictures of a running BATCH stopped: {"job", "images": [i, ...]} --
+    // the batch's state back.
+    if (op == "stop-batch") {
+      auto job = parse_id<JobId>(jget<std::string>(*j, "job", ""));
+      if (!job.ok()) {
+        return err(job.error());
+      }
+      auto r = c.stop_batch_pictures(
+          *job, jget(*j, "images", std::vector<int>{}));
+      return r.ok() ? ok(std::move(*r)) : err(r.error());
+    }
+    // The SCRATCH TRAY (DESIGN §10a Gen) cleared: what was never accepted
+    // removed, the accepted leaving it -- {"removed": n}.
+    if (op == "clear-scratch") {
+      auto r = c.clear_scratch_tray(*pid);
+      return r.ok() ? ok({{"removed", *r}}) : err(r.error());
+    }
     auto aid = asset("asset");
     if (!aid.ok()) {
       return err(aid.error());
@@ -1652,6 +1676,19 @@ Core::asset_op(const std::string& request_json)
     if (op == "move" || op == "remove") {
       auto st = op == "move" ? c.move_asset(*pid, *aid, folder)
                              : c.remove_asset(*pid, *aid);
+      return st.ok() ? ok() : err(st.error());
+    }
+    if (op == "drop-scratch") {
+      auto st = c.drop_scratch(*pid, *aid);
+      return st.ok() ? ok() : err(st.error());
+    }
+    if (op == "mark-scratch") {
+      auto st = c.mark_scratch(*pid, *aid, jget(*j, "tray", false));
+      return st.ok() ? ok() : err(st.error());
+    }
+    // A scratch result ACCEPTED: it and its chain the project's.
+    if (op == "accept-scratch") {
+      auto st = c.accept_scratch(*pid, *aid);
       return st.ok() ? ok() : err(st.error());
     }
     if (op == "rename") {
@@ -1878,6 +1915,10 @@ Core::generate_image(const std::string& request_json)
     GenerateImageRequest req;
     req.project = *pid;
     req.run_on = jget<std::string>(*j, "run_on", "");
+    req.scratch = jget(*j, "scratch", false);
+    req.batch = std::clamp(jget(*j, "batch", 1), 1, 9);
+    req.batch_seeds = jget<std::string>(*j, "batch_seeds", "increment");
+    req.batch_mode = jget<std::string>(*j, "batch_mode", "parallel");
     req.prompt = jget<std::string>(*j, "prompt", "");
     req.negative = jget<std::string>(*j, "negative", "");
     req.model = jget<std::string>(*j, "model", "");
@@ -1927,6 +1968,7 @@ Core::generate_video(const std::string& request_json)
     GenerateVideoRequest req;
     req.project = *pid;
     req.run_on = jget<std::string>(*j, "run_on", "");
+    req.scratch = jget(*j, "scratch", false);
     req.prompt = jget<std::string>(*j, "prompt", "");
     req.model = jget<std::string>(*j, "model", "");
     req.name = jget<std::string>(*j, "name", "");
@@ -2049,6 +2091,7 @@ Core::generate_audio(const std::string& request_json)
     GenerateAudioRequest req;
     req.project = *pid;
     req.run_on = jget<std::string>(*j, "run_on", "");
+    req.scratch = jget(*j, "scratch", false);
     req.prompt = jget<std::string>(*j, "prompt", "");
     req.lyrics = jget<std::string>(*j, "lyrics", "");
     req.model = jget<std::string>(*j, "model", "");

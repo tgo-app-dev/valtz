@@ -337,6 +337,13 @@ public:
   // The blobs the records hold: versions', history states', markup
   // rasters' (by hash).
   Result<std::set<std::string>> held_blobs() const;
+  // The same, leaving out what `skip`'s assets alone hold: what a Save
+  // writes when the scratch tray's are not saved.
+  Result<std::set<std::string>>
+  held_blobs(const std::set<AssetId>& skip) const;
+  // The SCRATCH TRAY's (DESIGN §10a Gen; tag kScratchTag): made on the
+  // Gen screen and not accepted -- in the working copy, never saved.
+  Result<std::set<AssetId>> scratch_assets() const;
   // The undo table's handle, and the journaled tables' (undo.h).
   db::Env& env() noexcept { return *_env; }
   db::Dbi undo_table() const noexcept { return _db.undo; }

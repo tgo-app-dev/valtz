@@ -1104,6 +1104,9 @@ final class AppModel: TuningHost {
     var startupError: String?
 
     // Navigation
+    /// The navigation bar's tab drawn as under the pointer, by a snapshot
+    /// run (TASKS `navhover:`): its tab id, or "settings".
+    var navHoverProbe: String?
     /// The NAVIGATION BAR along the window's left (NavBar), its screens as
     /// card tabs: shown unless ☰ in the title bar hid it -- remembered
     /// between launches; a first launch of a version that has it shows it
@@ -1183,6 +1186,72 @@ final class AppModel: TuningHost {
     /// pages -- still work. Leaving it puts back what was open
     /// (setViewOnly).
     private(set) var viewOnly = false
+    /// THE GEN SCREEN (DESIGN §10a Gen; Simple/GenMode.swift): the editor
+    /// for making -- the same prompt box and generation card, no other
+    /// card, the Video, Image and Audio targets alone; the SCRATCH TRAY
+    /// and the Asset Library in the inspector's place; a stage of several
+    /// pictures and clips at once. What is made there is the tray's, no
+    /// part of the project until accepted.
+    var genMode = false
+    /// What the Gen stage shows, in order: assets of the tray or the
+    /// library, sent there.
+    var genStage: [String] = []
+    /// Which of the two panels lies in front: the tray, or the library.
+    var genShelf: GenShelf = .tray
+    /// How each panel is sorted (its menu); not kept between launches.
+    var traySort = GenSort()
+    var librarySort = GenSort()
+    /// Two pictures on the Gen stage compared (the title bar's Compare),
+    /// shown as the editor's compare shows A and B: its canvas, its bar
+    /// of modes (genViewer).
+    var genCompare = false
+    var genViewer = ViewerState()
+    /// Super Resolution's popover open, under the stage's one item.
+    var genResolveOpen = false
+    /// The Gen stage's ZOOM, where one picture or clip is on it or two are
+    /// compared: device pixels per image pixel, nil while it fits (as the
+    /// editor's stage counts it); `genPan` the picture's middle off the
+    /// room's, in points; `genFitZoom` what fitting is now, the view's.
+    var genZoom: CGFloat?
+    var genPan: CGSize = .zero
+    var genFitZoom: CGFloat = 1
+    /// The room the zoomed picture lies in, the view's (points), and the
+    /// screen's pixels per point.
+    @ObservationIgnored var genRoom: CGSize = .zero
+    @ObservationIgnored var genRoomFrame: CGRect = .zero
+    @ObservationIgnored var genBacking: CGFloat = 2
+    /// The one picture marked up (the title bar's Markup on the Gen
+    /// stage): its edited copy, a scratch composition the stage's markup
+    /// draws on, and the picture it copies -- made a flat picture of the
+    /// tray as the markup is put away.
+    var genMarkupCopy: String?
+    var genMarkupSource: String?
+    /// The Gen stage's clips and sounds, played in step.
+    let genPlayback = GenPlayback()
+    /// A snapshot run's tile with its capsule shown (a hover a posted
+    /// event does not give).
+    var genHoverShown: String?
+    /// The tiles picked in the panel in front (a click, ⌘ and ⇧ clicks):
+    /// a drag from one of them carries them all.
+    var genSelection: Set<String> = []
+    @ObservationIgnored var genSelectionAnchor: String?
+    /// The Scratch Tray shows its results' PROMPTS -- each as written and,
+    /// enhanced, the words before it -- not its tiles.
+    var genTrayPrompts = false
+    /// A BATCH (Start's menu, the Gen screen's pictures): how many the
+    /// menu's row says, 1-9; and the count the Start under way sends.
+    var batchCount = 1
+    var batchSeeds = "increment"
+    var batchMode = "parallel"
+    @ObservationIgnored var startBatch = 1
+    /// Start's AppKit menu while it is open (a snapshot run closes it).
+    @ObservationIgnored var startMenuOpen: NSMenu?
+    /// A batch's live preview, by its job: vpipe's one mosaic of every
+    /// picture, and how its cells lie (cut into one tile a picture).
+    var batchPreviews: [String: BatchPreview] = [:]
+    /// Pictures stopped while they were made, by asset: their tiles say
+    /// so until the job ends and they go.
+    var batchStopped: Set<String> = []
     /// What view-only put away, put back as it ends: the markup toolbar,
     /// the Prompt Editor. (The timeline only goes out of reach -- it is
     /// not offered meanwhile, timelineAvailable -- and its wish stays.)
@@ -1216,7 +1285,7 @@ final class AppModel: TuningHost {
     var inspectorOpen = false
     /// The inspector's column is in the window: open, on the editor.
     var showsInspectorColumn: Bool {
-        inspectorOpen && (screen == .editor || screen == .agent)
+        inspectorOpen && !genMode && (screen == .editor || screen == .agent)
     }
 
     /// The editor's narrowest: the composer's column whole -- 680 between
@@ -1230,6 +1299,7 @@ final class AppModel: TuningHost {
     var windowMinWidth: CGFloat {
         Self.editorMinWidth
             + (showsInspectorColumn ? InspectorColumn.width : 0)
+            + (genMode && screen == .editor ? GenShelfColumn.width : 0)
             + (navOpen ? NavBar.width : 0)
     }
     /// The inspector's width as its left edge was dragged to (its edge
@@ -1291,31 +1361,6 @@ final class AppModel: TuningHost {
         }
     }
 
-    /// Settings › Experimental › Agent: the prompt's Agent tab and its
-    /// mode (DESIGN §9b) -- off until switched on, remembered as the
-    /// status bar is (VALTZ_SNAPSHOT_AGENT switches it on for its run).
-    private(set) var agentEnabled = AppModel.storedAgentEnabled {
-        didSet {
-            if Self.keepsViewState {
-                UserDefaults.standard.set(agentEnabled,
-                                          forKey: Self.agentEnabledKey)
-            }
-        }
-    }
-
-    /// The Agent switched on or off. Off, its tab goes -- the prompt back
-    /// to pictures if it was there -- and a session at work stops.
-    func setAgentEnabled(_ on: Bool) {
-        guard on != agentEnabled else { return }
-        withAnimation(Self.motion) {
-            agentEnabled = on
-            if !on {
-                if modality == .agent { setModality(.image) }
-                agentDismiss(.agent)
-            }
-        }
-    }
-
     /// Settings › Experimental › Procedural: the Procedural tab over the
     /// prompt (⌘4) -- programs written and drawn (DESIGN §4t) -- off
     /// until switched on, remembered as the Agent's is
@@ -1361,11 +1406,10 @@ final class AppModel: TuningHost {
         }
     }
 
-    /// Is the target's tab there: Procedural and the Agent only while
-    /// Settings › Experimental has them on.
+    /// Is the target's tab there: Procedural only while Settings ›
+    /// Experimental has it on (the Agent's always is).
     func targetEnabled(_ m: Modality) -> Bool {
         switch m {
-        case .agent: agentEnabled
         case .procedural: proceduralEnabled
         default: true
         }
@@ -1392,7 +1436,11 @@ final class AppModel: TuningHost {
     /// The prompt's tabs: what a generation makes, and the Agent while it
     /// is switched on.
     var modalities: [Modality] {
-        Modality.allCases.filter { targetEnabled($0) }
+        Modality.allCases.filter {
+            targetEnabled($0)
+                // Gen: what a generation makes -- Video, Image, Audio.
+                && !(genMode && ($0.isAgentic || $0 == .procedural))
+        }
     }
 
     func showsStatusItem(_ item: StatusBarItem) -> Bool {
@@ -1421,7 +1469,6 @@ final class AppModel: TuningHost {
     private static let navKey = "view.navBar"
     private static let statusBarKey = "view.statusBar"
     private static let statusItemsKey = "view.statusBarHidden"
-    private static let agentEnabledKey = "experimental.agent"
     private static let proceduralEnabledKey = "experimental.procedural"
     private static let trainerEnabledKey = "experimental.trainer"
     private static let agentSpeedKey = "helper.agentSpeed"
@@ -1441,9 +1488,6 @@ final class AppModel: TuningHost {
     }
     private static var storedStatusBar: Bool {
         keepsViewState && UserDefaults.standard.bool(forKey: statusBarKey)
-    }
-    private static var storedAgentEnabled: Bool {
-        keepsViewState && UserDefaults.standard.bool(forKey: agentEnabledKey)
     }
     private static var storedProceduralEnabled: Bool {
         keepsViewState
@@ -1543,12 +1587,13 @@ final class AppModel: TuningHost {
     /// makes is in Assets from the request, a task. A refusal is said.
     @discardableResult
     func runOperation(_ name: String, on asset: String,
-                      layer: String? = nil,
+                      layer: String? = nil, model: String? = nil,
                       options: [String: Any] = [:]) -> CoreReply? {
         guard let core, let projectId else { return nil }
         var req: [String: Any] = ["project": projectId, "operation": name,
                                   "asset": asset]
         if let layer { req["layer"] = layer }
+        if let model { req["model"] = model }
         if !options.isEmpty { req["options"] = options }
         let r = core.runAssetOperation(req)
         guard r.ok else {
@@ -1643,6 +1688,9 @@ final class AppModel: TuningHost {
     /// words as they are written this turn.
     var agent: AgentSession?
     var agentWriting = ""
+    /// Its reasoning this turn, as it is written (a model that thinks):
+    /// the chat's Thinking block, live.
+    var agentThinking = ""
     /// SKILLS dragged into the agent's chat or box, to be loaded with the
     /// next words (DESIGN §9b): shown in the row by name, sent as files.
     var agentSkillFiles: [StagedSkill] = []
@@ -1858,6 +1906,9 @@ final class AppModel: TuningHost {
     /// A task's latest preview frame, by the asset it makes: its row's
     /// picture in Assets while it runs.
     var taskThumbs: [String: CGImage] = [:]
+    /// A clip task's latest preview, by the asset it makes: the whole clip
+    /// at its step, played -- Gen's tile, as the editor's stage plays it.
+    var taskClips: [String: PreviewClip] = [:]
     /// The staged media the text MENTIONS, in order (a thumbnail dragged
     /// from the row into the text): one per U+FFFC of `promptMarked`.
     var promptMentions: [UUID] = []
@@ -1909,6 +1960,12 @@ final class AppModel: TuningHost {
     /// between launches, and the preset Custom starts from (and sends
     /// with them).
     var customTunings: [String: Tuning] = AppModel.loadCustomTunings()
+    /// The generation card's MEMORY slots (its M 1 2 3), by target and
+    /// number: GenerationMemory -- one store for every window.
+    var generationMemory: [String: [String: GenerationMemory]] {
+        get { GenerationMemoryStore.shared.slots }
+        set { GenerationMemoryStore.shared.slots = newValue }
+    }
     var customBase: Preference = .balanced
     /// The options the Custom panel draws, for the model Start runs.
     var tuningInfo: TuningInfo?
@@ -2902,7 +2959,9 @@ final class AppModel: TuningHost {
     var loopClips = false
     /// Bumped to play the mark's light sweep once (MarkView).
     var markSweep = 0
-    private var startupSweepDone = false
+    /// The screens whose mark has swept since the launch: the editor's,
+    /// Gen's and the trainer's empty stages, each once.
+    private var startupSweepsDone: Set<String> = []
     private var lastStageResult: (image: CGImage, label: String)?
 
     /// The notice floating over the composer (SimpleView's NoticeCapsule):
@@ -6220,6 +6279,14 @@ final class AppModel: TuningHost {
         helpers = DTO.decode(HelperList.self, core.assistantsJSON())
     }
 
+    /// How a helper thinks, for Enhance and the agent's turns on it.
+    func setHelperThinking(_ model: String, level: String) {
+        guard let core else { return }
+        let r = core.setHelperThinking(model, level: level)
+        if !r.ok { flash(r.message, level: .error) }
+        helpers = DTO.decode(HelperList.self, core.assistantsJSON())
+    }
+
     /// What the helper drafts with: "mtp", or "dflash" at `bits`.
     func setHelperDrafter(_ kind: String, bits: Int) {
         guard let core else { return }
@@ -6360,6 +6427,8 @@ final class AppModel: TuningHost {
             kept = agentStage
         }
         if s == .editor { setViewOnly(false) }
+        // The Gen screen is the editor's own: left for any tab but its.
+        leaveGen()
         if s != .atlas { leaveAtlas() }
         // The screen first, the box's target after: switching the target
         // lays the text views out at once -- a pass in which the views read
@@ -6375,6 +6444,7 @@ final class AppModel: TuningHost {
     /// The navigation bar's View tab: the editor, view-only.
     func showViewOnly() {
         let was = screen
+        leaveGen()
         leaveAtlas()
         withAnimation(Self.motion) { screen = .editor }
         if was == .agent { leaveAgentScreen() }
@@ -6408,8 +6478,8 @@ final class AppModel: TuningHost {
     /// ⇧⌘P: the PROMPT box, the keyboard in it to type. With the timeline
     /// in its place, the prompt back as it was -- its target kept -- (the
     /// key of the timeline's switch back, shown on it under ⌘?); else the
-    /// Agent's box while the Agent is on, as ⌘4 (View › Agent Prompt), or
-    /// the box as it is. The key monitor's: a menu item takes one key.
+    /// Agent's box (View › Agent Prompt). The key monitor's: a menu item
+    /// takes one key.
     func promptKey(_ e: NSEvent) -> Bool {
         let mods = e.modifierFlags.intersection(.deviceIndependentFlagsMask)
             .subtracting([.numericPad, .function, .capsLock])
@@ -6419,8 +6489,7 @@ final class AppModel: TuningHost {
               closingTasks == nil, fleetServing == nil
         else { return false }
         if !e.isARepeat {
-            focusPrompt(composerShowsTimeline || !agentEnabled
-                        ? modality : .agent)
+            focusPrompt(composerShowsTimeline ? modality : .agent)
         }
         return true
     }
@@ -6540,6 +6609,8 @@ final class AppModel: TuningHost {
             restorePlayhead(on: view)
             showTimeline(view.isTimeline)
         }
+        // In the mode it was left in (Gen, Edit, View, Atlas).
+        restoreProjectMode()
     }
 
     /// A Valtz project (its package), as a drop names it.
@@ -7393,11 +7464,12 @@ final class AppModel: TuningHost {
         markSweep += 1
     }
 
-    /// The mark's light sweep, once per launch, a moment after the window
-    /// has appeared.
-    func startupSweep() {
-        guard !startupSweepDone else { return }
-        startupSweepDone = true
+    /// The mark's light sweep, once per launch on each screen that shows
+    /// it (`screen`: "editor", "gen", "trainer"), a moment after it has
+    /// appeared.
+    func startupSweep(_ screen: String = "editor") {
+        guard !startupSweepsDone.contains(screen) else { return }
+        startupSweepsDone.insert(screen)
         Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(450))
             markSweep += 1
@@ -7451,6 +7523,8 @@ final class AppModel: TuningHost {
     }
     private func destined(_ req: inout [String: Any]) {
         if !startDestination.isEmpty { req["run_on"] = startDestination }
+        // Gen: made for the scratch tray, no part of the project yet.
+        if genMode { req["scratch"] = true }
     }
 
     struct StartDestination: Identifiable, Equatable {
@@ -7814,6 +7888,35 @@ final class AppModel: TuningHost {
             warnLeftOut(startLeftOut)
             startLeftOut = []
         }
+        // Gen: into the scratch tray -- its tile shows it being made; the
+        // stage is the person's, and nothing lands.
+        if genMode {
+            var ctx = TaskContext(kind: kind, base: nil)
+            ctx.scratch = true
+            taskContexts[job] = ctx
+            generationBase = nil
+            stageAtStart = nil
+            reloadTasks()
+            reloadAssets()
+            lastBegun = job
+            withAnimation(Self.motion) { genShelf = .tray }
+            // It goes on the stage, after what is there: its preview as it
+            // is made -- a batch's, each picture's -- the result itself
+            // once it is.
+            if let t = tasks.first(where: { $0.job == job }) {
+                let all = (t.assets ?? []).count > 1 ? (t.assets ?? [])
+                                                     : [t.asset]
+                let new = all.filter { !genStage.contains($0) }
+                genLog.info("generation \(job, privacy: .public) on the stage: \(new.count)")
+                if !new.isEmpty {
+                    withAnimation(Self.motion) {
+                        genStage.append(contentsOf: new)
+                        if !canGenCompare { genCompare = false }
+                    }
+                }
+            }
+            return
+        }
         // It lands in the ACTIVE composition, as a new layer: above its
         // selected layer -- in it, when blank -- at the frame or page
         // shown, when it is the one on the stage; else on top. A
@@ -8121,6 +8224,14 @@ final class AppModel: TuningHost {
             taskContexts[job]?.ends = end
         }
         if job == generationJob { generationEnds = taskContexts[job]?.ends }
+    }
+
+    /// A task's clock -- when it left the queue -- and its estimated end,
+    /// as the watched one's (generationStarted / generationEnds): for the
+    /// Gen stage's tiles, each its own. Read under a TimelineView's tick.
+    func taskTiming(_ job: String) -> (started: Date?, ends: Date?) {
+        let c = taskContexts[job]
+        return (c?.started ?? jobs[job]?.started, c?.ends)
     }
 
     /// The stack player's frames drawn and skipped since it was put on
@@ -8799,6 +8910,9 @@ final class AppModel: TuningHost {
         /// (Render Again), not a session: its failure said here.
         var program = false
         var asked = false
+        /// Made on the Gen screen (DESIGN §10a Gen): its result the
+        /// scratch tray's -- landed nowhere, watched by no stage.
+        var scratch = false
     }
 
     private struct StageAtStart {
@@ -8970,6 +9084,13 @@ final class AppModel: TuningHost {
         if !negative.isEmpty { req["negative"] = negative }
         if let seed = Int64(seedText) { req["seed"] = seed }
         if !refs.isEmpty { req["references"] = refs }
+        // A batch (Start's menu): that many pictures, one at the seed and
+        // the rest after it, made together.
+        if startBatch > 1 {
+            req["batch"] = startBatch
+            req["batch_seeds"] = batchSeeds
+            req["batch_mode"] = batchMode
+        }
         destined(&req)
         let r = core.generateImage(req)
         guard r.ok, let job = r.job else {
@@ -9729,11 +9850,13 @@ final class AppModel: TuningHost {
     var showsCrop: Bool { showsAdjust }
 
     /// The Trim tab: a finished clip on the stage.
-    var showsTrim: Bool { clipOnStage }
+    var showsTrim: Bool { clipOnStage && !genMode }
 
     /// The Audio tab is there while the selected layer has a sound to
     /// shape: a sound, a clip with one, a timeline's mix.
-    var showsAudio: Bool { clipOnStage && layerIsTimed && layerHasSound }
+    var showsAudio: Bool {
+        clipOnStage && layerIsTimed && layerHasSound && !genMode
+    }
 
     /// A finished clip is on the simple stage (not a preview).
     var clipOnStage: Bool {
@@ -10923,9 +11046,10 @@ final class AppModel: TuningHost {
     /// a result, or the picture to edit -- and stays (locked) while a
     /// generation that came from one runs.
     var showsAdjust: Bool {
-        stageOriginal != nil || adjustsBase
+        // Gen: the generation card alone.
+        !genMode && (stageOriginal != nil || adjustsBase
             || (clipOnStage && !stageIsAudio)
-            || (isGenerating && watchedTask?.base != nil)
+            || (isGenerating && watchedTask?.base != nil))
     }
 
     /// What the stage shows can be dragged out: a finished result on
@@ -11428,6 +11552,7 @@ final class AppModel: TuningHost {
         }
         flushPanels()
         noteWindowSize()
+        noteProjectMode()
         notePlayhead()
         let r = core.saveProject(projectId)
         if !r.ok { flash(r.message, level: .error) }
@@ -11453,6 +11578,7 @@ final class AppModel: TuningHost {
         guard let core, let projectId else { return false }
         flushPanels()
         noteWindowSize()
+        noteProjectMode()
         notePlayhead()
         let r = core.saveProjectAs(projectId, path: url.path)
         guard r.ok else {
@@ -11940,6 +12066,7 @@ final class AppModel: TuningHost {
         guard let core, let projectId, !isAnonymous, !document.untitled,
               !document.dirty else { return }
         noteWindowSize()
+        noteProjectMode()
         refreshDocument()
         if document.dirty {
             _ = core.saveProject(projectId)
@@ -12131,6 +12258,7 @@ final class AppModel: TuningHost {
                         || self.scissorsKey(event)
                         || self.markupToolKey(event)
                         || self.viewOnlyKey(event)
+                        || self.genTransportKey(event)
                         || self.trimKey(event) || self.playerKey(event)
                 }
                 return handled ? nil : event
@@ -12350,9 +12478,6 @@ final class AppModel: TuningHost {
         take(Self.storedLandingFit, \.landingFit)
         take(Self.storedPointingDevice, \.pointingDevice)
         take(Self.storedLaunchAppearance, \.launchAppearance)
-        if Self.storedAgentEnabled != agentEnabled {
-            setAgentEnabled(Self.storedAgentEnabled)
-        }
         if Self.storedAgentShowsSpeed != agentShowsSpeed {
             setAgentShowsSpeed(Self.storedAgentShowsSpeed)
         }
@@ -12482,6 +12607,7 @@ final class AppModel: TuningHost {
         // one tab again, Valtz's tools its.
         agent = nil
         agentWriting = ""
+        agentThinking = ""
         agentTabs = [AgentTab(skills: modality == .procedural ? "procedural"
                                                                : "full")]
         agentTabIndex = 0
@@ -12716,6 +12842,9 @@ final class AppModel: TuningHost {
         case "mark.insert": String(localized: "Insert Valtz Mark")
         case "asset.rename": String(localized: "Rename Asset")
         case "asset.remove": String(localized: "Remove Asset")
+        case "scratch.accept": String(localized: "Accept to Asset Library")
+        case "scratch.clear": String(localized: "Clear Scratch Tray")
+        case "scratch.drop": String(localized: "Remove from Scratch Tray")
         case "asset.modify": String(localized: "Modified Copy")
         case "asset.capture": String(localized: "Capture")
         case "asset.place": String(localized: "Place")
@@ -12733,11 +12862,25 @@ final class AppModel: TuningHost {
     }
 
     /// The viewer on screen: the stage.
-    var currentViewer: ViewerState { stage }
+    var currentViewer: ViewerState {
+        genCompareShown ? genViewer : stage
+    }
 
     /// The fit button: pressed in, it fits now and keeps fitting as the
     /// window, the panels or the image change; released, the zoom stays.
     func toggleFit() {
+        if genCompareShown {
+            if genViewer.fitting && genViewer.zoom != nil {
+                genViewer.unfitRequest += 1
+            } else {
+                genViewer.fitRequest += 1
+            }
+            return
+        }
+        if genZoomRoutes {
+            genToggleFit()
+            return
+        }
         if screen == .atlas {
             atlasFit()
             return
@@ -12756,6 +12899,8 @@ final class AppModel: TuningHost {
     /// There is an image on screen to zoom: a picture, or a finished
     /// clip's frames (not a sound's, nor a preview's).
     var canZoom: Bool {
+        if genCompareShown { return genViewer.a != nil }
+        if genZoomRoutes { return genZoomable }
         if screen == .trainer { return trainer.stagePath != nil }
         if screen == .atlas {
             return atlas.map { !$0.graph.nodes.isEmpty } ?? false
@@ -12772,7 +12917,24 @@ final class AppModel: TuningHost {
 
     /// Zoom the stage.
     func zoom(_ step: ZoomStep) {
-        // The trainer's stage has a zoom of its own; the Atlas's graph.
+        func apply(_ v: inout ViewerState) {
+            switch step {
+            case .zoomOut: v.zoomOutRequest += 1
+            case .actualSize: v.actualSizeRequest += 1
+            case .fit: v.fitRequest += 1
+            case .zoomIn: v.zoomInRequest += 1
+            }
+        }
+        // The trainer's stage has a zoom of its own; the Atlas's graph;
+        // the Gen stage's; two pictures compared there, its canvas's.
+        if genCompareShown {
+            apply(&genViewer)
+            return
+        }
+        if genZoomRoutes {
+            genZoomStep(step)
+            return
+        }
         if screen == .trainer {
             trainer.zoom(step)
             return
@@ -12785,14 +12947,6 @@ final class AppModel: TuningHost {
             case .zoomIn: atlasZoom(by: 1.25)
             }
             return
-        }
-        func apply(_ v: inout ViewerState) {
-            switch step {
-            case .zoomOut: v.zoomOutRequest += 1
-            case .actualSize: v.actualSizeRequest += 1
-            case .fit: v.fitRequest += 1
-            case .zoomIn: v.zoomInRequest += 1
-            }
         }
         apply(&stage)
     }
@@ -13467,14 +13621,25 @@ final class AppModel: TuningHost {
             if job == exportShow?.job, let img = ev.image {
                 exportShow?.preview = img
             }
+            // A batch's mosaic: kept whole, cut into its pictures' tiles.
+            if let m = p["mosaic"] as? [String: Any], let img = ev.image {
+                batchPreviews[job, default: BatchPreview()]
+                    .take(mosaic: img, m)
+            } else if let i = p["batch_index"] as? Int, let img = ev.image {
+                // A serial batch's: the picture being made, its own.
+                batchPreviews[job, default: BatchPreview()].pictures[i] = img
+            }
             // A task's latest frame, kept for when it is watched (the
             // last only: a clip's is the whole clip, every step).
             if taskContexts[job] != nil, let img = ev.image {
+                let step = p["step"] as? Int ?? 0
                 if let a = tasks.first(where: { $0.job == job })?.asset,
                    !a.isEmpty {
                     taskThumbs[a] = img
+                    taskClips[a] = ev.clip.isEmpty ? nil : PreviewClip(
+                        frames: ev.clip, fps: p["fps"] as? Double ?? 24,
+                        step: step, draft: draft)
                 }
-                let step = p["step"] as? Int ?? 0
                 taskContexts[job]?.step = step
                 taskContexts[job]?.steps = p["steps"] as? Int ?? 0
                 taskContexts[job]?.refineSteps =
@@ -13525,6 +13690,10 @@ final class AppModel: TuningHost {
             if let id = p["agent"] as? String,
                let sp = DTO.decode(AgentLiveSpeed.self, p["speed"]) {
                 agentLiveSpeed[id] = sp
+            }
+        case "agent.thinking":
+            if (p["agent"] as? String) == agent?.agent {
+                agentThinking += p["text"] as? String ?? ""
             }
         case "agent.text":
             if (p["agent"] as? String) == agent?.agent {
@@ -13748,7 +13917,10 @@ final class AppModel: TuningHost {
             }
             let back = watchReturn.flatMap { asset(id: $0) }
             taskContexts[job] = nil
-            if let a = ev.payload["asset"] as? String { taskThumbs[a] = nil }
+            if let a = ev.payload["asset"] as? String {
+                taskThumbs[a] = nil
+                taskClips[a] = nil
+            }
             if watched { unwatchTask() }
             reloadAssets()
             if ev.kind == "job.finished",
@@ -13772,12 +13944,43 @@ final class AppModel: TuningHost {
         if taskContexts[job]?.agents == true {
             if job == generationJob { leaveAgentShot() }
             taskContexts[job] = nil
-            if let a = ev.payload["asset"] as? String { taskThumbs[a] = nil }
+            if let a = ev.payload["asset"] as? String {
+                taskThumbs[a] = nil
+                taskClips[a] = nil
+            }
             followAgentShots()
             return
         }
-        guard let ctx = taskContexts.removeValue(forKey: job) else { return }
-        if let a = ev.payload["asset"] as? String { taskThumbs[a] = nil }
+        guard let ctx = taskContexts.removeValue(forKey: job) else {
+            // Watched, whatever it was: the stage lets it go (Stop stayed,
+            // its arc going round, a click doing nothing).
+            if job == generationJob { unwatchTask() }
+            return
+        }
+        if let a = ev.payload["asset"] as? String {
+                taskThumbs[a] = nil
+                taskClips[a] = nil
+            }
+        // Gen's: in the scratch tray already -- nothing lands. Watched by
+        // the editor's stage (Start on Gen watches it too), the stage lets
+        // it go and shows what it showed before: left watched, Stop stayed
+        // after the job ended, its arc going round, and the editor's stage
+        // held its last preview under a bar going to and fro.
+        if ctx.scratch {
+            if job == generationJob {
+                let back = watchReturn.flatMap { asset(id: $0) }
+                unwatchTask()
+                if let back { putOnStage(back) } else { clearStage() }
+            }
+            batchPreviews[job] = nil
+            reloadAssets()
+            reloadTasks()
+            batchStopped = batchStopped.filter { asset(id: $0) != nil }
+            genStage = genStage.filter { asset(id: $0) != nil }
+            // A clip or a sound made: its player, in step with the rest.
+            syncGenPlayback()
+            return
+        }
         let watched = job == generationJob
         if watched {
             withAnimation(Self.motion) { generationJob = nil }
@@ -14392,4 +14595,317 @@ extension UTType {
     /// conforms to: the open panel greyed out every project.
     static let valtzProject = UTType(filenameExtension: "valtz",
                                      conformingTo: .package) ?? .package
+}
+
+// MARK: - The generation card's MEMORY (M 1 2 3)
+
+/// One slot of a generation card's memory: the card's settings for its
+/// target, as they were when M and the slot's number were clicked --
+/// the model, Favor and Custom's values (Tune), the shape and size, a
+/// clip's length and its rows, a song's or a voice's, the seed; or
+/// Procedural's size, length and where it thinks. Every field is
+/// optional in a save, so a later field reads an older slot as unset.
+struct GenerationMemory: Codable, Equatable, Sendable {
+    var model: String = ""
+    /// Favor; "custom" with `customBase` the preset Custom starts from.
+    var preference: String = Preference.balanced.rawValue
+    var customBase: String?
+    /// Custom's values (the Tune panel's) and the model they are of.
+    var tuningModel: String?
+    var tuning: Tuning?
+    var orientation: String?
+    var aspectRatio: String?
+    var sizeClass: Int?
+    var customWidth: Int?
+    var customHeight: Int?
+    /// The size as made, and a length in seconds: what a generate node
+    /// takes (its own settings are those).
+    var width: Int?
+    var height: Int?
+    var seconds: Double?
+    var clipSeconds: Int?
+    var clipCustomFrames: Int?
+    var regenerateHighRes: Bool?
+    var keepLatents: Bool?
+    var keepSongSound: Bool?
+    var songPlan: String?
+    var songSeconds: Int?
+    var speechSeconds: Int?
+    var seed: String?
+    var proceduralWidth: Int?
+    var proceduralHeight: Int?
+    var proceduralSeconds: Double?
+    var backend: String?
+}
+
+extension AppModel {
+    /// The slots kept, by target ("video", "image", "audio",
+    /// "procedural") and number: the person's own -- this Mac user's
+    /// defaults, across projects and windows; a scripted snapshot run's
+    /// in memory alone.
+    private static let generationMemoryKey = "generation.memory"
+
+    static func loadGenerationMemory() -> [String: [String: GenerationMemory]] {
+        guard keepsCustomTunings,
+              let d = UserDefaults.standard.data(forKey: generationMemoryKey),
+              let m = try? JSONDecoder().decode(
+                  [String: [String: GenerationMemory]].self, from: d)
+        else { return [:] }
+        return m
+    }
+
+    /// What slot `n` of `target` holds; nil before it is set.
+    func generationMemorySlot(_ target: Modality, _ n: Int)
+        -> GenerationMemory? {
+        generationMemory[target.rawValue]?[String(n)]
+    }
+
+    /// The card's settings now kept in slot `n` of its target.
+    func storeGenerationMemory(_ n: Int) {
+        let t = activeModality
+        guard t != .agent else { return }
+        keepGenerationMemory(captureGenerationMemory(), t, n)
+    }
+
+    /// Slot `n` of the card's target put back; before it is set, nothing.
+    func recallGenerationMemory(_ n: Int) {
+        guard let m = generationMemorySlot(activeModality, n) else { return }
+        applyGenerationMemory(m)
+    }
+
+    private func keepGenerationMemory(_ m: GenerationMemory, _ t: Modality,
+                                      _ n: Int) {
+        generationMemory[t.rawValue, default: [:]][String(n)] = m
+        saveGenerationMemory()
+        flash(String(localized: "The settings are kept in memory \(n)."),
+              level: .info)
+    }
+
+    /// Slot `n` of `target` emptied (MC, then the number): a recall of it
+    /// does nothing again. An empty one stays as it is, unsaid.
+    func clearGenerationMemory(_ target: Modality, _ n: Int) {
+        guard generationMemorySlot(target, n) != nil else { return }
+        generationMemory[target.rawValue]?[String(n)] = nil
+        saveGenerationMemory()
+        flash(String(localized: "Memory \(n) is cleared."), level: .info)
+    }
+
+    private func saveGenerationMemory() {
+        guard Self.keepsCustomTunings,
+              let d = try? JSONEncoder().encode(generationMemory)
+        else { return }
+        UserDefaults.standard.set(d, forKey: Self.generationMemoryKey)
+    }
+
+    /// The card as it is, for its target.
+    func captureGenerationMemory() -> GenerationMemory {
+        var m = GenerationMemory()
+        let t = activeModality
+        if t == .procedural {
+            m.proceduralWidth = proceduralWidth
+            m.proceduralHeight = proceduralHeight
+            m.proceduralSeconds = proceduralSeconds
+            m.backend = agentSettings?.backend
+            return m
+        }
+        m.model = modelChoice
+        m.preference = preference.rawValue
+        m.customBase = customBase.rawValue
+        // Custom's values of the model Start runs -- kept whether or not
+        // Favor is Custom now: Tune's panel is the card's too.
+        if !runningModel.isEmpty, let tu = customTunings[tuningKey] {
+            m.tuningModel = runningModel
+            m.tuning = tu
+        }
+        m.seed = seedText
+        if t != .audio {
+            m.orientation = orientation.rawValue
+            m.aspectRatio = aspectRatio.rawValue
+            m.sizeClass = sizeClass.rawValue
+            // A size taken from a picture in the prompt is that picture's,
+            // not a choice to keep.
+            if let c = customSize, !sizeIsBase {
+                m.customWidth = c.width
+                m.customHeight = c.height
+            }
+            let d = dimensions
+            m.width = d.width
+            m.height = d.height
+        }
+        switch t {
+        case .video:
+            m.clipSeconds = clipSeconds
+            m.clipCustomFrames = clipCustomFrames
+            m.seconds = Double(clipFrames) / clipFPS
+            m.regenerateHighRes = regenerateHighRes
+            m.keepLatents = keepLatents
+            m.keepSongSound = keepSongSound
+        case .audio:
+            m.songPlan = songPlan.rawValue
+            m.songSeconds = songSeconds
+            m.speechSeconds = speechSeconds
+            m.seconds = Double(speaks ? speechSeconds ?? 0
+                                      : songSeconds ?? 0)
+        default:
+            break
+        }
+        return m
+    }
+
+    /// A slot's settings on the card.
+    func applyGenerationMemory(_ m: GenerationMemory) {
+        let t = activeModality
+        if t == .procedural {
+            if let w = m.proceduralWidth, let h = m.proceduralHeight {
+                setProceduralSize(w, h)
+            }
+            if let s = m.proceduralSeconds { proceduralSeconds = s }
+            if let b = m.backend, b != agentSettings?.backend {
+                setAgentSettings(["backend": b])
+            }
+            return
+        }
+        withAnimation(Self.motion) {
+            // A model no longer offered here: the card's own kept, said.
+            if m.model.isEmpty
+                || modelOptions(for: t).contains(where: { $0.model == m.model }) {
+                modelChoice = m.model
+            } else {
+                flash(String(localized: "\(modelName(m.model)) is not here: the rest of the settings are recalled."),
+                      level: .warning)
+            }
+            if t != .audio {
+                if let o = m.orientation.flatMap(Orientation.init) {
+                    orientation = o
+                }
+                if let r = m.aspectRatio.flatMap(AspectRatio.init) {
+                    aspectRatio = r
+                }
+                if let c = m.sizeClass.flatMap(SizeClass.init) {
+                    sizeClass = c
+                }
+                if let w = m.customWidth, let h = m.customHeight {
+                    customSize = PixelSize(width: w, height: h)
+                } else if m.sizeClass != nil {
+                    customSize = nil
+                }
+                sizeIsBase = false
+            }
+            switch t {
+            case .video:
+                if m.clipSeconds != nil || m.clipCustomFrames != nil {
+                    clipSeconds = m.clipSeconds
+                    clipCustomFrames = m.clipCustomFrames
+                } else if let s = m.seconds {
+                    // A node's length: a preset where it is one.
+                    if Self.clipLengths.contains(Int(s)),
+                       Double(Int(s)) == s {
+                        clipSeconds = Int(s)
+                        clipCustomFrames = nil
+                    } else {
+                        clipSeconds = nil
+                        clipCustomFrames = Int((s * clipFPS).rounded())
+                    }
+                }
+                if let v = m.regenerateHighRes { regenerateHighRes = v }
+                if let v = m.keepLatents { keepLatents = v }
+                if let v = m.keepSongSound { keepSongSound = v }
+            case .audio:
+                if let p = m.songPlan.flatMap(SongPlan.init) { songPlan = p }
+                if m.songSeconds != nil || m.speechSeconds != nil {
+                    songSeconds = m.songSeconds
+                    speechSeconds = m.speechSeconds
+                } else if let s = m.seconds {
+                    let v = s > 0 ? Int(s.rounded()) : nil
+                    songSeconds = v
+                    speechSeconds = v
+                }
+            default:
+                break
+            }
+            if let s = m.seed { seedText = s }
+            // Custom's values back for the model they are of.
+            if let tm = m.tuningModel, let tu = m.tuning {
+                customTunings[baseModel(tm)] = tu
+                saveCustomTunings()
+            }
+            let p = Preference(rawValue: m.preference) ?? .balanced
+            if p == .custom {
+                customBase = m.customBase.flatMap(Preference.init)
+                    ?? .balanced
+                preference = .custom
+            } else {
+                preference = p
+                showsTuning = false
+            }
+            refreshTuning()
+        }
+    }
+
+    // ---- a generate node's (the Atlas)
+
+    /// Slot `n` of the node's target set to the node's settings.
+    func storeNodeMemory(_ node: GenerateNodeDTO, _ n: Int) {
+        guard let t = Modality(rawValue: node.target),
+              [.video, .image, .audio].contains(t) else { return }
+        var m = GenerationMemory()
+        m.model = node.model
+        m.preference = node.custom ? Preference.custom.rawValue
+                                   : node.preference
+        m.customBase = node.preference
+        if node.width > 0, node.height > 0 {
+            m.width = node.width
+            m.height = node.height
+            m.customWidth = node.width
+            m.customHeight = node.height
+        }
+        if node.seconds > 0 { m.seconds = node.seconds }
+        m.seed = node.seed >= 0 ? String(node.seed) : ""
+        let tm = atlasNodeModel(node)
+        if let core, let projectId, !tm.isEmpty {
+            let r = core.generateNode(project: projectId, "get",
+                                      ["node": node.id])
+            let raw = (r.payload["node"] as? [String: Any])?["tuning"]
+                as? [String: Any] ?? [:]
+            if !raw.isEmpty,
+               let info = core.tuning(
+                   model: tm, preference: node.preference,
+                   edit: t == .image && !node.refs.isEmpty, overrides: raw) {
+                m.tuningModel = tm
+                m.tuning = info.tuning
+            }
+        }
+        keepGenerationMemory(m, t, n)
+    }
+
+    /// Slot `n` of the node's target laid on the node (not one run).
+    func recallNodeMemory(_ node: GenerateNodeDTO, _ n: Int) {
+        guard let t = Modality(rawValue: node.target),
+              let m = generationMemorySlot(t, n), node.started == nil
+        else { return }
+        let p = Preference(rawValue: m.preference) ?? .balanced
+        var s: [String: Any] = [
+            "model": m.model,
+            "custom": p == .custom,
+            "preference": p == .custom
+                ? (m.customBase ?? Preference.balanced.rawValue)
+                : p.rawValue,
+        ]
+        if t != .audio, let w = m.width, let h = m.height, w > 0, h > 0 {
+            s["width"] = w
+            s["height"] = h
+        }
+        if let sec = m.seconds, sec > 0 { s["seconds"] = sec }
+        if let seed = m.seed {
+            s["seed"] = Int64(seed) ?? -1
+        }
+        // Custom's values where they are of the model the node runs.
+        if let tu = m.tuning, let tm = m.tuningModel,
+           baseModel(tm) == baseModel(m.model.isEmpty
+                                      ? atlasNodeModel(node) : m.model) {
+            s["tuning"] = tu.json
+        }
+        atlasNodeFields[node.id] = [:]
+        atlasSetNode(node.id, s)
+    }
 }

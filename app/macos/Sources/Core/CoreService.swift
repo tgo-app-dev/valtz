@@ -267,6 +267,11 @@ final class CoreService: @unchecked Sendable {
     func setAssistantDrafter(_ kind: String, bits: Int) -> CoreReply {
         send(core.choose_assistant, ["drafter": kind, "drafter_bits": bits])
     }
+    /// A helper's thinking: "off", "on", "low", "medium" or "high".
+    func setHelperThinking(_ model: String, level: String) -> CoreReply {
+        send(core.choose_assistant,
+             ["thinking": level, "thinking_model": model])
+    }
     /// A video summary's seconds a frame; 0: Auto.
     func setVideoEvery(_ seconds: Double) -> CoreReply {
         send(core.choose_assistant, ["video_every": seconds])

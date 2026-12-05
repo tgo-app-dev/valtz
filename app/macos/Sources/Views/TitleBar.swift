@@ -84,7 +84,8 @@ struct TitleBarContent: ToolbarContent {
             // Keyed by how many groups fit: the toolbar folds an item too
             // wide for it into its own ">>" and never brings it back as it
             // narrows -- a new item, laid out fresh, does.
-            ToolbarItem(id: "valtz.controls.\(model.screen.rawValue).\(model.titleBarFit.count)",
+            let gen = model.genMode ? ".gen" : ""
+            ToolbarItem(id: "valtz.controls.\(model.screen.rawValue)\(gen).\(model.titleBarFit.count)",
                         placement: .primaryAction) {
                 TitleBarControls(model: model, scheme: scheme)
                     .disabled(model.windowGivenOver)
@@ -346,8 +347,19 @@ struct TitleBarControls: View {
                     .disabled(model.windowGivenOver)
             } else {
                 ZoomGroup(model: model)
+                    // Gen's stage zooms one picture or clip, two
+                    // compared, or a picture marked up (canZoom).
                     .disabled(model.windowGivenOver)
             }
+        case .clearStage:
+            TitleBarButton(
+                symbol: "rectangle.dashed", title: "Clear Stage",
+                help: "Clear the stage: everything sent to it taken off",
+                glyph: AnyView(ClearStageGlyph())) {
+                model.clearGenStage()
+            }
+            .disabled(model.genStage.isEmpty || model.windowGivenOver)
+            .titleBarCapsule()
         case .arrange:
             TitleBarButton(
                 symbol: "square.grid.3x3.square", title: "Arrange",
@@ -359,6 +371,16 @@ struct TitleBarControls: View {
         case .add:
             AtlasAddButton(model: model)
                 .disabled(model.windowGivenOver)
+        case .export where model.genMode:
+            TitleBarButton(
+                symbol: "square.and.arrow.up", title: "Export",
+                help: model.canExportGenStage
+                    ? "Export what is on the stage to files"
+                    : "Put something on the stage to export it") {
+                model.exportGenStage()
+            }
+            .disabled(!model.canExportGenStage || model.windowGivenOver)
+            .titleBarCapsule()
         case .export:
             TitleBarButton(
                 symbol: "square.and.arrow.up", title: "Export",
@@ -369,6 +391,17 @@ struct TitleBarControls: View {
             }
             .disabled(!model.canExportAtlasSelection
                       || model.windowGivenOver)
+            .titleBarCapsule()
+        case .compare where model.genMode:
+            TitleBarButton(
+                symbol: "square.split.2x1", title: "Compare",
+                help: model.canGenCompare
+                    ? "Compare the two pictures on the stage"
+                    : "Compare: put two pictures alone on the stage",
+                on: model.genCompare) {
+                model.toggleGenCompare()
+            }
+            .disabled(!model.canGenCompare)
             .titleBarCapsule()
         case .compare:
             TitleBarButton(
@@ -389,6 +422,17 @@ struct TitleBarControls: View {
                                        : "Proof on a light background") {
                 model.setAppearance(dark: scheme == .light, animated: true)
             }
+            .titleBarCapsule()
+        case .markup where model.genMode:
+            TitleBarButton(
+                symbol: "pencil.tip.crop.circle", title: "Markup",
+                help: model.genMarkupCopy != nil
+                    ? "Done: the marked-up copy goes to the Scratch Tray"
+                    : "Mark up a copy of the picture on the stage",
+                on: model.genMarkupCopy != nil) {
+                model.toggleGenMarkup()
+            }
+            .disabled(!model.canGenMarkup)
             .titleBarCapsule()
         case .markup:
             TitleBarButton(
@@ -438,6 +482,8 @@ enum TitleBarFold: Hashable, CaseIterable, Sendable {
     /// The Atlas's: its + (a new prompt, timeline, still, audio) and
     /// the selected asset's Export.
     case add, export, arrange
+    /// The Gen screen's: its stage emptied.
+    case clearStage
 }
 
 extension AppModel {
@@ -454,6 +500,13 @@ extension AppModel {
         if screen == .agent {
             if isAnonymous { g.append(.startOver) }
             return g + [.light, .inspector, .search]
+        }
+        // Gen (DESIGN §10a Gen): its stage cleared, two pictures compared,
+        // one marked up; no inspector -- the tray is in its place.
+        if genMode {
+            if isAnonymous { g.append(.startOver) }
+            return g + [.zoom, .clearStage, .compare, .light, .markup,
+                        .export, .search]
         }
         if isAnonymous && !viewOnly { g.append(.startOver) }
         g += [.zoom, .compare, .light]
@@ -476,7 +529,7 @@ extension AppModel {
         let est: [TitleBarFold: CGFloat] = [
             .zoom: 130, .startOver: 36, .compare: 36, .light: 36,
             .markup: 36, .inspector: 66, .search: 260, .add: 36,
-            .export: 36, .arrange: 36,
+            .export: 36, .arrange: 36, .clearStage: 36,
         ]
         func width(_ gs: [TitleBarFold]) -> CGFloat {
             gs.reduce(0) { $0 + (titleGroupWidths[$1] ?? est[$1] ?? 36) }
@@ -485,7 +538,7 @@ extension AppModel {
         if width(all) <= room { return all }
         var keep = all
         for f in [TitleBarFold.search, .inspector, .export, .markup, .light,
-                  .arrange, .add, .compare, .startOver]
+                  .arrange, .add, .clearStage, .compare, .startOver]
             where keep.contains(f) {
             keep.removeAll { $0 == f }
             if width(keep) + spacing + more <= room { break }
@@ -521,7 +574,21 @@ struct TitleBarOverflow: View {
                     askStartOver()
                 }
             }
-            if folded.contains(.compare) {
+            if folded.contains(.clearStage) {
+                row("rectangle.dashed", "Clear Stage",
+                    glyph: AnyView(ClearStageGlyph(size: 0.85)),
+                    off: model.genStage.isEmpty) {
+                    close()
+                    model.clearGenStage()
+                }
+            }
+            if folded.contains(.compare), model.genMode {
+                row("square.split.2x1",
+                    model.genCompare ? "Hide the Compare" : "Compare",
+                    off: !model.canGenCompare) {
+                    model.toggleGenCompare()
+                }
+            } else if folded.contains(.compare) {
                 row("square.split.2x1",
                     model.compareOn ? "Hide the Compare" : "Compare",
                     off: !model.canToggleCompare) {
@@ -552,12 +619,24 @@ struct TitleBarOverflow: View {
             }
             if folded.contains(.export) {
                 row("square.and.arrow.up", "Export…",
-                    off: !model.canExportAtlasSelection) {
+                    off: model.genMode ? !model.canExportGenStage
+                                       : !model.canExportAtlasSelection) {
                     close()
-                    model.exportAtlasSelection()
+                    if model.genMode {
+                        model.exportGenStage()
+                    } else {
+                        model.exportAtlasSelection()
+                    }
                 }
             }
-            if folded.contains(.markup) {
+            if folded.contains(.markup), model.genMode {
+                row("pencil.tip.crop.circle",
+                    model.genMarkupCopy != nil ? "Done Marking Up"
+                                               : "Mark Up a Copy",
+                    off: !model.canGenMarkup) {
+                    model.toggleGenMarkup()
+                }
+            } else if folded.contains(.markup) {
                 row("pencil.tip.crop.circle",
                     model.markupOpen ? "Hide Markup" : "Show Markup",
                     off: model.agentHolds) {
@@ -591,10 +670,15 @@ struct TitleBarOverflow: View {
     }
 
     private func row(_ symbol: String, _ title: LocalizedStringKey,
+                     glyph: AnyView? = nil,
                      off: Bool = false,
                      action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Label(title, systemImage: symbol)
+            Label {
+                Text(title)
+            } icon: {
+                if let glyph { glyph } else { Image(systemName: symbol) }
+            }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.vertical, 4)
                 .padding(.horizontal, 6)
@@ -792,7 +876,13 @@ struct ZoomGroup: View {
 
     var body: some View {
         let v = model.currentViewer
-        let shown = v.zoom != nil
+        // The Gen stage's own zoom, where it routes there.
+        let gen = model.genZoomRoutes && !model.genCompareShown
+            ? model.genZoomReadout : nil
+        let shown = gen?.shown ?? (v.zoom != nil)
+        let actual = gen?.actual ?? v.isActualSize
+        let fitting = gen?.fitting ?? v.fitting
+        let text = gen?.text ?? v.zoomText
         HStack(spacing: 0) {
             TitleBarButton(symbol: "minus.magnifyingglass",
                         title: "Zoom Out", help: "Zoom out (⌘−)") {
@@ -802,13 +892,13 @@ struct ZoomGroup: View {
             divider
             TitleBarButton(symbol: "1.magnifyingglass", title: "Actual Size",
                         help: "Actual pixels (⌘0)",
-                        on: shown && v.isActualSize) {
+                        on: shown && actual) {
                 model.zoom(.actualSize)
             }
             .shortcutHint("⌘0")
-            if shown && !v.isActualSize {
+            if shown && !actual {
                 divider
-                Text(verbatim: v.zoomText)
+                Text(verbatim: text)
                     .font(.callout.monospacedDigit())
                     .foregroundStyle(.secondary)
                     .contentTransition(.numericText())
@@ -820,10 +910,10 @@ struct ZoomGroup: View {
             divider
             TitleBarButton(symbol: "arrow.up.left.and.down.right.magnifyingglass",
                         title: "Zoom to Fit",
-                        help: v.fitting && shown
+                        help: fitting && shown
                             ? "Fitting the window — click to hold the zoom (⌘9)"
                             : "Zoom to fit, and keep fitting (⌘9)",
-                        on: shown && v.fitting) {
+                        on: shown && fitting) {
                 model.toggleFit()
             }
             .shortcutHint("⌘9")
@@ -836,7 +926,7 @@ struct ZoomGroup: View {
         }
         .titleBarCapsule()
         .disabled(!model.canZoom)
-        .animation(.smooth(duration: 0.2), value: v.isActualSize)
+        .animation(.smooth(duration: 0.2), value: actual)
         .animation(.smooth(duration: 0.2), value: shown)
     }
 
@@ -861,6 +951,8 @@ struct TitleBarButton: View {
     /// Its title said beside the symbol: a button whose symbol alone
     /// does not tell what it does (Grab Frame, Continue).
     var labeled = false
+    /// A glyph of Valtz's own in the symbol's place (Clear Stage's).
+    var glyph: AnyView?
     let action: () -> Void
     @State private var hovering = false
     @Environment(\.isEnabled) private var enabled
@@ -906,9 +998,42 @@ struct TitleBarButton: View {
                 .font(.system(size: 14,
                               weight: emphasized ? .heavy : .regular))
                 .underline(emphasized)
+        } else if let glyph {
+            glyph
         } else {
             Image(systemName: symbol).font(.system(size: 15))
         }
+    }
+}
+
+/// Clear Stage's glyph: the stage a rectangle -- a screen -- and the
+/// Mac's delete key ⌫ floating on it, out past its right edge, the
+/// screen's line cut away under the key. No SF Symbol says "take what is
+/// on the stage off" (the dashed rectangle read as a selection). Drawn in
+/// the foreground style, so it greys and tints as a symbol does.
+struct ClearStageGlyph: View {
+    /// A share of the title bar's size (a menu row's is smaller).
+    var size: CGFloat = 1
+
+    var body: some View {
+        let k = size
+        ZStack(alignment: .topLeading) {
+            RoundedRectangle(cornerRadius: 2.5 * k, style: .continuous)
+                .strokeBorder(lineWidth: 1.4 * k)
+                .frame(width: 15 * k, height: 12 * k)
+                .offset(x: 0.5 * k, y: 1.5 * k)
+            // The key: its shape cut out of the screen, then drawn.
+            Image(systemName: "delete.left.fill")
+                .font(.system(size: 11.5 * k, weight: .bold))
+                .blendMode(.destinationOut)
+                .offset(x: 8 * k, y: 7.5 * k)
+            Image(systemName: "delete.left")
+                .font(.system(size: 11.5 * k, weight: .medium))
+                .offset(x: 8 * k, y: 7.5 * k)
+        }
+        .compositingGroup()
+        .frame(width: 23 * k, height: 19 * k, alignment: .topLeading)
+        .accessibilityHidden(true)
     }
 }
 

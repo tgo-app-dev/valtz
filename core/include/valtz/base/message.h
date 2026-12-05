@@ -684,6 +684,12 @@ inline constexpr Message kNoCamera{
 inline constexpr Message kSizeTooLarge{
     "core.size_too_large",
     "{model} makes pictures up to {edge} pixels a side, not {size}."};
+inline constexpr Message kBatchNotForModel{
+    "core.batch_not_for_model",
+    "{model} makes one picture at a time: no batch."};
+inline constexpr Message kBatchHereOnly{
+    "core.batch_here_only",
+    "A batch runs on this Mac: start it with This Mac Only."};
 inline constexpr Message kNotQuantizable{
     "core.not_quantizable", "{model} is not made by quantizing."};
 // A model's files checked (models/model-check.h): a link, a compressed

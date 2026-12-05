@@ -68,6 +68,10 @@ struct Message {
   // sent to a model (the content says what it needs to know).
   std::string              said;
   std::vector<std::string> attached;
+  // An assistant's REASONING (a model that thinks): kept for the person
+  // -- the chat's Thinking block, the transcript -- never sent to a
+  // model (`raw` and `content` leave it out).
+  std::string              thinking;
   // The SKILLS the person loaded with it (a skill dragged into the chat,
   // read_skill): their names, for the app and the transcript -- their
   // text is in `content`, for the model, never shown whole.
@@ -110,6 +114,7 @@ struct ToolSpec {
 struct Reply {
   std::string           raw;      // as given: Message::raw
   std::string           content;  // its words
+  std::string           thinking; // its reasoning: Message::thinking
   std::vector<ToolCall> calls;
   // stop | tool_calls | length | interrupted | stopped | error
   std::string           finish;

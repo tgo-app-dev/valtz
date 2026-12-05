@@ -207,6 +207,14 @@ final class PromptTextView: NSTextView {
         pb.string(forType: .string).flatMap { AppModel.draggedAsset($0) }
     }
 
+    /// Every asset it carries (several picked together in the Gen
+    /// screen's tray).
+    @MainActor
+    static func draggedAssetList(_ pb: NSPasteboard) -> [String] {
+        pb.string(forType: .string)
+            .map { AppModel.draggedAssetList($0) } ?? []
+    }
+
     /// A folder a drag from the asset list carries.
     @MainActor
     static func draggedFolder(_ pb: NSPasteboard) -> String? {
@@ -268,8 +276,9 @@ final class PromptTextView: NSTextView {
             onStageDropped?()
             return true
         }
-        if let asset = Self.draggedAsset(pb) {
-            _ = onAssetsDropped?([asset])
+        let assets = Self.draggedAssetList(pb)
+        if !assets.isEmpty {
+            _ = onAssetsDropped?(assets)
             return true
         }
         if let folder = Self.draggedFolder(pb) {

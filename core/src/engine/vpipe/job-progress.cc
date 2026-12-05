@@ -30,6 +30,8 @@ phase_of(std::string_view desc)
     {"restore", kPhaseRestore},
     // RelayVSR's frames made, uncounted, before its writer counts them.
     {"relayvsr upscale", kPhaseDenoise},
+    // Kandinsky ImageSR's tiles, each counted by its DiT's blocks.
+    {"kandinsky image sr", kPhaseRestore},
     {"quantize", kPhaseQuantize},
     {"calibrate", kPhaseCalibrate},
     {"lora encode", kPhaseTrainEncode},

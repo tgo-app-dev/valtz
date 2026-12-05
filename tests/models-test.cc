@@ -625,7 +625,7 @@ TEST(models, a_continuation_has_presets_of_its_own)
   }
   // Fine as ever: the model alone.
   v = resolve_tuning(*m, ctx, "quality", false);
-  CHECK(v["hyperflow"] == false && on(v) == 0 && v["steps"] == 16);
+  CHECK(v["hyperflow"] == false && on(v) == 0 && v["steps"] == 25);
   // HyperFlow not here: the model alone at its own steps.
   ctx.hyperflow_installed = false;
   v = resolve_tuning(*m, ctx, "balanced", false);
@@ -1163,7 +1163,7 @@ TEST(models, favor_presets_follow_the_catalog)
   h.turbo_installed = true;
   h.turbo_path = file("six.safetensors");
   f = resolve_tuning(fl, h, "quality", false);
-  CHECK(f["steps"] == 16);
+  CHECK(f["steps"] == 25);
   CHECK(f["loras"].size() == 1 && f["loras"][0]["on"] == false);
   CHECK(f["sage_attn"] == true && f["i8_gemm"] == true);
   CHECK(f["motion_cache"] == true && f["sol_attn"] == false);

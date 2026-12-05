@@ -3358,6 +3358,17 @@ main(int argc, char** argv)
             c.assistants().value("drafter", std::string("mtp")), bits);
       } else if (args[i] == "--drafter" && i + 1 < args.size()) {
         st = c.set_assistant_drafter(args[++i], bits);
+      } else if (args[i] == "--thinking" && i + 1 < args.size()) {
+        // A helper's thinking: the one in use, else --for's.
+        std::string model = c.assistants().value("using", std::string());
+        for (std::size_t k = 0; k + 1 < args.size(); ++k) {
+          if (args[k] == "--for") {
+            model = args[k + 1];
+          }
+        }
+        st = c.set_helper_thinking(model, args[++i]);
+      } else if (args[i] == "--for" && i + 1 < args.size()) {
+        ++i;
       } else if (args[i] == "--context" && i + 1 < args.size()) {
         ++i;
         st = c.set_assistant_context(
@@ -3424,6 +3435,17 @@ main(int argc, char** argv)
       // Never Auto's: chosen by name alone (an abliterated helper).
       if (jget(m, "by_name", false)) {
         drafter += "  by name only";
+      }
+      if (const Json th = jget(m, "thinking", Json()); th.is_object()) {
+        std::string levels;
+        for (const auto& l : jget(th, "levels", Json::array())) {
+          levels += (levels.empty() ? "" : "|") + l.get<std::string>();
+        }
+        drafter += std::format("  thinking {} of {}{}",
+                               jget<std::string>(th, "level", "off"),
+                               levels,
+                               jget(th, "always", false)
+                                   ? " (always reasons)" : "");
       }
       const Json& sm = m["sampling"];
       const std::string sampler =

@@ -109,6 +109,10 @@ inline constexpr std::string_view kOpUpscaleVideo = "upscale-video";
 // no job of its own -- an upscale-video whose model is RelayVSR -- but a
 // newer vpipe's stage (relayvsr-upscale, §15 0zzzq): supports() says.
 inline constexpr std::string_view kOpUpscaleRelay = "upscale-relayvsr";
+// ...by KANDINSKY IMAGESR 2.0 (the `upscale` block's `kind` "kandinsky",
+// DESIGN §4f): an upscale-image whose model is it, on a vpipe with its
+// stage (kandinsky-image-sr, §15 0zzzzu): supports() says.
+inline constexpr std::string_view kOpUpscaleKandinsky = "upscale-kandinsky";
 // What an engine runs that is no job of its own: a clip REGENERATED at a
 // larger size (Open-H3-Regenerate-2K, DESIGN §4q) -- a generate-video
 // past 768P drafted and refined, or an upscale-video by the refiner

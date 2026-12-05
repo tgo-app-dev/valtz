@@ -1698,8 +1698,11 @@ missing_loras(const ModelEntry& m, const TuningContext& ctx,
     const Json pi = jget(vp, "pi_h3", Json::object());
     const std::string key = pi_h3_key(overrides);
     if (!ctx.pi_adapters.contains(key)) {
-      const auto id = jget<std::string>(jget(pi, "adapters", Json::object()),
-                                        key.c_str(), "");
+      const auto v = ctx.pi_adapter_ids.find(key);
+      const auto id = v != ctx.pi_adapter_ids.end()
+          ? v->second
+          : jget<std::string>(jget(pi, "adapters", Json::object()),
+                              key.c_str(), "");
       return id.empty() ? Json::array() : Json::array({id});
     }
     return Json::array();

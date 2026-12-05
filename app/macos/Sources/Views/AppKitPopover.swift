@@ -214,9 +214,20 @@ private struct AppKitPopover<Content: View>: NSViewRepresentable {
             c.popover = p
             c.host = host
             let b = v.bounds
-            let at = CGRect(x: b.minX + anchor.x * b.width - 1,
+            var at = CGRect(x: b.minX + anchor.x * b.width - 1,
                             y: b.minY + (1 - anchor.y) * b.height - 1,
                             width: 2, height: 2)
+            // AppKit shows nothing aimed at a point it counts out of
+            // sight: a scroll view's clip -- the prompt row's, on Gen --
+            // may take an anchor drawn whole as half cut. Aimed at its
+            // nearest point that is in sight.
+            let vis = v.visibleRect
+            if !vis.isEmpty, !vis.intersects(at) {
+                at.origin.x = min(max(at.midX, vis.minX + 1),
+                                  vis.maxX - 1) - 1
+                at.origin.y = min(max(at.midY, vis.minY + 1),
+                                  vis.maxY - 1) - 1
+            }
             p.show(relativeTo: at, of: v, preferredEdge: Self.side(edge))
             c.watch(p)
         }

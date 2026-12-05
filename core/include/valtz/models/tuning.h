@@ -198,9 +198,12 @@ struct TuningContext {
   bool hyperflow_installed = false;  // `hyperflow.lora`
   bool pika_installed = false;       // `pika_flex.lora`
   // pi-H3 (`pi_h3`): a pruned DiT it runs over (`dits`, the first here)
-  // and the adapters here, by their key ("4-dwd", "2-dwd", "4", "2").
+  // and the adapters here, by their key ("4-dwd", "2-dwd", "4", "2") --
+  // each the VERSION of its line in use (1.0, 1.5: Capabilities' pop-up),
+  // which `pi_adapter_ids` names for every key, here or not.
   bool pi_dit_installed = false;
   std::set<std::string> pi_adapters;
+  std::map<std::string, std::string> pi_adapter_ids;
   bool flash_installed = false;      // `hyperflow_flash.dit`
   bool taomate_installed = false;    // `taomate.lora`
   bool vdn_installed = false;        // `vdn.branch`

@@ -59,6 +59,10 @@ a layer or a timeline, say so and suggest the words to ask that agent.
   true; `download_status` says how far. Some come in parts: MiniMax H3's
   FL2VA and Ref2VA partitions each need its text encoder and VAE,
   downloaded once for both -- the plan says what is here already.
+- Versions: some adapters come in versions (the Turbo LoRAs v1.0-v1.3,
+  pi-H3 1.0 / 1.5). `model_versions` lists them and which runs;
+  `set_model_version` chooses one -- only at the person's word -- or
+  "auto" (the newest downloaded).
 
 ## Answering
 

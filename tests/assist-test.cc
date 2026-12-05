@@ -1641,6 +1641,13 @@ TEST(assist, an_expanders_reply_is_read_after_its_thinking)
   CHECK(outside_thinking("reasoning" + e + " answer") == " answer");
   CHECK(outside_thinking("a" + s + "b" + e + "c" + s + "d" + e + "e") ==
         "ace");
+  // What is inside, for the person: blocks joined, trimmed, an open one
+  // to the end, a stream that began inside one from its start.
+  CHECK(inside_thinking("plain") == "");
+  CHECK(inside_thinking("a" + s + " b " + e + "c" + s + "\nd\n" + e) ==
+        "b\n\nd");
+  CHECK(inside_thinking(s + "still thinking" ) == "still thinking");
+  CHECK(inside_thinking("reasoning " + e + " answer") == "reasoning");
   CHECK(py_format("x {{\"k\":\"v\"}} input: {}\nout:", "a {fox}") ==
         "x {\"k\":\"v\"} input: a {fox}\nout:");
   const std::string reply =

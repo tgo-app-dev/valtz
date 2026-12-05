@@ -77,28 +77,30 @@ struct InspectorView: View {
                     .padding(.vertical, 6)
                     .overlay(alignment: .top) { Divider() }
             } else {
+                // ( Information | Assets ) a glass capsule, the stacking
+                // switch a glass circle beside it -- the row a quarter
+                // taller than a segmented control's.
                 HStack(spacing: 8) {
-                    Picker("Section", selection: Binding(
-                        get: { section },
-                        set: { model.inspectorTab = $0 })) {
-                        ForEach(sections) { t in
-                            Label(t.label, systemImage: t.symbol).tag(t)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .tourTarget("inspector.picker")
-                    // Made again when its sections change (the Prompt
-                    // Editor's two, the stage's three): the segmented
-                    // control keeps the widths it had, and the new labels
-                    // were cut to "…".
-                    .id(model.promptImmersive)
+                    GlassSegments(
+                        items: sections.map {
+                            GlassSegment(value: $0, label: $0.label,
+                                         symbol: $0.symbol)
+                        },
+                        selection: Binding(
+                            get: { section },
+                            set: { t in
+                                withAnimation(AppModel.motion) {
+                                    model.inspectorTab = t
+                                }
+                            }),
+                        fill: true)
+                        .tourTarget("inspector.picker")
                     modeButton
                 }
                 .padding(.leading, 16)
-                .padding(.trailing, 10)
-                .padding(.top, 10)
-                .padding(.bottom, 6)
+                .padding(.trailing, 12)
+                .padding(.top, 11)
+                .padding(.bottom, 8)
                 content(section, stacked: false)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
@@ -122,10 +124,13 @@ struct InspectorView: View {
             Image(systemName: "rectangle.split.1x2")
                 .font(.system(size: 13))
                 .foregroundStyle(on ? Color.accentColor : Color.secondary)
-                .frame(width: 24, height: 22)
-                .background(RoundedRectangle(cornerRadius: 5)
-                    .fill(on ? Color.accentColor.opacity(0.18) : .clear))
-                .contentShape(Rectangle())
+                .frame(width: GlassSegments<Int>.height,
+                       height: GlassSegments<Int>.height)
+                .glassEffect(on ? .regular.tint(Color.accentColor
+                                                .opacity(0.25))
+                                : .regular,
+                             in: Circle())
+                .contentShape(Circle())
         }
         .buttonStyle(.plain)
         .help(on ? "Show one section at a time"
@@ -217,18 +222,7 @@ struct InspectorView: View {
                       !readOnly {
                 // An empty project: set up here, or by its first result.
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 10) {
-                        section("Project") {
-                            Text("Its first result makes the project a still or a timeline. Or set it up now:")
-                                .font(.system(size: 11))
-                                .foregroundStyle(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        ProjectSetupForm(model: model)
-                    }
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 14)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    EmptyProjectSetup(model: model)
                 }
             } else {
                 ContentUnavailableView(
@@ -277,33 +271,22 @@ struct InspectorView: View {
     }
 
     /// A composition's information, read (CompositionInfoSection: a
-    /// pencil on what may change); the project's with New Project… while
-    /// it holds nothing yet, another with Use as Project.
+    /// pencil on what may change); one not the project's with Use as
+    /// Project -- a capsule at the right, as an empty project's Set Up
+    /// Project. A new composition is the Asset Library's to make.
     @ViewBuilder
     private func composition(_ a: AssetDTO) -> some View {
         CompositionInfoSection(model: model, asset: a, readOnly: readOnly)
-        if !readOnly {
-            if a.isProject {
-                if projectIsBare(a) {
-                    NewProjectButton(model: model).controlSize(.small)
-                }
-            } else {
+        if !readOnly, !a.isProject {
+            HStack {
+                Spacer()
                 Button("Use as Project") { model.useAsProject(a) }
+                    .buttonStyle(.glassProminent)
+                    .buttonBorderShape(.capsule)
+                    .controlSize(.regular)
                     .help("Make this composition the project's")
-                    .controlSize(.small)
             }
         }
-    }
-
-    /// The project holds nothing yet: its composition shows nothing, and
-    /// no other picture, clip or sound is among the assets -- a new
-    /// project is offered only then.
-    private func projectIsBare(_ a: AssetDTO) -> Bool {
-        let shows = a.layerStack.contains { $0.source != nil || $0.isMarkup }
-        let others = model.assets.contains {
-            $0.id != a.id && $0.kind != "text"
-        }
-        return !shows && !others
     }
 
     private func details(_ a: AssetDTO) -> some View {
@@ -1237,91 +1220,6 @@ struct FilterField: View {
     }
 }
 
-/// The project set up (DESIGN §6a): a STILL (a picture project), a
-/// TIMELINE (clips) or SOUND alone, at a size -- the project's
-/// composition from now on.
-struct ProjectSetupForm: View {
-    @Bindable var model: AppModel
-    var done: (() -> Void)?
-    @State private var kind = 0       // 0 still, 1 timeline, 2 sound
-    @State private var width = 1024
-    @State private var height = 1024
-    /// What exporting the project writes: Rec. 709, 24 fps, stereo at
-    /// 48 kHz unless chosen otherwise -- from the project's as it is (an
-    /// intermediate format set before it is set up stays).
-    @State private var output = OutputSettingsDTO()
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Picker("Type", selection: $kind) {
-                Text("Still").tag(0)
-                Text("Timeline").tag(1)
-                Text("Sound").tag(2)
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .onChange(of: kind) { _, k in
-                // A clip's usual frame, a picture's.
-                if k == 1, width == 1024, height == 1024 {
-                    (width, height) = (832, 480)
-                } else if k == 0, width == 832, height == 480 {
-                    (width, height) = (1024, 1024)
-                }
-            }
-            if kind != 2 {
-                HStack(spacing: 4) {
-                    TextField("Width", value: $width, format: .number.grouping(.never))
-                        .frame(width: 64)
-                    Text(verbatim: "×").foregroundStyle(.secondary)
-                    TextField("Height", value: $height, format: .number.grouping(.never))
-                        .frame(width: 64)
-                    Text("pixels").foregroundStyle(.secondary)
-                }
-                .textFieldStyle(.roundedBorder)
-                .monospacedDigit()
-            } else {
-                Text("No picture: sounds alone, mixed.")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-            }
-            OutputFields(kind: ProjectKind(rawValue: kind) ?? .still,
-                         output: $output)
-                .onAppear { output = model.projectOutput }
-            Button("Set Up Project") {
-                model.setUpProject(ProjectKind(rawValue: kind) ?? .still,
-                                   width: max(1, width),
-                                   height: max(1, height), output: output)
-                done?()
-            }
-            .keyboardShortcut(.defaultAction)
-            .disabled(kind != 2 && (width < 1 || height < 1
-                                    || width > 32768 || height > 32768))
-        }
-        .controlSize(.small)
-    }
-}
-
-/// New Project…: a new project composition, set up in a popover; the one
-/// there now stays among the assets.
-struct NewProjectButton: View {
-    @Bindable var model: AppModel
-    @State private var open = false
-
-    var body: some View {
-        Button("New Project…") { open = true }
-            .help("Set up a new project composition; this one stays an asset")
-            .popover(isPresented: $open, arrowEdge: .bottom) {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("New Project")
-                        .font(.headline)
-                    ProjectSetupForm(model: model) { open = false }
-                }
-                .padding(14)
-                .frame(width: 260)
-            }
-    }
-}
-
 extension View {
     /// A click acted on AT ONCE, and a second within the double-click
     /// interval told apart by its time -- in place of a count-2 tap gesture
@@ -1654,5 +1552,68 @@ private struct PixelField: View {
         guard let v else { return "" }
         let t = (v * 10).rounded() / 10
         return t == t.rounded() ? String(Int(t)) : String(format: "%.1f", t)
+    }
+}
+
+/// A choice of a few, as a segmented control but a Liquid Glass CAPSULE:
+/// the chosen one a pill inside it, gliding to the next. The inspector's
+/// ( Information | Assets ), an empty project's Still | Timeline | Sound.
+struct GlassSegment<Value: Hashable>: Identifiable {
+    let value: Value
+    let label: LocalizedStringKey
+    var symbol: String?
+    var id: Value { value }
+}
+
+struct GlassSegments<Value: Hashable>: View {
+    let items: [GlassSegment<Value>]
+    @Binding var selection: Value
+    /// The capsule the width it is given, its segments sharing it; else
+    /// each its label's.
+    var fill = false
+    /// Its height, and the round buttons' beside it.
+    static var height: CGFloat { 28 }
+    @Namespace private var pill
+
+    var body: some View {
+        HStack(spacing: 2) {
+            ForEach(items) { item in
+                let on = item.value == selection
+                Button {
+                    selection = item.value
+                } label: {
+                    Group {
+                        if let symbol = item.symbol {
+                            Label(item.label, systemImage: symbol)
+                        } else {
+                            Text(item.label)
+                        }
+                    }
+                    .font(.system(size: 11, weight: on ? .semibold
+                                                       : .regular))
+                    .lineLimit(1)
+                    .foregroundStyle(on ? Color.primary : Color.secondary)
+                    .padding(.horizontal, 12)
+                    .frame(maxWidth: fill ? .infinity : nil)
+                    .frame(height: Self.height - 6)
+                    .background {
+                        if on {
+                            Capsule()
+                                .fill(Color.primary.opacity(0.11))
+                                .matchedGeometryEffect(id: "pill",
+                                                       in: pill)
+                        }
+                    }
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(on ? .isSelected : [])
+            }
+        }
+        .padding(3)
+        .frame(maxWidth: fill ? .infinity : nil)
+        .frame(height: Self.height)
+        .glassEffect(.regular, in: Capsule())
+        .animation(.smooth(duration: 0.22), value: selection)
     }
 }

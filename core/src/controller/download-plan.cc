@@ -382,14 +382,25 @@ Controller::download_plan(const std::string& id, const PlanAsk& ask) const
           dits.push_back(d.get<std::string>());
         }
       }
-      const auto adapters = pi_adapters(pi);
+      // An adapter by the version of its line in use (pi-H3 1.0, 1.5);
+      // a version asked for is its line's.
+      auto adapters = pi_adapters(pi);
+      const bool adapter =
+          std::ranges::find(adapters, m.id) != adapters.end() ||
+          (!m.version_of.empty() &&
+           std::ranges::find(adapters, m.version_of) != adapters.end());
+      for (auto& a : adapters) {
+        if (const auto* ae = _catalog.find(a)) {
+          a = version_in_use(*ae)->id;
+        }
+      }
       if (std::ranges::find(dits, m.id) != dits.end()) {
         need_one_of(m, adapters,
                     std::format("{} runs only under one of pi-H3's "
                                 "adapters",
                                 m.name),
                     true);
-      } else if (std::ranges::find(adapters, m.id) != adapters.end()) {
+      } else if (adapter) {
         need_one_of(m, dits,
                     std::format("{} runs only over pi-H3's pruned DiT",
                                 m.name),
@@ -743,6 +754,7 @@ Controller::download_plan(const std::string& id, const PlanAsk& ask) const
       const auto adapters = pi_adapters(b);
       const auto* with = adapters.empty() ? nullptr
                                           : _catalog.find(adapters[0]);
+      with = with ? version_in_use(*with) : nullptr;
       double sum = 0;
       for (const auto& r : asked->requires_models) {
         if (const auto* d = _catalog.find(r); d && !present(*d)) {

@@ -1252,6 +1252,21 @@ build_image(const JobSpec& job, const std::vector<RefImage>& refs,
   }
   Json gen_cfg = {{"height", height}, {"width", width}, {"steps", steps},
                   {"seed", seed}, {"keep_loaded", keep_models_s(job)}};
+  // A BATCH: its pictures stepped together (one mosaic previewing them,
+  // any stopped by the stage's stop_images), picture b at the seed + b.
+  const int batch = std::clamp(jget(job.params, "batch_size", 1), 1, 64);
+  if (batch > 1) {
+    gen_cfg["batch_size"] = batch;
+    // Stepped together (one mosaic previewing them) unless asked one
+    // after another; each at the next seed, or each drawn anew.
+    gen_cfg["batch_mode"] =
+        jget<std::string>(job.params, "batch_mode", "") == "serial"
+            ? "serial" : "parallel";
+    gen_cfg["seed_sequence"] =
+        jget<std::string>(job.params, "batch_seeds", "") == "random"
+            ? "randomize" : "increment";
+    g.command_stage = "generate-image";
+  }
   gen_cfg = merged(gen_cfg, accel_of(job));
   // A community DiT in place of the model's (Favor's Custom).
   if (!job.model.dit.empty()) {
@@ -1314,8 +1329,18 @@ build_image(const JobSpec& job, const std::vector<RefImage>& refs,
       break;
     }
   }
+  // A batch's pictures numbered: <stem>-0.png, <stem>-1.png, ...
+  std::string save_path = g.output.string();
+  if (batch > 1) {
+    const auto stem = g.output.parent_path() / g.output.stem();
+    save_path = stem.string() + "-%d" + g.output.extension().string();
+    for (int b = 0; b < batch; ++b) {
+      g.batch_files.push_back(std::format("{}-{}{}", stem.string(), b,
+                                          g.output.extension().string()));
+    }
+  }
   stages.push_back(stage("save-image", "save-image", std::move(save_in),
-                         {{"path", g.output.string()},
+                         {{"path", save_path},
                           {"bit_depth", 16},
                           {"software_host", valtz_software()}}));
 
@@ -4366,6 +4391,92 @@ build_relayvsr_image(const JobSpec& job, const Json& up)
   return g;
 }
 
+// upscale-image by KANDINSKY IMAGESR 2.0 (the `upscale` block's `kind`
+// "kandinsky"; vpipe's kandinsky-image-sr, DESIGN §4f): one step a
+// 1024-pixel tile, the picture made at exactly one of its factors (the
+// block's `factors`: 2, 4) times what it reads. Read at the picture's
+// own size -- all its detail -- at the least factor that reaches the
+// size asked (the largest where none does), the result fitted to that
+// size by lanczos; no seed (it draws no noise), written as an 8-bit PNG
+// (the stage's u8, as the release saves). Its Creativity (0-8, the
+// release's presets) and the arithmetic of Settings › Upscaling go on
+// the stage.
+Result<BuiltGraph>
+build_kandinsky_image(const JobSpec& job, const Json& up)
+{
+  const JobInput& in = job.inputs.front();
+  const int W = jget(job.params, "width", 0);
+  const int H = jget(job.params, "height", 0);
+  VALTZ_ASSIGN(media::PixelSize src, media::oriented_size(in.path));
+  if (src.width <= 0 || src.height <= 0) {
+    return make_error(Code::InvalidArgument, "an upscale needs a picture");
+  }
+  std::vector<int> factors;
+  for (const auto& f : jget(up, "factors", Json::array({2, 4}))) {
+    if (f.is_number_integer() && f.get<int>() >= 1) {
+      factors.push_back(f.get<int>());
+    }
+  }
+  std::ranges::sort(factors);
+  if (factors.empty()) {
+    factors = {4};
+  }
+  const double need = std::max(static_cast<double>(W) / src.width,
+                               static_cast<double>(H) / src.height);
+  int factor = factors.back();
+  for (const int f : factors) {
+    if (f + 1e-9 >= need) {
+      factor = f;
+      break;
+    }
+  }
+  BuiltGraph g;
+  const std::string jid = job.id.str();
+  g.output = job.output_dir / std::format("{}.png", jid);
+  g.width = W;
+  g.height = H;
+  RefFeed f;
+  f.stage = "read";
+  f.path = in.path;
+  f.size = src;
+  f.fitted = src;
+  f.channels = 3;
+  g.references.push_back(f);
+  Json stages = Json::array();
+  stages.push_back(stage("read", ex::kSourceType, Json::array(),
+                         Json::object()));
+  Json up_cfg = merged({{"hf_dir", job.model.dir.string()},
+                        {"upscale_factor", factor},
+                        {"output_dtype", "u8"}},
+                       declared_of(job, "upscale"));
+  const Json all = accel_of(job);
+  for (const char* k : {"i8_gemm", "i8_gemm_tier", "sage_attn", "sage_pv8",
+                        "ane_ffn", "ane_qkv", "ane_rows", "ane_int8",
+                        "ane_int8_tier"}) {
+    if (all.contains(k)) {
+      up_cfg[k] = all[k];
+    }
+  }
+  stages.push_back(stage("upscale", "kandinsky-image-sr",
+                         Json::array({port("read")}), std::move(up_cfg)));
+  std::string last = "upscale";
+  if (factor * src.width != W || factor * src.height != H) {
+    stages.push_back(stage("fit", "image-resample",
+                           Json::array({port(last)}),
+                           {{"width", W}, {"height", H}, {"fit", "stretch"},
+                            {"algorithm", "lanczos"}}));
+    last = "fit";
+  }
+  stages.push_back(stage("write", "save-image", Json::array({port(last)}),
+                         {{"path", g.output.string()},
+                          {"format", "png"},
+                          {"bit_depth", 8}}));
+  g.spec = {{"id", "valtz-" + jid},
+            {"stages", stages},
+            {"subpipelines", Json::array()}};
+  return g;
+}
+
 }  // namespace
 
 Result<BuiltGraph>
@@ -4386,6 +4497,9 @@ build_upscale_image(const JobSpec& job)
                        "upscale", Json::object());
   if (jget<std::string>(up, "kind", "") == "relayvsr") {
     return build_relayvsr_image(job, up);
+  }
+  if (jget<std::string>(up, "kind", "") == "kandinsky") {
+    return build_kandinsky_image(job, up);
   }
   // The restorer's latent is in patches of two: sides of 16.
   const int grid = std::max(8, jget(up, "grid", 16));
@@ -5222,7 +5336,7 @@ untune_stages(const JobSpec& job, Json& graph)
       "generate-image",  "generate-video",        "generate-audio",
       "text-to-speech",  "vae-decode",            "vae-encode",
       "latent-upscale",  "diffusion-conditioner", "video-ref-encoder",
-      "relayvsr-upscale",
+      "relayvsr-upscale", "kandinsky-image-sr",
   };
   // A graph's stages, and those of the subpipelines it holds.
   auto walk = [&](auto& self, Json& g) -> void {

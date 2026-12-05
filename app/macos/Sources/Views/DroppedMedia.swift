@@ -96,7 +96,9 @@ enum DroppedMedia {
     /// A row of Assets in the drag ("valtz-asset:<id>"), and the stage's
     /// own drag ("valtz-stage"): each place takes those itself.
     static func rows(_ pb: NSPasteboard) -> [String] {
-        strings(pb).compactMap { AppModel.draggedAsset($0) }
+        var seen = Set<String>()
+        return strings(pb).flatMap { AppModel.draggedAssetList($0) }
+            .filter { seen.insert($0).inserted }
     }
 
     /// A FOLDER of Assets in the drag ("valtz-folder:<id>"): the row

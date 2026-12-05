@@ -886,3 +886,109 @@ struct ToolCallBlockView: View {
         return code.reduce(0) { $0 + CodeBlockCache.lineCount($1.value) }
     }
 }
+
+/// A model's REASONING in the agent's chat (a model that thinks): a block
+/// as a code block looks, its words in the code's type. Open while it is
+/// written -- its last lines in sight as they come -- and folded to its
+/// header once the reply is done; a click opens it, whole, scrolling past
+/// a height.
+struct ThinkingBlockView: View {
+    let text: String
+    /// Still being written.
+    var live = false
+
+    /// Opened or shut by the person; nil, as `live` says.
+    @State private var chosen: Bool?
+    @State private var copied = false
+
+    private var open: Bool { chosen ?? live }
+
+    /// The tallest it is while written (its tail in sight), and opened.
+    static let liveHeight: CGFloat = 150
+    static let openHeight: CGFloat = 440
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            header
+            if open {
+                Divider().opacity(0.6)
+                ViewThatFits(in: .vertical) {
+                    words
+                    ScrollView(.vertical) { words }
+                        .defaultScrollAnchor(live ? .bottom : .top)
+                }
+                .frame(maxHeight: live ? Self.liveHeight : Self.openHeight)
+            }
+        }
+        .background(Color.primary.opacity(0.045),
+                    in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous)
+            .strokeBorder(Color.primary.opacity(0.09), lineWidth: 0.5))
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var words: some View {
+        Text(verbatim: text)
+            .font(CodeHighlight.font)
+            .foregroundStyle(.secondary)
+            .textSelection(.enabled)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+    }
+
+    private var header: some View {
+        HStack(spacing: 8) {
+            Button {
+                withAnimation(AppModel.motion) { chosen = !open }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "chevron.right")
+                        .font(.caption2.weight(.semibold))
+                        .rotationEffect(.degrees(open ? 90 : 0))
+                        .frame(width: 12)
+                    Image(systemName: "brain")
+                        .font(.caption)
+                    Text(live ? "Thinking…" : "Thinking")
+                        .font(.caption.weight(.semibold))
+                    Text(Self.words(text))
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.tertiary)
+                    Spacer(minLength: 6)
+                }
+                .foregroundStyle(.secondary)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(open ? String(localized: "Hide its reasoning")
+                       : String(localized: "Show its reasoning"))
+            Button {
+                let pb = NSPasteboard.general
+                pb.clearContents()
+                pb.setString(text, forType: .string)
+                withAnimation(AppModel.motion) { copied = true }
+                Task { @MainActor in
+                    try? await Task.sleep(for: .seconds(1.5))
+                    withAnimation(AppModel.motion) { copied = false }
+                }
+            } label: {
+                Label(copied ? String(localized: "Copied")
+                             : String(localized: "Copy"),
+                      systemImage: copied ? "checkmark" : "doc.on.doc")
+                    .font(.caption)
+            }
+            .buttonStyle(.borderless)
+            .help("Copy its reasoning")
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
+    }
+
+    /// "1,234 words".
+    static func words(_ t: String) -> String {
+        let n = t.split(whereSeparator: \.isWhitespace).count
+        return n == 1 ? String(localized: "1 word")
+                      : String(localized: "\(n) words")
+    }
+}

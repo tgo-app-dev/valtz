@@ -110,6 +110,8 @@ private:
   Status attach_(bool fresh);
   Status write_origin_();
   Status move_held_into_package_();
+  // The media a Save holds: all but the scratch tray's (DESIGN §10a Gen).
+  Result<std::set<std::string>> saved_blobs_() const;
 
   std::filesystem::path                _dir;
   std::optional<std::filesystem::path> _package;

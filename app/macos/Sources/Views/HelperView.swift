@@ -6,9 +6,8 @@ import SwiftUI
 /// by the core so valtzctl takes it too -- and how it runs: the sampler
 /// its model card recommends, and the drafter it decodes ahead with; and
 /// how often it looks when it watches a clip (a video summary, DESIGN
-/// §4i); while the Agent is switched on (Settings › Experimental), where
-/// the agent thinks and with what (AgentSettingsSection); how long a
-/// conversation it reads -- its context -- and whether the agent compacts
+/// §4i); where the agent thinks and with what (AgentSettingsSection);
+/// how long a conversation it reads -- its context -- and whether the agent compacts
 /// one past it (DESIGN §9b); and, for debugging, whether the agent's
 /// turns show their speed.
 struct HelperView: View {
@@ -67,27 +66,20 @@ struct HelperView: View {
                             }
                             .settingsMark(String(localized: "Multi-token prediction"))
                         }
-                        LabeledContent("Thinking") {
-                            Text("Off: it answers straight away")
-                        }
-                        .settingsMark(String(localized: "Thinking"))
+                        ThinkingPicker(model: model, helper: h)
                     }
                 }
                 if let m = list.micro {
                     microSection(m)
                 }
-                if model.agentEnabled {
-                    AgentSettingsSection(model: model)
-                }
+                AgentSettingsSection(model: model)
                 contextSection(list)
             } else {
                 Section {
                     Text("No helper is known to this build.")
                         .foregroundStyle(.secondary)
                 }
-                if model.agentEnabled {
-                    AgentSettingsSection(model: model)
-                }
+                AgentSettingsSection(model: model)
             }
             Section {
                 Toggle("Show the Helper's Speed", isOn: Binding(
@@ -98,7 +90,7 @@ struct HelperView: View {
                 Text("Debugging")
                     .settingsMark(String(localized: "Debugging"))
             } footer: {
-                Text("Under each of the agent's turns and each suggested prompt, in small type: the tokens it read (prefill) and wrote (decode), how fast, how many tokens a round of its drafter bought and how many of its drafts were kept, and how much of the conversation it went on from. The Agent is switched on in Settings › Experimental.")
+                Text("Under each of the agent's turns and each suggested prompt, in small type: the tokens it read (prefill) and wrote (decode), how fast, how many tokens a round of its drafter bought and how many of its drafts were kept, and how much of the conversation it went on from.")
                     .foregroundStyle(.secondary)
             }
         }
@@ -218,7 +210,7 @@ struct HelperView: View {
             Text("Long Conversations")
                 .settingsMark(String(localized: "Long Conversations"))
         } footer: {
-            Text("The helper reads a conversation up to its context. Auto gives it as much of the model’s own as this Mac’s memory holds, its words kept beside the model; less leaves more memory for the pictures. Past it, the agent compacts the conversation: the model writes notes on the work so far, and goes on from them and its latest turns. Switched off, a session stops there. For sessions started after a change; the Agent is in Settings › Experimental.")
+            Text("The helper reads a conversation up to its context. Auto gives it as much of the model’s own as this Mac’s memory holds, its words kept beside the model; less leaves more memory for the pictures. Past it, the agent compacts the conversation: the model writes notes on the work so far, and goes on from them and its latest turns. Switched off, a session stops there. For sessions started after a change.")
                 .foregroundStyle(.secondary)
         }
     }
@@ -494,14 +486,60 @@ struct HelperView: View {
     }
 }
 
-/// Settings › Agentic Helper › Agent, while Settings › Experimental has
-/// the Agent on (DESIGN §9b): where the agent's model
+/// Settings › Agentic Helper › Agent (DESIGN §9b): where the agent's
+/// model
 /// thinks -- the helper (this Mac's, or a fleet member's, as Offload
 /// Policies send agent turns) or a cloud API -- which model it is here
 /// (the Agentic Helper's, or one of its own: DeepSeek V4.1 Flash) and the
 /// most that model may hold, whether each step it takes waits for the
 /// person, and a cloud's provider, model and key (into the Keychain,
 /// never kept here).
+/// How a helper THINKS, for Enhance and the agent's turns on it (Settings
+/// › Agentic Helper; Controller::set_helper_thinking): Off -- it answers
+/// straight away, the default -- or On, or a level where its chat
+/// template takes one. A model that always reasons (Inkling 2) is at its
+/// least at Off. Kept per model.
+struct ThinkingPicker: View {
+    @Bindable var model: AppModel
+    let helper: HelperList.Helper
+
+    var body: some View {
+        if let t = helper.thinking {
+            Picker("Thinking", selection: Binding(
+                get: { t.level },
+                set: { model.setHelperThinking(helper.id, level: $0) })) {
+                ForEach(t.levels, id: \.self) { l in
+                    Text(Self.label(l, always: t.always)).tag(l)
+                }
+            }
+            .settingsMark(String(localized: "Thinking"))
+            .help(t.always
+                  ? String(localized: "This model always reasons; Off asks it for the least. Its reasoning is never shown as its answer.")
+                  : String(localized: "Thinking, the model reasons before it answers: better on hard requests, slower. Its reasoning is never shown as its answer."))
+        } else {
+            LabeledContent("Thinking") {
+                Text("Off: it answers straight away")
+            }
+            .settingsMark(String(localized: "Thinking"))
+        }
+    }
+
+    static func label(_ level: String, always: Bool) -> String {
+        switch level {
+        case "off":
+            always ? String(localized: "Least: it always reasons")
+                   : String(localized: "Off: it answers straight away")
+        case "on": String(localized: "On")
+        case "low": String(localized: "Low")
+        case "medium": String(localized: "Medium")
+        // Its own key: the frame size's "High" is another word.
+        case "high": String(localized: "thinking.high",
+                            defaultValue: "High")
+        default: level
+        }
+    }
+}
+
 struct AgentSettingsSection: View {
     @Bindable var model: AppModel
     /// The key typed, until it is saved: never written anywhere else.
@@ -571,6 +609,12 @@ struct AgentSettingsSection: View {
         }
         .settingsMark(String(localized: "Model"),
                       String(localized: "DeepSeek"))
+        // Its thinking, where its model is not the helper's (whose own
+        // row is under How It Runs): the same setting, by model.
+        if let id = s.using, !id.isEmpty, id != list?.using,
+           let h = list?.helper(id) {
+            ThinkingPicker(model: model, helper: h)
+        }
         if let id = s.model, !id.isEmpty, let using = s.using, using != id,
            let chosen = list?.helper(id) {
             LabeledContent {

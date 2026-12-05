@@ -1,5 +1,6 @@
 #include "valtz/agent/agent.h"
 
+#include "valtz/assist/assistant.h"
 #include "valtz/base/text.h"
 
 #include <algorithm>
@@ -231,6 +232,9 @@ to_json(const Message& m)
   if (!m.skills.empty()) {
     j["skills"] = m.skills;
   }
+  if (!m.thinking.empty()) {
+    j["thinking"] = m.thinking;
+  }
   return j;
 }
 
@@ -255,6 +259,7 @@ message_from_json(const Json& j)
   }
   m.stats = jget(j, "stats", Json::object());
   m.said = jget<std::string>(j, "said", "");
+  m.thinking = jget<std::string>(j, "thinking", "");
   for (const auto& a : jget(j, "attached", Json::array())) {
     if (a.is_string()) {
       m.attached.push_back(a.get<std::string>());
@@ -587,8 +592,24 @@ Reply
 reply_from_turn(const Json& turn, int turn_number)
 {
   Reply r;
-  r.raw = jget<std::string>(turn, "text", "");
-  r.content = jget<std::string>(turn, "content", "");
+  // Its reasoning (vpipe's markers round it) is not its words: left out
+  // of `content` and of the calls read leniently, kept apart for the
+  // person. The blank lines a model writes after it go with it.
+  auto words = [](std::string s) {
+    s = assist::outside_thinking(s);
+    const auto b = s.find_first_not_of(" \t\r\n");
+    return b == std::string::npos ? std::string() : s.substr(b);
+  };
+  const std::string text = jget<std::string>(turn, "text", "");
+  r.thinking = assist::inside_thinking(text);
+  // `raw` is the turn's text VERBATIM, reasoning and all: vpipe keys the
+  // context it kept by the reply exactly as it gave it, and renders the
+  // markers back as the model's own reasoning when it must render the
+  // conversation afresh. Given back without it, a thinking session's
+  // every turn read its whole context again ("0 reused").
+  r.raw = text;
+  r.content = words(jget<std::string>(turn, "content", ""));
+  const std::string said = words(text);
   r.finish = jget<std::string>(turn, "finish", "stop");
   std::size_t n = 0;
   for (const auto& c : jget(turn, "tool_calls", Json::array())) {
@@ -599,8 +620,8 @@ reply_from_turn(const Json& turn, int turn_number)
     r.calls.push_back(std::move(call));
   }
   // Calls written that its parser could not read: read leniently.
-  if (r.calls.empty() && r.raw.find("<tool_call>") != std::string::npos) {
-    for (auto& call : written_calls(r.raw)) {
+  if (r.calls.empty() && said.find("<tool_call>") != std::string::npos) {
+    for (auto& call : written_calls(said)) {
       call.id = call_id_for(turn_number, n++);
       r.calls.push_back(std::move(call));
     }

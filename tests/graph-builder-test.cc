@@ -838,6 +838,99 @@ TEST(graph_builder, relayvsr_restores_a_picture_at_4x_or_2x)
   CHECK(find_stage(q->spec, "fit") == nullptr);
 }
 
+// Kandinsky ImageSR 2.0 (vpipe's kandinsky-image-sr): the picture read at
+// its own size, made at the least of its factors reaching the size asked,
+// fitted to it; Creativity and the arithmetic on its stage, no seed.
+TEST(graph_builder, kandinsky_restores_a_picture_at_2x_or_4x)
+{
+  const auto png = test::temp_dir("gb-kandinsky") / "pic.png";
+  {
+    std::vector<std::uint8_t> px(320 * 176 * 4, 120);
+    CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGContextRef ctx = CGBitmapContextCreate(
+        px.data(), 320, 176, 8, 320 * 4, cs,
+        static_cast<std::uint32_t>(kCGImageAlphaNoneSkipLast));
+    CGImageRef img = CGBitmapContextCreateImage(ctx);
+    CFURLRef url = CFURLCreateFromFileSystemRepresentation(
+        nullptr, reinterpret_cast<const UInt8*>(png.c_str()),
+        static_cast<CFIndex>(std::strlen(png.c_str())), false);
+    CGImageDestinationRef dst = CGImageDestinationCreateWithURL(
+        url, CFSTR("public.png"), 1, nullptr);
+    CGImageDestinationAddImage(dst, img, nullptr);
+    REQUIRE(CGImageDestinationFinalize(dst));
+    CFRelease(dst);
+    CFRelease(url);
+    CGImageRelease(img);
+    CGContextRelease(ctx);
+    CGColorSpaceRelease(cs);
+  }
+  JobSpec job = job_for("kandinsky-image-sr", kOpUpscaleImage);
+  job.model.dir = "/m/kandinskylab/Kandinsky-ImageSR-2.0";
+  JobInput in;
+  in.role = "source";
+  in.path = png;
+  in.info.type = media::MediaType::Image;
+  in.info.frame.width = 320;
+  in.info.frame.height = 176;
+  job.inputs.push_back(in);
+  auto factor_for = [&](int W, int H, Json tuning) -> Json {
+    job.params = {{"width", W}, {"height", H}, {"seed", 7},
+                  {"tuning", std::move(tuning)}};
+    auto g = vp::build_upscale_image(job);
+    CHECK(g.ok());
+    if (!g.ok()) {
+      return Json::object();
+    }
+    CHECK(find_stage(g->spec, "generate") == nullptr);
+    CHECK(find_stage(g->spec, "fit-in") == nullptr);
+    const Json* up = find_stage(g->spec, "upscale");
+    CHECK(up != nullptr);
+    if (up == nullptr) {
+      return Json::object();
+    }
+    CHECK(jget<std::string>(*up, "type", "") == "kandinsky-image-sr");
+    CHECK(src_of(up, 0) == "read");
+    CHECK(jget<std::string>(config_of(up), "hf_dir", "") ==
+          "/m/kandinskylab/Kandinsky-ImageSR-2.0");
+    CHECK(jget<std::string>(config_of(up), "output_dtype", "") == "u8");
+    CHECK(!config_of(up).contains("seed"));
+    CHECK(jget<std::string>(config_of(find_stage(g->spec, "write")),
+                            "format", "") == "png");
+    CHECK(g->references.size() == 1);
+    CHECK(!g->references.empty() && g->references[0].size.width == 320);
+    const Json* fit = find_stage(g->spec, "fit");
+    Json out = config_of(up);
+    out["fitted"] = fit ? jget(config_of(fit), "width", 0) : 0;
+    out["written_from"] = src_of(find_stage(g->spec, "write"), 0);
+    return out;
+  };
+  // 1.5x: its 2x, 640 x 352 made, fitted to 480 x 264.
+  Json c = factor_for(480, 264, Json::object());
+  CHECK(jget(c, "upscale_factor", 0) == 2);
+  CHECK(jget(c, "fitted", 0) == 480);
+  CHECK(!c.contains("creativity"));
+  // Exactly 2x: nothing fitted after.
+  c = factor_for(640, 352, Json::object());
+  CHECK(jget(c, "upscale_factor", 0) == 2);
+  CHECK(jget(c, "fitted", -1) == 0);
+  CHECK(jget<std::string>(c, "written_from", "") == "upscale");
+  // 3x: its 4x, 1280 x 704 fitted to 960 x 528; Creativity and the
+  // arithmetic on the stage.
+  c = factor_for(960, 528, {{"creativity", 6}, {"i8_gemm", true},
+                            {"i8_gemm_tier", "token"}, {"ane_ffn", true},
+                            {"ane_qkv", true}});
+  CHECK(jget(c, "upscale_factor", 0) == 4);
+  CHECK(jget(c, "fitted", 0) == 960);
+  CHECK(jget(c, "creativity", 0) == 6);
+  CHECK(jget(c, "i8_gemm", false));
+  CHECK(jget<std::string>(c, "i8_gemm_tier", "") == "token");
+  CHECK(jget(c, "ane_qkv", false));
+  // 6x: past its largest, its 4x fitted up.
+  c = factor_for(1920, 1056, Json::object());
+  CHECK(jget(c, "upscale_factor", 0) == 4);
+  CHECK(jget(c, "fitted", 0) == 1920);
+}
+
 // RelayVSR's 2x checkpoint on a clip: its scale told the stage, the
 // clip read at its own size where twice it reaches the size asked.
 TEST(graph_builder, relayvsr_x2_restores_a_clip_at_twice)
@@ -5865,4 +5958,36 @@ TEST(graph_builder, a_chat_takes_its_makers_system_message_and_thinking)
              .contains("reasoning_effort"));
   CHECK(jget<std::string>(config_of(find_stage(g->spec, "text-prompt")),
                           "text", "") == "Rules. input_text: a fox");
+}
+
+// A BATCH: one generate-image making its pictures together (one mosaic
+// previewing them, the stage taking stop_images), each at the next seed,
+// save-image numbering them -- one output a picture. One picture: none of
+// it.
+TEST(graph_builder, a_batch_of_pictures_is_made_together)
+{
+  JobSpec p = job_for("krea2-turbo", kOpGenerateImage);
+  p.params = {{"prompt", "a kite"}, {"width", 512}, {"height", 512},
+              {"steps", 8}, {"seed", 7}, {"batch_size", 4}};
+  auto g = vp::build_text_to_image(p);
+  REQUIRE_OK(g);
+  const Json c = config_of(find_stage(g->spec, "generate-image"));
+  CHECK(jget(c, "batch_size", 0) == 4);
+  CHECK(jget<std::string>(c, "batch_mode", "") == "parallel");
+  CHECK(jget<std::string>(c, "seed_sequence", "") == "increment");
+  CHECK(jget(c, "seed", 0) == 7);
+  CHECK(g->command_stage == "generate-image");
+  REQUIRE(g->batch_files.size() == 4);
+  const auto path = jget<std::string>(
+      config_of(find_stage(g->spec, "save-image")), "path", "");
+  CHECK(path.find("-%d") != std::string::npos);
+  CHECK(g->batch_files[2].filename().string().find("-2.") !=
+        std::string::npos);
+
+  p.params["batch_size"] = 1;
+  auto one = vp::build_text_to_image(p);
+  REQUIRE_OK(one);
+  CHECK(!config_of(find_stage(one->spec, "generate-image"))
+             .contains("batch_size"));
+  CHECK(one->batch_files.empty() && one->command_stage.empty());
 }

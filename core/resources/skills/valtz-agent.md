@@ -700,6 +700,19 @@ value. Give them only for what the person asks.
    why) -- say it in your answer. Give `favor` or `options` only when
    the person asks for another way; to know how a clip was made first,
    `get_recipe`.
+7. VERSIONS: some adapters are published anew under one name --
+   lightx2v's few-step Turbo LoRAs (v1.0 ... v1.3), pi-H3's (1.0, 1.5).
+   `model_options` says which of a model's come in versions and which
+   runs; `model_versions` lists each version, downloaded or not, and
+   whether the one that runs was chosen or is Automatic (the newest
+   downloaded). Asked "which versions are there?", tell them from it.
+   Asked for one ("use pi-H3 1.0", "the 4-step LoRA v1.2"):
+   `set_model_version` -- it holds for every generation after, as
+   Settings > Capabilities' pop-up does; "auto" gives it back to the
+   newest. Never choose a version unasked. One not downloaded is chosen
+   all the same and said: offer `download_model` (the person approving).
+   pi-H3 1.5 drifts less from an opening picture but is more sensitive
+   to the prompt: MiniMax H3's own prompt format suits it best.
 
 ## Prompts for pictures
 

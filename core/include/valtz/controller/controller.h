@@ -222,6 +222,22 @@ struct GenerateImageRequest {
   // "split" split with the paired Mac (DESIGN §11c), refused -- not
   // made whole -- where it cannot be. Not the recipe's: it made nothing.
   std::string run_on;
+  // The Gen screen's (DESIGN §10a Gen): the result kept out of the
+  // project, in the scratch tray, until accepted (accept_scratch).
+  bool scratch = false;
+  // A BATCH (vpipe's generate-image batch_size, made in parallel): that
+  // many pictures from one request, 1-9 -- picture i at the seed plus i,
+  // each an asset of its own (the first the job's; the rest companions,
+  // "picture-<i>"). Any of them may be stopped while it is made
+  // (stop_batch_pictures).
+  int batch = 1;
+  // Its SEEDS: "increment" (picture i at the seed plus i) or "random"
+  // (each its own, drawn by vpipe -- read back as it runs and recorded on
+  // each picture's recipe). Its MODE: "parallel" (stepped together, one
+  // mosaic previewing them) or "serial" (one after another, each out as
+  // it is done).
+  std::string batch_seeds = "increment";
+  std::string batch_mode = "parallel";
 };
 
 // A clip -- and its soundtrack, made with it -- from a prompt (MiniMax H3
@@ -337,6 +353,9 @@ struct GenerateVideoRequest {
   std::vector<std::optional<AssetId>> inline_media;
   std::string          node;         // as for a picture
   std::string          run_on;       // as for a picture
+  // The Gen screen's (DESIGN §10a Gen): the result kept out of the
+  // project, in the scratch tray, until accepted (accept_scratch).
+  bool scratch = false;
 };
 
 // A SONG from words (YuE2; DESIGN §4d). The prompt holds its style and,
@@ -388,6 +407,9 @@ struct GenerateAudioRequest {
   std::vector<std::string> voice_texts;
   std::string              node;     // as for a picture
   std::string              run_on;   // as for a picture
+  // The Gen screen's (DESIGN §10a Gen): the result kept out of the
+  // project, in the scratch tray, until accepted (accept_scratch).
+  bool scratch = false;
 };
 
 // A model QUANTIZED from its source (catalog `quantize`; vpipe's
@@ -1222,6 +1244,25 @@ public:
   // shows it on a layer, and for the project's composition.
   Status remove_asset(ProjectId, AssetId);
 
+  // THE SCRATCH TRAY (DESIGN §10a Gen; scratch.cc): a generation asked
+  // with `scratch` (the Gen screen's) is tagged "scratch" -- no part of
+  // the project: not in Assets, not in the Atlas -- and "tray"; its
+  // prompt "scratch" too while only scratch is made from it. ACCEPTED,
+  // it and its chain -- its prompt, references, theirs -- lose "scratch"
+  // (a command); it stays in the tray until the tray is CLEARED, which
+  // removes what was never accepted (how many: the result).
+  static bool is_scratch(const project::Asset&);
+  Status accept_scratch(ProjectId, AssetId);
+  // An asset the Gen screen made by other means -- a picture marked up,
+  // its edited copy -- tagged scratch, and put in the tray if `tray`. In
+  // no command: what it tags is made in the same breath.
+  Status mark_scratch(ProjectId, AssetId, bool tray);
+  Result<int> clear_scratch_tray(ProjectId);
+  // One tray item DROPPED (a tile's trash): a scratch result removed, as
+  // Clear removes it -- refused while something is made from it -- an
+  // accepted one only taken out of the tray, the project's still.
+  Status drop_scratch(ProjectId, AssetId);
+
   // The PROJECT's OUTPUT (DESIGN §6b; project::OutputSettings): what
   // exporting the project writes -- its colour space, a timeline's frame
   // rate, its sound's channels and sample rate; an asset keeps its own.
@@ -1801,6 +1842,19 @@ public:
   // an option, never Auto's. A helper without one, or one not installed,
   // decodes with MTP. Kept in assistant.json ("drafter", "drafter_bits").
   Status set_assistant_drafter(const std::string& kind, int bits);
+  // A helper's THINKING, per model -- for Enhance and the agent's turns
+  // on it: "off" (the default: it answers straight away), "on", or a
+  // level, "low" / "medium" / "high" (vpipe's reasoning_effort low /
+  // medium / xhigh) where its chat template takes one (catalog
+  // engine.vpipe.thinking.levels; Qwen3.5: off / on). A model that
+  // always reasons (`always`: Inkling 2) is at its least at "off". Kept
+  // in assistant.json ("thinking": {model: level}).
+  Status set_helper_thinking(const std::string& model,
+                             const std::string& level);
+  // A model's levels, and the one set.
+  std::vector<std::string> thinking_levels(
+      const models::ModelEntry& m) const;
+  std::string thinking_of(const models::ModelEntry& m) const;
   // What the page shows: {"choice", "auto" (the pick), "using",
   // "keep_loaded" (seconds), "drafter", "drafter_bits", "models":
   // [{"id", "name", "state", "fits", "disk_gb", "min_ram_gb", "rank",
@@ -2336,6 +2390,11 @@ public:
 
   // Define a derived image asset for the request and build it.
   Result<JobId> generate_image(GenerateImageRequest);
+  // Pictures of a running BATCH stopped (vpipe's stop_images), by their
+  // place in it: each made no further, its asset removed as the job ends.
+  // What vpipe said back: the batch's state, and what it refused (a
+  // picture already made).
+  Result<Json> stop_batch_pictures(JobId, const std::vector<int>& which);
   // Define a derived video asset for the request and build it.
   Result<JobId> generate_video(GenerateVideoRequest);
   // What a clip's references are called, as generate_video would name
@@ -2498,6 +2557,29 @@ public:
   void shutdown();
 
 private:
+  // A generation's result as asked (scratch.cc): tagged scratch with its
+  // fresh prompt -- or, made in the project, what it was made from no
+  // longer scratch.
+  Status scratch_made_(project::Project&, ProjectId, AssetId made,
+                       AssetId prompt, bool scratch);
+  Status unscratch_chain_(project::Project&, ProjectId, AssetId from,
+                          bool inputs_only);
+  // The tray emptied: the accepted out of it, the rest removed (how
+  // many); as a project closes, unjournaled -- what goes was never saved.
+  Result<int> empty_tray_(project::Project&, ProjectId);
+  // A BATCH's pictures stopped, by job: their outputs dropped, their
+  // assets removed as it ends (stop_batch_pictures).
+  std::mutex                         _batch_mu;
+  std::map<JobId, std::set<int>>     _batch_stopped;
+  // A batch of random seeds: what vpipe drew, by picture -- asked once as
+  // it runs (batch_status).
+  std::map<JobId, std::vector<std::int64_t>> _batch_seeds;
+  std::set<JobId>                    _batch_seeds_asked;
+  void ask_batch_seeds_(JobId);
+  std::optional<std::int64_t> batch_seed_(JobId, std::string_view output);
+  bool batch_stopped_(JobId, std::string_view output);
+  void drop_unmade_batch_(JobId);
+  void empty_tray_at_close_(ProjectId);
   Controller() = default;
 
   struct OpenProject {
@@ -2614,6 +2696,9 @@ private:
   // other's: {mtp, sampling, keep_loaded, context_tokens?, mtp_model?,
   // draft_model?, draft_bits?, memory_limit_mb?}.
   Json helper_params_(const models::ModelEntry& m) const;
+  // A chat's thinking as Settings set it for its model: disable_thinking,
+  // reasoning_effort and room for the reasoning.
+  void thinking_params_(const models::ModelEntry& m, Json& params) const;
   // The tokens of its context the helper `m` is given here: its own as
   // far as this Mac's memory -- or the agent's Memory, where it is the
   // agent's model -- holds its K/V beside what it holds (models::
@@ -2996,8 +3081,9 @@ private:
   // A refiner runs here: ready, on an engine with the latent upscaler --
   // and, one IN CONTEXT (its `in_context`), the reference refine too.
   bool refiner_runs_(const models::ModelEntry& refiner) const;
-  // An upscaler runs on this engine: RelayVSR (its `upscale` block's
-  // `kind` "relayvsr") only on a vpipe with its stage; any other, and
+  // An upscaler runs on this engine: RelayVSR and Kandinsky ImageSR (its
+  // `upscale` block's `kind` "relayvsr", "kandinsky") only on a vpipe
+  // with its stage; any other, and
   // any where no engine runs to ask, yes.
   bool upscaler_runs_(const models::ModelEntry& upscaler) const;
   // The words `m`'s clip regenerated by `refiner` is refined against --

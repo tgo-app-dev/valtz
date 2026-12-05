@@ -275,6 +275,9 @@ struct ProceduralSettingsRows: View {
                 .menuStyle(.borderlessButton)
                 .fixedSize()
                 .help("Sizes to start from")
+                // The card's memory at its top right, on this first row.
+                Spacer(minLength: 12)
+                GenerationMemoryButtons(model: model, target: .procedural)
             }
         }
         LabeledContent("Length") {

@@ -191,7 +191,7 @@ struct ServerView: View {
         } header: {
             Text("MCP Server")
         } footer: {
-            Text("It works on the project of the window in front; the agent may pick another open one. Codex — and any client that starts its servers itself — reaches it through Valtz's valtzctl, which reads the token here. With the Agent switched on in Experimental, each client's steps show in the Agent chat, to approve or stop. Enhance prompts with the agent itself: it is handed the chosen model's prompt-writing skill and writes the prompt on its own model; Valtz reads it as it reads its helper's. Write programs with the agent itself: its make_program hands it Valtz's procedural guide and the task, and it draws its code with render_program; or Valtz's own procedural agent writes and draws it. Each step an agent starts is said on Valtz's screen.")
+            Text("It works on the project of the window in front; the agent may pick another open one. Codex — and any client that starts its servers itself — reaches it through Valtz's valtzctl, which reads the token here. Each client's steps show in the Agent chat, to approve or stop. Enhance prompts with the agent itself: it is handed the chosen model's prompt-writing skill and writes the prompt on its own model; Valtz reads it as it reads its helper's. Write programs with the agent itself: its make_program hands it Valtz's procedural guide and the task, and it draws its code with render_program; or Valtz's own procedural agent writes and draws it. Each step an agent starts is said on Valtz's screen.")
                 .foregroundStyle(.secondary)
         }
     }

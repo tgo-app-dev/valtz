@@ -1458,8 +1458,10 @@ struct OnboardingChip: View {
 // MARK: - The tour's script
 
 /// The tour's steps for the uses chosen, in the plan's order: where the
-/// downloads are (the chip), Capabilities, what every prompt shares, each
-/// use's own controls, the inspector, and Replay Intro to finish. Steps
+/// downloads are (the chip), Capabilities; then GEN -- the prompt, the
+/// generation card, each use's own rows, Tune, the Scratch Tray -- and
+/// EDIT -- the Prompt Editor, the Agent, the Timeline, the inspector --
+/// the card and Tune walked on Gen alone; Replay Intro to finish. Steps
 /// that run something -- Start, Enhance, a download -- are DEMONSTRATED:
 /// the click is the tour's, nothing is made.
 @MainActor
@@ -1592,22 +1594,18 @@ enum TourScript {
                           action: .until { !settingsOpen() },
                           requires: ["settings"], wrapUp: closeSettings))
 
-        // B. What every prompt shares.
-        chapter = ("prompt", String(localized: "The Prompt"))
-        add(TourStep(id: "editor", target: "prompt.editor",
-                          text: String(localized: "The Prompt Editor: your prompt the window's height, several prompts in tabs."),
-                          action: .until { m.promptImmersive }))
-        add(TourStep(id: "editor.back", target: "prompt.editor.back",
-                          text: String(localized: "Back to the prompt."),
-                          action: .until { !m.promptImmersive },
-                          requires: ["editor"],
-                          wrapUp: {
-                              if m.promptImmersive {
-                                  withAnimation(AppModel.motion) {
-                                      m.exitImmersivePrompt()
-                                  }
-                              }
-                          }))
+        // B. GEN (DESIGN §10a Gen): where things are made -- the prompt,
+        // the generation card, each use's rows, Tune, the Scratch Tray.
+        // The card and Tune are walked here alone: Edit's are the same.
+        chapter = ("gen", String(localized: "Gen: Making"))
+        showNav()
+        let onGen: @MainActor @Sendable () -> Bool = {
+            m.genMode && m.screen == .editor
+        }
+        add(TourStep(id: "gen.screen", target: "nav.gen",
+                     text: String(localized: "Gen: where things are made. Try prompts, models, batches and seeds; what is made waits in the Scratch Tray until you accept it into the project. Click it."),
+                     action: .until(onGen),
+                     wrapUp: { if !onGen() { m.showGen() } }))
         add(TourStep(id: "attach", target: "prompt.attach",
                           text: String(localized: "The paperclip attaches pictures, clips and sounds: a file, the microphone, the system's audio, the camera."),
                           action: .demonstrate))
@@ -1628,12 +1626,12 @@ enum TourScript {
                           text: String(localized: "Seed: the same seed and words make the same result; the dice pick a new one."),
                           action: .demonstrate, requires: gen))
         add(TourStep(id: "gen.start", target: "gen.start",
-                          text: String(localized: "Start makes it; Stop beside it ends it. In the tour nothing is made."),
+                          text: String(localized: "Start makes it; Stop beside it ends it. Its arrow makes a batch -- up to nine at once, each with its own seed -- and says where it runs. In the tour nothing is made."),
                           action: .demonstrate))
 
-        // C. Each use's own. Their rows are the generation card's: opened
-        // again where it was shut (the timeline shuts it) -- a step done
-        // at once where it is open.
+        // Each use's own, on Gen. Their rows are the generation card's:
+        // opened again where it was shut -- a step done at once where it
+        // is open.
         var reopened = 0
         func card() -> String {
             reopened += 1
@@ -1684,33 +1682,8 @@ enum TourScript {
                     : String(localized: "For a song, choose a song model here: the prompt is its style, then lyrics under [Verse] and [Chorus]."),
                     action: .demonstrate, requires: [open, "audio.tab"]))
             case .agent:
-                chapter = ("agent", String(localized: "Agent Mode"))
-                if !m.agentEnabled {
-                    showNav()
-                    add(TourStep(id: "agent.settings",
-                                      target: "nav.settings",
-                                      text: String(localized: "The Agent is switched on in Settings. Open them."),
-                                      action: .until(settingsOpen)))
-                    add(TourStep(id: "agent.experimental",
-                                      target: "settings.experimental",
-                                      text: String(localized: "Experimental: what is still being built."),
-                                      action: .until { page("experimental") },
-                                      requires: ["agent.settings"]))
-                    add(TourStep(id: "agent.switch",
-                                      target: "experimental.agent",
-                                      text: String(localized: "Switch the Agent on."),
-                                      action: .until { m.agentEnabled },
-                                      requires: ["agent.experimental"]))
-                    add(TourStep(id: "agent.close",
-                                      target: "settings.close",
-                                      text: String(localized: "Close Settings."),
-                                      action: .until { !settingsOpen() },
-                                      requires: ["agent.settings"],
-                                      wrapUp: closeSettings))
-                }
-                add(TourStep(id: "agent.tab", target: "tab.agent",
-                                  text: String(localized: "The Agent tab: ask for work on the document -- a deck, a cut of your clips -- and watch it, step by step."),
-                                  action: .until { m.modality == .agent }))
+                // The Agent works on the project: Edit's (below).
+                break
             }
         }
 
@@ -1761,6 +1734,55 @@ enum TourScript {
                              return true
                          },
                          requires: ["tune.open"], wrapUp: restore))
+        }
+
+        // What Gen makes: the Scratch Tray, the Asset Library behind it.
+        chapter = ("tray", String(localized: "The Scratch Tray"))
+        add(TourStep(id: "gen.tray", target: "gen.tray",
+                     text: String(localized: "The Scratch Tray: what Gen makes lands here, for now. On a result, the tick accepts it into the project with its prompt and references, the eye puts it on the stage -- several at once, two compared -- and the trash removes it. Its Prompts view loads any prompt you used back into the box."),
+                     action: .demonstrate, requires: ["gen.screen"]))
+        add(TourStep(id: "gen.library", target: "gen.library",
+                     text: String(localized: "Behind it, the Asset Library: the project's media, to look at or to use as references. Click its title."),
+                     action: .until { m.genShelf == .library },
+                     requires: ["gen.screen"],
+                     wrapUp: { m.setGenShelf(.tray) }))
+        add(TourStep(id: "gen.tray.back", target: "gen.tray",
+                     text: String(localized: "Click the Scratch Tray's title to bring it to the front again."),
+                     action: .until { m.genShelf == .tray },
+                     requires: ["gen.library"],
+                     wrapUp: { m.setGenShelf(.tray) }))
+
+        // C. EDIT: the project itself -- the same prompt and settings,
+        // what is made going into it.
+        chapter = ("edit", String(localized: "Edit: The Project"))
+        showNav()
+        let onEdit: @MainActor @Sendable () -> Bool = {
+            !m.genMode && m.screen == .editor && !m.viewOnly
+        }
+        add(TourStep(id: "edit.screen", target: "nav.edit",
+                     text: String(localized: "Edit: the project itself -- timelines and pages, layers and markup, looks and keyframes. The prompt and its settings are Gen's; what is made here goes into the project. Click it."),
+                     action: .until(onEdit),
+                     wrapUp: { if !onEdit() { m.show(.editor) } }))
+        add(TourStep(id: "editor", target: "prompt.editor",
+                          text: String(localized: "The Prompt Editor: your prompt the window's height, several prompts in tabs."),
+                          action: .until { m.promptImmersive },
+                          requires: ["edit.screen"]))
+        add(TourStep(id: "editor.back", target: "prompt.editor.back",
+                          text: String(localized: "Back to the prompt."),
+                          action: .until { !m.promptImmersive },
+                          requires: ["editor"],
+                          wrapUp: {
+                              if m.promptImmersive {
+                                  withAnimation(AppModel.motion) {
+                                      m.exitImmersivePrompt()
+                                  }
+                              }
+                          }))
+        if uses.contains(.agent) {
+            add(TourStep(id: "agent.tab", target: "tab.agent",
+                         text: String(localized: "The Agent tab: ask for work on the document -- a deck, a cut of your clips -- and watch it, step by step."),
+                         action: .until { m.modality == .agent },
+                         requires: ["edit.screen"]))
         }
 
         // The Timeline, in the prompt's place, and back.
@@ -1944,9 +1966,14 @@ extension Onboarding {
         let r: CGRect = found.1
         let p = onTarget ? CGPoint(x: r.midX, y: r.midY)
                          : CGPoint(x: 30, y: w.frame.height / 2)
-        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+        // Real times: a SwiftUI tap gesture (the Gen panels' titles)
+        // takes no press and release both at 0; a Button does.
+        let now = ProcessInfo.processInfo.systemUptime
+        for (i, type) in [NSEvent.EventType.leftMouseDown, .leftMouseUp]
+            .enumerated() {
             if let ev = NSEvent.mouseEvent(
-                with: type, location: p, modifierFlags: [], timestamp: 0,
+                with: type, location: p, modifierFlags: [],
+                timestamp: now + Double(i) * 0.05,
                 windowNumber: w.windowNumber, context: nil, eventNumber: 0,
                 clickCount: 1, pressure: 1) {
                 NSApp.postEvent(ev, atStart: false)

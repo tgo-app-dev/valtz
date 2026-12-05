@@ -270,6 +270,8 @@ public:
     _trains_loras = has_stage_("train-lora");
     // RelayVSR (DESIGN §4f, §15 0zzzq): vpipe's relayvsr-upscale.
     _relays = has_stage_("relayvsr-upscale");
+    // Kandinsky ImageSR 2.0 (DESIGN §4f, §15 0zzzzu): kandinsky-image-sr.
+    _kandinsky_sr = has_stage_("kandinsky-image-sr");
     // A DiT split with another Mac (DESIGN §11c, §15 0zzzm): vpipe's
     // tensor-parallel/1 (weakly imported: an older libvpipe has none) and
     // the plugin's transport registered in it.
@@ -910,8 +912,10 @@ public:
                                                      : Json::object()));
     }
     // Served between optimizer steps: a step of a large picture takes
-    // seconds, a preview's sampling longer.
-    const auto st = cmd.wait(10 * 60 * 1000);
+    // seconds, a preview's sampling longer. A batch's (stop_images,
+    // batch_status) within a DiT block: not waited on for long.
+    const bool batch = name == "stop_images" || name == "batch_status";
+    const auto st = cmd.wait(batch ? 60 * 1000 : 10 * 60 * 1000);
     if (st != vpipe::CommandState::Replied) {
       return make_error(Code::Engine, std::format(
           "{}: {} ({})", name, cmd.error(), vpipe::command_state_name(st)));
@@ -936,7 +940,8 @@ public:
            (op == kOpInterpolateVideo && _interpolates) ||
            (op == kOpTrackBeats && _tracks_beats) ||
            (op == kOpTrainLora && _trains_loras) ||
-           (op == kOpUpscaleRelay && _relays);
+           (op == kOpUpscaleRelay && _relays) ||
+           (op == kOpUpscaleKandinsky && _kandinsky_sr);
   }
 
   Status
@@ -2093,6 +2098,26 @@ private:
       // Planar, as the engine produced it, and the engine's own bytes:
       // conversion for display happens at the consumer, where a GPU
       // path can bind the buffer.
+      // A BATCH's preview: one mosaic of its pictures, as vpipe lays it --
+      // each cell said, and which are stopped.
+      if (jget(b.meta, "pictures", 0) > 1 && b.meta.contains("columns")) {
+        if (!ev.data.is_object()) { ev.data = Json::object(); }
+        ev.data["mosaic"] = {
+            {"pictures", jget(b.meta, "pictures", 0)},
+            {"columns", jget(b.meta, "columns", 1)},
+            {"rows", jget(b.meta, "rows", 1)},
+            {"gap", jget(b.meta, "gap", 0)},
+            {"cell_width", jget(b.meta, "cell_width", 0)},
+            {"cell_height", jget(b.meta, "cell_height", 0)},
+            {"stopped", jget(b.meta, "picture_stopped", Json::array())},
+            {"steps", jget(b.meta, "picture_steps", Json::array())}};
+      } else if (jget(b.meta, "batch_size", 0) > 1 &&
+                 b.meta.contains("batch_index")) {
+        // A SERIAL batch's: one picture's own preview, by its place.
+        if (!ev.data.is_object()) { ev.data = Json::object(); }
+        ev.data["batch_index"] = jget(b.meta, "batch_index", 0);
+        ev.data["batch_size"] = jget(b.meta, "batch_size", 0);
+      }
       ev.tensor = std::move(b.tensor);
       if (ev.tensor) {
         q.sink(ev);
@@ -2796,6 +2821,7 @@ private:
       // Pictures, a still's pages, a movie with no sound to join: as
       // vpipe wrote them, stamped. Never failed over it.
       std::vector<fs::path> files = g.pages;
+      files.insert(files.end(), g.batch_files.begin(), g.batch_files.end());
       if (files.empty()) {
         files.push_back(g.output);
       }
@@ -2829,6 +2855,30 @@ private:
         }
         out.data = {{"page", i}, {"pages", g.pages.size()}};
         q.sink(out);
+      }
+    } else if (!g.batch_files.empty()) {
+      // A BATCH: each picture made an output of its own, in order -- a
+      // stopped one's all-zero stand-in too, which its owner drops.
+      int made = 0;
+      for (std::size_t i = 0; i < g.batch_files.size(); ++i) {
+        const auto& f = g.batch_files[i];
+        if (!fs::is_regular_file(f, ec)) {
+          continue;
+        }
+        JobEvent out;
+        out.job = spec.id;
+        out.kind = JobEventKind::Output;
+        out.output = f;
+        if (auto info = media::probe_file(f); info.ok()) {
+          out.output_info = *info;
+        }
+        out.data = {{"output", std::format("picture-{}", i)}};
+        q.sink(out);
+        ++made;
+      }
+      if (made == 0) {
+        fail_(q, Code::Engine, no_file_(lane, "its pictures"));
+        return;
       }
     } else if (spec.op == kOpGenerateImage || spec.op == kOpEditImage ||
         spec.op == kOpGenerateVideo || spec.op == kOpGenerateAudio ||
@@ -3773,6 +3823,7 @@ private:
   JobId                                 _cmd_job;
   vpipe::StageHandle                    _cmd_stage{};
   bool                                  _relays = false;
+  bool                                  _kandinsky_sr = false;
   bool                                  _splits_dit = false;
   fs::path                              _plugin_path;
   std::once_flag                        _traffic_once;

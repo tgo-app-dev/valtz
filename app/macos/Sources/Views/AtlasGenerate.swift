@@ -251,7 +251,7 @@ extension AppModel {
     func atlasSetNode(_ node: String, _ settings: [String: Any]) {
         var s = settings
         if let m = settings["model"] as? String,
-           m != atlasGenerateNode(node)?.model {
+           m != atlasGenerateNode(node)?.model, settings["tuning"] == nil {
             s["tuning"] = [String: Any]()
         }
         atlasNodeOp("set", ["node": node, "settings": s])
@@ -1178,9 +1178,17 @@ struct AtlasGenerateExpanded: View {
         Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 10) {
             GridRow {
                 label("Model")
-                modelPicker
-                    .gridCellColumns(2)
-                    .gridCellAnchor(.leading)
+                // The editor's card's memory, for the node's target.
+                HStack(spacing: 10) {
+                    modelPicker
+                    Spacer(minLength: 0)
+                    if let t = Modality(rawValue: gen.target) {
+                        GenerationMemoryButtons(model: model, target: t,
+                                                node: gen, frozen: frozen)
+                    }
+                }
+                .gridCellColumns(2)
+                .gridCellAnchor(.leading)
             }
             if gen.target != "audio" {
                 GridRow {

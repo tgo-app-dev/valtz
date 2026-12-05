@@ -2094,6 +2094,8 @@ private struct StartFlash: ViewModifier {
 /// progress and Stop beside it.
 private struct StartButton: View {
     @Bindable var model: AppModel
+    /// Start's whole width: its menu opens under its left edge.
+    @State private var startWidth: CGFloat = 100
 
     var body: some View {
         HStack(spacing: 0) {
@@ -2103,7 +2105,7 @@ private struct StartButton: View {
             // INSIDE Start, "Start | v": its main part Start itself, as
             // the offload policy says, its arrow the menu of places.
             let places = model.startDestinations
-            if places.isEmpty {
+            if places.isEmpty && !model.offersBatch {
                 Button(action: model.startPressed) {
                     Text("Start")
                         .frame(minWidth: 70)
@@ -2122,6 +2124,18 @@ private struct StartButton: View {
                 .menuIndicator(.visible)
                 .fixedSize()
                 .startLook(model, shortcut: false)
+                .onGeometryChange(for: CGFloat.self) { $0.size.width }
+                    action: { startWidth = $0 }
+                // The Gen screen's pictures: its arrow opens the menu
+                // with the BATCH's rows over the places (an AppKit menu:
+                // a SwiftUI one takes no row of controls).
+                .overlay(alignment: .trailing) {
+                    if model.offersBatch {
+                        StartArrow(model: model, lead: startWidth - 30)
+                            .frame(width: 30)
+                            .help("Batch: several pictures at once; and where Start runs")
+                    }
+                }
                 .accessibilityHint(Text("Start On: where it runs"))
                 // ⌘↩ is Start's: a menu takes no shortcut for its main
                 // part, so a hidden button carries it.
@@ -2142,6 +2156,10 @@ private struct StartButton: View {
     @ViewBuilder
     private func destinations(_ places: [AppModel.StartDestination])
         -> some View {
+        if places.isEmpty {
+            // The Gen screen's menu is StartMenu's: this one is not shown.
+            Text("Batch")
+        }
         Text("Start On")
         ForEach(places) { d in
             if d.kind == .member, d.id == places.first(where: {
@@ -2444,9 +2462,15 @@ private struct DrawerSettings: View {
         Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 12) {
             GridRow {
                 label("Model", row: SettingsRow.model)
-                ModelPicker(model: model,
-                            width: selectorWidth > 0 ? selectorWidth : nil)
-                    .gridCellColumns(2)
+                // The card's memory at its top right, on this first row.
+                HStack(spacing: 12) {
+                    ModelPicker(model: model,
+                                width: selectorWidth > 0 ? selectorWidth : nil)
+                    Spacer(minLength: 0)
+                    GenerationMemoryButtons(model: model,
+                                            target: model.activeModality)
+                }
+                .gridCellColumns(2)
             }
             if !model.modalityRuns {
                 GridRow {

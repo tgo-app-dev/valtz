@@ -47,7 +47,7 @@ The loops on this page are silent, so the page stays quiet. Every generated clip
 - **Pictures.** MiniMax-H3-Image, Qwen-Image 2.1, FLUX.2 klein, FLUX.3 Image Klein, Krea 2, Z-Image, MOSS-Image, P-H3-Image, and Fibo 2.0 for edits. Mark a region and say what should change.
 - **Sound.** Songs with YuE2 and MiniMax-Music3. Speech with MOSS-TTS and Fish Audio Drama 3. Lift a vocal off a track, or a lead vocal off the backing. Mark beats and words on the timeline.
 - **Editing.** One-stop, in the app. Grade, cut, titles, sound and the timeline, then export the finished film from the same window.
-- **Longer work.** A long video is shots joined with no seam. Give a picture a voice or a song and the person speaks or sings it. The agent (experimental) cuts a timeline from clips you already have, watches a clip and describes it, and builds a scene shot by shot.
+- **Longer work.** A long video is shots joined with no seam. Give a picture a voice or a song and the person speaks or sings it. The agent cuts a timeline from clips you already have, watches a clip and describes it, and builds a scene shot by shot.
 - **Several Macs.** In fleet mode, this Mac sends a job to another Mac that can run it. Two Macs on Thunderbolt can also share one generation. A paired Mac can lend this one memory.
 - **On your Mac, and fast.** Rendering happens on the Apple silicon in the machine ([vpipe.ai/benchmarks](https://vpipe.ai/benchmarks)). The app is open source, [MPL-2.0](LICENSE). The interface is in English and Simplified Chinese.
 
@@ -175,7 +175,7 @@ MiniMax-H3-Image draws the still, then edits it. Circle the thing you mean, drop
 
 The audio panel is a card on the clip: level, pitch in semitones, EQ, reverb, a spatial field. A song can be split into vocal and accompaniment, or a lead vocal and the backing. Transcribe the words, lay them on the timeline as bookmarks, and other clips snap to those marks. Beats can be marked the same way.
 
-The agent in the app drives the tools. It is experimental: turn it on in Settings → Experimental. It can build a scene shot by shot, carry a long video through its continuations, and cut a timeline from clips you already have, to the beats and between spoken lines. It can watch a clip and describe what is in it, and place words on a picture after it has looked at the picture. Its helpers run locally, GGUF weights included. A small vision model names assets and does a light rewrite of a prompt.
+The agent in the app drives the tools. It can build a scene shot by shot, carry a long video through its continuations, and cut a timeline from clips you already have, to the beats and between spoken lines. It can watch a clip and describe what is in it, and place words on a picture after it has looked at the picture. Its helpers run locally, GGUF weights included. A small vision model names assets and does a light rewrite of a prompt.
 
 Draw the shot first if you want the camera to obey a plan. Stick figures on a markup layer, a plain sentence around them, and the generation follows the figures.
 

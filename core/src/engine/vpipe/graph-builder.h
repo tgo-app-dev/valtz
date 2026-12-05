@@ -330,6 +330,9 @@ struct BuiltGraph {
   std::string           metrics_sink;
   std::string           checkpoint_sink;
   std::string           command_stage;
+  // A BATCH's pictures, in order: save-image numbers them (`output`'s
+  // stem, -0, -1, ...); each an output "picture-<i>".
+  std::vector<std::filesystem::path> batch_files;
   std::optional<SampleFeed> samples;
   std::filesystem::path output;        // file the graph writes
   // A still's pages exported (DESIGN §6a): every file, `output` the

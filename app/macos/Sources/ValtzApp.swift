@@ -1445,6 +1445,51 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// and AppKit's own animations included) to a PNG, now: TASKS'
     /// `shot:<file>`, several in a run -- a bar's look over time.
     @MainActor
+    /// The editor's window and the menu open over it, as the screen
+    /// shows them, cut to the window -- taken while the menu tracks, when
+    /// nothing queued on the main thread runs: ScreenCaptureKit's
+    /// completion handlers, waited for here.
+    static func shootWithMenu(_ number: Int, to path: String) {
+        let done = DispatchSemaphore(value: 0)
+        SCShareableContent.getCurrentProcessShareableContent { content, _ in
+            guard let content,
+                  let win = content.windows.first(where: {
+                      $0.windowID == CGWindowID(number) }),
+                  let display = content.displays.first(where: {
+                      $0.frame.intersects(win.frame) })
+                    ?? content.displays.first
+            else { done.signal(); return }
+            let menus = content.windows.filter {
+                $0.isOnScreen && $0.windowLayer > 0
+                    && $0.frame.intersects(win.frame.insetBy(dx: -400,
+                                                             dy: -400))
+            }
+            let filter = SCContentFilter(display: display,
+                                         including: [win] + menus)
+            let cfg = SCStreamConfiguration()
+            let scale = CGFloat(filter.pointPixelScale)
+            // The window, and the menu where it hangs past it.
+            let r = menus.reduce(win.frame) { $0.union($1.frame) }
+                .offsetBy(dx: -display.frame.minX, dy: -display.frame.minY)
+            cfg.sourceRect = r
+            cfg.width = Int(r.width * scale)
+            cfg.height = Int(r.height * scale)
+            cfg.showsCursor = false
+            SCScreenshotManager.captureImage(contentFilter: filter,
+                                             configuration: cfg) { img, _ in
+                if let img, let dst = CGImageDestinationCreateWithURL(
+                    URL(fileURLWithPath: path) as CFURL,
+                    UTType.png.identifier as CFString, 1, nil) {
+                    CGImageDestinationAddImage(dst, img, nil)
+                    CGImageDestinationFinalize(dst)
+                }
+                done.signal()
+            }
+        }
+        _ = done.wait(timeout: .now() + 5)
+    }
+
+    @MainActor
     static func shootWindow(to path: String) async {
         do {
             let number = NSApp.windows.first(where: {
@@ -1523,14 +1568,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 m.usePrompt(a)
             }
             // Settings › Experimental's switches, for the run:
-            // "agent" (the Agent tab; VALTZ_SNAPSHOT_AGENT too),
-            // "procedural" -- a comma's list.
+            // "procedural", "trainer" -- a comma's list ("agent", once
+            // one, is taken and ignored: the Agent is always there).
             let experimental = (env["VALTZ_SNAPSHOT_EXPERIMENTAL"] ?? "")
                 .split(separator: ",").map(String.init)
-            if experimental.contains("agent")
-                || env["VALTZ_SNAPSHOT_AGENT"] != nil {
-                m.setAgentEnabled(true)
-            }
             if experimental.contains("procedural") {
                 m.setProceduralEnabled(true)
             }
@@ -5692,7 +5733,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     // "newest", or its id's end.
                     case "gen", "link", "unlink", "order", "nodeset",
                          "nodestart", "nodedup", "noderm", "nodeopen",
-                         "plus", "nodetype":
+                         "plus", "nodetype", "nodemem":
                         let p = arg.split(separator: "@", maxSplits: 1)
                             .map(String.init)
                         let node = { (s: String) -> String? in
@@ -5755,6 +5796,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                                     m.atlasNodeFields[n, default: [:]][x[0]] =
                                         x.count > 1 ? x[1] : ""
                                 }
+                            }
+                        // The card's memory on a node: "nodemem:<node>@
+                        // store:1" (M, then 1) or "@recall:1" (1).
+                        case "nodemem":
+                            let op = p.count == 2
+                                ? p[1].split(separator: ":").map(String.init)
+                                : []
+                            if op.count == 2, let n = node(p[0]),
+                               let g = m.atlasGenerateNode(n),
+                               let k = Int(op[1]) {
+                                if op[0] == "store" {
+                                    m.storeNodeMemory(g, k)
+                                } else if op[0] == "clear",
+                                          let t = Modality(rawValue: g.target) {
+                                    m.clearGenerationMemory(t, k)
+                                } else {
+                                    m.recallNodeMemory(g, k)
+                                }
+                                let h = m.atlasGenerateNode(n) ?? g
+                                FileHandle.standardError.write(Data(
+                                    "snapshot: atlas-nodemem \(p[1]) model=\(h.model.isEmpty ? "auto" : h.model) favor=\(h.custom ? "custom" : h.preference) size=\(h.width)x\(h.height) seconds=\(h.seconds) seed=\(h.seed)\n".utf8))
                             }
                         case "nodeopen": m.atlasNodeOpen = node(arg)
                         default:
@@ -6069,10 +6131,182 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                         } ?? "-"
                         FileHandle.standardError.write(Data(
                             "snapshot: menukey \(arg) key=\(mk) enabled=\(it?.isEnabled ?? false) on=\(it?.state == .on)\n".utf8))
+                    // "navhover:<tab id>|settings|none": the navigation
+                    // bar's tab drawn as under the pointer (a scripted
+                    // run's moves reach no SwiftUI hover).
+                    case "navhover":
+                        m.navHoverProbe = arg == "none" ? nil : arg
+                        FileHandle.standardError.write(Data(
+                            "snapshot: navhover \(arg)\n".utf8))
                     // "screen:log|atlas|editor": the ☰ column's Log, Atlas
                     // or Editor.
                     case "screen":
-                        if let s = AppScreen(rawValue: arg) { m.show(s) }
+                        if arg == "gen" {
+                            m.showGen()
+                        } else if let s = AppScreen(rawValue: arg) {
+                            m.show(s)
+                        }
+                    // THE GEN SCREEN (DESIGN §10a Gen): "gen:stage:<n>"
+                    // the tray's n-th tile (from 0) to the stage --
+                    // "lib:<n>" the library's -- "gen:ref:<n>" to the row,
+                    // "gen:accept:<n>", "gen:clear" the tray, "gen:shelf:
+                    // tray|library", "gen:hover:<n>" its capsule shown,
+                    // "gen:cmd:on|off" ⌘ held, "gen:compare",
+                    // "gen:mode:<compare mode>", "gen:markup", "gen:play",
+                    // "gen:clearstage" -- each
+                    // printing `snapshot: gen <step> tray= library=
+                    // stage= shelf= compare= markup=`.
+                    case "gen":
+                        let parts = arg.split(separator: ":").map(String.init)
+                        let n = parts.count > 1 ? Int(parts[1]) ?? 0 : 0
+                        let tray = m.trayItems, lib = m.libraryItems
+                        let pick = { (l: [AssetDTO]) in
+                            n < l.count ? l[n].id : nil }
+                        switch parts.first ?? "" {
+                        case "stage": pick(tray).map(m.sendToGenStage)
+                        case "lib": pick(lib).map(m.sendToGenStage)
+                        case "ref": pick(tray).map(m.sendToGenRow)
+                        case "libref": pick(lib).map(m.sendToGenRow)
+                        case "accept": pick(tray).map(m.acceptScratch)
+                        // "gen:drop:<n>": the tray tile's trash.
+                        case "drop": pick(tray).map(m.dropScratch)
+                        // "gen:prompts:on|off": the tray's prompts;
+                        // "gen:loadprompt:<n>" the n-th one into the box,
+                        // "gen:loadoriginal:<n>" the words before it.
+                        case "prompts":
+                            m.genTrayPrompts = parts.count < 2
+                                || parts[1] != "off"
+                        case "loadprompt", "loadoriginal":
+                            let l = m.trayPrompts
+                            if n < l.count {
+                                if parts[0] == "loadprompt" {
+                                    m.usePrompt(l[n].prompt)
+                                } else if let o = l[n].original {
+                                    m.usePrompt(o)
+                                }
+                            }
+                        case "clear": m.clearScratchTray()
+                        case "shelf":
+                            m.setGenShelf(parts.count > 1
+                                          && parts[1] == "library"
+                                          ? .library : .tray)
+                        case "hover": m.genHoverShown = pick(
+                            m.genShelf == .tray ? tray : lib)
+                        case "compare": m.toggleGenCompare()
+                        // "gen:mode:<a|b|sideBySide|stacked|wipe|
+                        // wipeHorizontal|difference>": the compare's bar.
+                        case "mode":
+                            if parts.count > 1,
+                               let md = CompareMode(rawValue: parts[1]) {
+                                m.setGenCompareMode(md)
+                            }
+                        // "gen:grab", "gen:interp", "gen:sr:<model|auto>:
+                        // <scale>", "gen:srpanel": the stage's one item's
+                        // tools -- Super Resolution's popover opened.
+                        case "grab": m.genGrabFrame()
+                        case "interp": m.genInterpolate()
+                        // "gen:sep" / "gen:sep:lead": a sound's
+                        // separations.
+                        case "sep":
+                            m.genSeparate(parts.count > 1
+                                          && parts[1] == "lead"
+                                          ? "separate-lead" : "separate")
+                        case "sr":
+                            let a = m.genToolAsset?.kind ?? "image"
+                            let id = parts.count > 1 && parts[1] != "auto"
+                                ? parts[1]
+                                : m.genDefaultUpscaler(for: a) ?? ""
+                            m.genSuperResolution(
+                                model: id,
+                                scale: parts.count > 2
+                                    ? Double(parts[2]) ?? 2 : 2)
+                        case "srpanel": m.genResolveOpen = true
+                        case "markup": m.toggleGenMarkup()
+                        // "gen:draw:<ops>": the markup toolbar's steps on
+                        // the copy, as MARKUP_OPS's ("|"; "~" for the
+                        // ";" the task list splits on).
+                        case "draw":
+                            let ops = arg.dropFirst("draw:".count)
+                            for op in ops.split(separator: "|") {
+                                await ValtzApp.markupStep(m, String(op)
+                                    .replacingOccurrences(of: "~",
+                                                          with: ";"))
+                                try? await Task.sleep(for: .milliseconds(450))
+                            }
+                        case "play": m.genPlayback.toggle()
+                        case "clearstage": m.clearGenStage()
+                        // "gen:pick:<n>[:cmd|shift|double]": a click on
+                        // the front panel's n-th tile, as with that key.
+                        case "pick":
+                            let l = m.genShelf == .tray ? tray : lib
+                            if let id = pick(l) {
+                                let how = parts.count > 2 ? parts[2] : ""
+                                m.clickGenTile(id, in: l, flags:
+                                    how == "cmd" ? .command
+                                        : how == "shift" ? .shift : [],
+                                    clicks: how == "double" ? 2 : 1)
+                            }
+                        // "gen:dragids:<n>": what a drag from that tile
+                        // carries (printed).
+                        case "dragids":
+                            let l = m.genShelf == .tray ? tray : lib
+                            if let id = pick(l) {
+                                let ids = m.genDragIds(from: id, in: l)
+                                FileHandle.standardError.write(Data(
+                                    "snapshot: gen-drag \(AppModel.assetDrag(ids))\n".utf8))
+                            }
+                        case "projectmode":
+                            FileHandle.standardError.write(Data(
+                                "snapshot: gen-mode \(m.projectMode ?? "-")\n".utf8))
+                        // A BATCH: "gen:batch:<n>" Start's menu's row at n
+                        // and its Batch; "gen:batchstop:<i>" the stage's
+                        // i-th picture stopped; "gen:menu" Start's menu
+                        // open (its arrow), "gen:menuclose" shut;
+                        // "gen:screen:<file>" the screen round the window
+                        // captured (a menu is a window of its own).
+                        case "count": m.setBatchCount(n)
+                        case "seeds": m.setBatchSeeds(parts.count > 1
+                                                      ? parts[1] : "")
+                        case "mode": m.setBatchMode(parts.count > 1
+                                                    ? parts[1] : "")
+                        case "batch":
+                            m.setBatchCount(n)
+                            m.startBatch(on: .init(kind: .here))
+                        // "gen:startsplit": Start On › Split (the
+                        // paired Mac's half, or refused).
+                        case "startsplit":
+                            m.startBatch(on: .init(kind: .split))
+                        case "batchstop":
+                            if n < m.genStage.count {
+                                m.stopBatchPicture(m.genStage[n])
+                            }
+                        // "gen:menushot:<file>": Start's menu opened, the
+                        // screen round the window captured a moment later
+                        // and the menu shut -- from a timer of the menu's
+                        // own run loop mode: nothing else runs while a menu
+                        // tracks.
+                        case "menushot":
+                            let f = String(arg.dropFirst("menushot:".count))
+                            if let v = StartMenu.anchorView,
+                               let w = m.editorWindow {
+                                let t = Timer(timeInterval: 1.2,
+                                              repeats: false) { _ in
+                                    MainActor.assumeIsolated {
+                                        AppDelegate.shootWithMenu(
+                                            w.windowNumber, to: f)
+                                        m.startMenuOpen?.cancelTracking()
+                                    }
+                                }
+                                RunLoop.main.add(t, forMode: .common)
+                                let lead = (v as? StartArrow.Catcher)?
+                                    .lead ?? 0
+                                StartMenu.pop(m, from: v, lead: lead)
+                            }
+                        default: break
+                        }
+                        try? await Task.sleep(for: .milliseconds(400))
+                        FileHandle.standardError.write(Data(
+                            "snapshot: gen \(arg) tray=\(m.trayItems.map { "\($0.kind.prefix(1))\($0.isScratch ? "" : "+")" }.joined(separator: ",")) library=\(m.libraryItems.count) stage=\(m.genStage.count)/\(m.genStageAssets.count) picked=\(m.genSelection.count) running=\(m.runningBatchAssets.count) shelf=\(m.genShelf.rawValue) compare=\(m.genCompare) markup=\(m.genMarkupCopy != nil) playing=\(m.genPlayback.playing) clipsMuted=\(m.genPlayback.clipsMuted) at=\(String(format: "%.2f", m.genPlayback.time))/\(String(format: "%.2f", m.genPlayback.duration)) zoom=\(m.genZoomable ? (m.genZoom.map { String(format: "%.2f", $0) } ?? "fit") + "@" + String(format: "%.2f", m.genFitZoom) + "+" + String(format: "%.0f,%.0f", m.genPan.width, m.genPan.height) : "-") batch=\(m.batchCount)/\(m.batchSeeds)/\(m.batchMode) previews=\(m.batchPreviews.count) clips=\(m.taskClips.values.map { "\($0.frames.count)f@\($0.step)" }.joined(separator: ",")) prompts=\(m.trayPrompts.map { "\($0.original != nil ? "e" : "p")\($0.made)" }.joined(separator: ",")) box=\(m.prompt.prefix(40).replacingOccurrences(of: " ", with: "_")) tasks=\(m.tasks.map { "\($0.badge):\($0.state)" }.joined(separator: ",")) notice=\((m.banner ?? "").prefix(60).replacingOccurrences(of: " ", with: "_")) stopped=\(m.batchStopped.count) mode=\(m.genMode) targets=\(m.modalities.map(\.rawValue).joined(separator: ","))\n".utf8))
                     // "prompt:video|image|audio|agent": View › Video
                     // Prompt, ... (⌘1 to ⌘4: a background run's menu
                     // items take no key) -- the line's `target=`, `fr=`.
@@ -6321,6 +6555,71 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                         }
                         FileHandle.standardError.write(Data(
                             "snapshot: \(kv[0]) style=\(pv.controlsStyle.rawValue) \(out.joined(separator: " "))\n".utf8))
+                    // "winsize:WxH": the editor's window that size
+                    // now, its top left kept (VALTZ_SNAPSHOT_SIZE is
+                    // applied once, early: a project opened after it
+                    // puts back the size it was saved at).
+                    // The generation card's MEMORY: "genmem:store:1"
+                    // (M, then 1), "genmem:recall:1" (1) -- printed as
+                    // `snapshot: genmem`, the card after it.
+                    // Favor and a Custom number between steps:
+                    // "favor:speed|balanced|quality|custom",
+                    // "tune:steps=8" (Custom's panel's, as it settles).
+                    case "favor":
+                        if let p = Preference(rawValue: arg) {
+                            m.choosePreference(p)
+                            m.showsTuning = false
+                        }
+                    case "tune":
+                        let x = arg.split(separator: "=").map(String.init)
+                        if x.count == 2, let v = Double(x[1]),
+                           var t = m.tuningInfo?.tuning {
+                            t.numbers[x[0]] = v
+                            m.settleTuning(t, stepsFollow: false)
+                        }
+                    // Procedural's card: "procedural:1920x1080:4" its
+                    // size and seconds (0 a still).
+                    case "procedural":
+                        let x = arg.split(separator: ":").map(String.init)
+                        let wh = (x.first ?? "").split(separator: "x")
+                            .compactMap { Int($0) }
+                        if wh.count == 2 { m.setProceduralSize(wh[0], wh[1]) }
+                        if x.count > 1, let sec = Double(x[1]) {
+                            m.proceduralSeconds = sec
+                        }
+                    case "genmem":
+                        let op = arg.split(separator: ":").map(String.init)
+                        if op.count == 2, let k = Int(op[1]) {
+                            if op[0] == "store" {
+                                m.storeGenerationMemory(k)
+                            } else if op[0] == "clear" {
+                                m.clearGenerationMemory(m.activeModality, k)
+                            } else {
+                                m.recallGenerationMemory(k)
+                            }
+                        }
+                        let d = m.dimensions
+                        let tu = m.tuningInfo?.tuning
+                        let steps = tu?.numbers["steps"].map { String(Int($0)) } ?? "-"
+                        let slots = (1...3).map {
+                            m.generationMemorySlot(m.activeModality, $0) == nil
+                                ? "-" : String($0)
+                        }.joined()
+                        FileHandle.standardError.write(Data(
+                            "snapshot: genmem \(arg) target=\(m.activeModality.rawValue) model=\(m.modelChoice.isEmpty ? "auto" : m.modelChoice) favor=\(m.preference.rawValue) base=\(m.customBase.rawValue) size=\(d.width)x\(d.height) frames=\(m.clipFrames) seed=\(m.seedText.isEmpty ? "random" : m.seedText) steps=\(steps) procedural=\(m.proceduralWidth)x\(m.proceduralHeight)@\(m.proceduralSeconds) slots=\(slots)\n".utf8))
+                    case "winsize":
+                        let wh = arg.split(separator: "x").compactMap {
+                            Double($0)
+                        }
+                        if wh.count == 2, let win = m.editorWindow {
+                            var f = win.frame
+                            f.origin.y += f.height - wh[1]
+                            f.size = CGSize(width: wh[0], height: wh[1])
+                            win.setFrame(f, display: true)
+                        }
+                        try? await Task.sleep(for: .milliseconds(600))
+                        FileHandle.standardError.write(Data(
+                            "snapshot: winsize \(arg) window=\(m.editorWindow.map { "\(Int($0.frame.width))x\(Int($0.frame.height))" } ?? "-") bar=\(Self.rectText(m.stageBarFrame)) \(Self.scrubberSummary())\n".utf8))
                     // "hit:x,y": the AppKit view a click there goes
                     // to, and its ancestors (points from the window's
                     // top left) -- printed as `snapshot: hit`.
@@ -8478,7 +8777,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                                               with: "-popover.png")))
             }
             FileHandle.standardError.write(Data(
-                "snapshot: popover \(pops.isEmpty ? "-" : "drawn") at=\(pops.first.map { "\(Int($0.frame.minX)),\(Int($0.frame.minY))" } ?? "-")\n".utf8))
+                "snapshot: popover \(pops.isEmpty ? "-" : "drawn") at=\(pops.first.map { "\(Int($0.frame.minX)),\(Int($0.frame.minY))" } ?? "-") windows=\(NSApp.windows.map { "\($0.className)\($0.isVisible ? "+" : "")" }.joined(separator: ","))\n".utf8))
         }
         // The window to capture: Settings when it was asked for, else
         // the main one.
