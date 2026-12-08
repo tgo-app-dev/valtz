@@ -80,6 +80,21 @@ inline constexpr Message kTuneOtherModel{
 inline constexpr Message kModelNotInstalled{
     "core.model_not_installed",
     "{model} is not installed. Download it from Models."};
+// A model made of parts laid in its folder (catalog `shares`: MiniMax
+// H3's partitions) one of which is not here yet -- its download still
+// under way, or never asked for.
+inline constexpr Message kModelPartMissing{
+    "core.model_part_missing",
+    "{model} needs {part}, which is not here yet. Download it from "
+    "Models."};
+inline constexpr Message kModelPartsNeedEngine{
+    "core.model_parts_need_engine",
+    "{model} reads {part} from {path}, outside its folder, and this "
+    "engine reads a model's parts only from its folder. Update Valtz."};
+inline constexpr Message kModelNeedsTokenizer{
+    "core.model_needs_tokenizer",
+    "{model} needs its tokenizer: download {tokenizer} from Models, or "
+    "MiniMax H3's text encoder, which carries it."};
 inline constexpr Message kWeightsMissing{
     "core.weights_missing",
     "The checkpoint {file} is not there any more."};
@@ -318,6 +333,10 @@ inline constexpr Message kSplitFlash{
     "core.split_flash",
     "Made whole: this Mac's vpipe or the paired Mac's does not split "
     "HyperFlow H3 Flash -- update both."};
+inline constexpr Message kSplitSigmas{
+    "core.split_sigmas",
+    "Made whole: this Mac's vpipe or the paired Mac's does not read "
+    "Custom's Sigmas on a split -- update both."};
 inline constexpr Message kSplitTrain{
     "core.split_train",
     "Trained whole: this Mac's vpipe or the paired Mac's does not train "
@@ -764,6 +783,25 @@ inline constexpr Message kCheckDrawThingsVae{
     "core.check_drawthings_vae",
     "{file} is {model}'s VAE as Draw Things keeps it ({size}, whole): it "
     "runs in place of the model's own VAE."};
+inline constexpr Message kCheckPartFrom{
+    "core.check_part_from",
+    "Its {component} is {part}'s, used from {path}."};
+inline constexpr Message kCheckComfyDit{
+    "core.check_comfy_dit",
+    "{file} is {model}'s DiT, a ComfyUI file ({size})."};
+inline constexpr Message kCheckComfyPart{
+    "core.check_comfy_part",
+    "{file} is {part}, a ComfyUI file ({size})."};
+inline constexpr Message kCheckComfyAlso{
+    "core.check_comfy_also",
+    "{file} is used; also there: {files}."};
+inline constexpr Message kCheckComfyPartMissing{
+    "core.check_comfy_part_missing",
+    "{model} needs {part}, which the ComfyUI folder does not hold and is "
+    "not here: download it from Models."};
+inline constexpr Message kCheckComfyNoDit{
+    "core.check_comfy_no_dit",
+    "{path} holds no DiT of {model}: only another release's ({files})."};
 inline constexpr Message kCheckDrawThingsConfigs{
     "core.check_drawthings_configs",
     "Draw Things' files hold no configs or tokenizer: those come from "
@@ -854,6 +892,24 @@ inline constexpr Message kNoReferenceModel{
 inline constexpr Message kVideoFirstOrReferences{
     "core.video_first_or_references",
     "A clip opens on a picture or reads references, not both."};
+inline constexpr Message kKeyframesBesideReferences{
+    "core.keyframes_beside_references",
+    "{model} keeps the picture a clip ends on, or the clip it "
+    "continues, beside references only on a newer engine: update Valtz."};
+inline constexpr Message kAudioGuideNotForModel{
+    "core.audio_guide_not_for_model",
+    "{model} does not make a clip to a sound."};
+inline constexpr Message kAudioGuideNeedsSound{
+    "core.audio_guide_needs_sound",
+    "“{name}” has no sound to make the clip to."};
+inline constexpr Message kAudioGuideWithContinue{
+    "core.audio_guide_with_continue",
+    "A clip continued through its end keeps that clip's sound: it is "
+    "not made to another one too."};
+inline constexpr Message kContinueThroughNotForModel{
+    "core.continue_through_not_for_model",
+    "{model} does not continue a clip through its end: choose MiniMax "
+    "H3 FL2VA or Ref2VA."};
 inline constexpr Message kVideoReferencesNeedPicture{
     "core.video_references_need_picture",
     "A clip's references need a picture or a clip besides sounds."};
@@ -928,6 +984,24 @@ inline constexpr Message kImportFailedSome{
 inline constexpr Message kEnhanceUnreadable{
     "core.enhance_unreadable",
     "The assistant's answer could not be read. Try again."};
+// Its answer stopped by vpipe before it was whole: at its budget (its
+// reasoning ran long), or at the end of its context.
+inline constexpr Message kEnhanceCutAtBudget{
+    "core.enhance_cut_at_budget",
+    "The assistant's answer was cut off at its limit of {tokens} tokens. "
+    "Try again, or turn its thinking down in Settings › Agentic Helper."};
+inline constexpr Message kEnhanceCutAtContext{
+    "core.enhance_cut_at_context",
+    "The assistant's answer was cut off at the end of its context of "
+    "{tokens} tokens. Shorten the request, or give the assistant more "
+    "context in Settings › Agentic Helper."};
+// Refused before it runs: the request and the least of its answer do not
+// fit the helper's context.
+inline constexpr Message kHelperPromptTooLong{
+    "core.helper_prompt_too_long",
+    "This request is too long for the assistant: about {tokens} tokens "
+    "and its answer do not fit its context of {context}. Shorten it, or "
+    "give the assistant more context in Settings › Agentic Helper."};
 inline constexpr Message kExportFormatUnknown{
     "core.export_format_unknown", "Valtz cannot export to {format}."};
 inline constexpr Message kExportEncodingInvalid{

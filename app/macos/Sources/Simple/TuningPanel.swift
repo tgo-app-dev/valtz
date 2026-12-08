@@ -196,6 +196,10 @@ struct TuningPanel: View {
                         set: { model.setTuning(o.key, flag: $0) }))
                         .labelsHidden()
                         .toggleStyle(.switch)
+                } else if o.type == "sigmas" {
+                    TuningSigmasField(
+                        text: t.schedules[o.key] ?? "", option: o,
+                        commit: { model.setTuning(o.key, schedule: $0) })
                 } else if o.type == "choice" {
                     Picker(Self.title(o), selection: Binding(
                         get: { t.choices[o.key] ?? o.choices.first ?? "" },
@@ -220,12 +224,13 @@ struct TuningPanel: View {
             }
             .disabled(block != nil)
             .gridColumnAlignment(.leading)
-            Text(block ?? o.declaredNote
-                 ?? (o.type == "choice"
-                     ? Self.choiceNote(o, info)
+            let clash = o.type == "sigmas" ? Self.sigmasClash(o, info) : nil
+            Text(block ?? clash ?? o.declaredNote
+                 ?? (o.type == "choice" ? Self.choiceNote(o, info)
+                     : o.type == "sigmas" ? Self.sigmasNote(o, info)
                      : Self.note(o)))
                 .font(.caption)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(clash == nil ? .secondary : Color.red)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: 340, alignment: .leading)
         }
@@ -548,6 +553,19 @@ struct TuningPanel: View {
     static func blocker(_ o: TuningOption, _ info: TuningInfo) -> String? {
         if !o.available { return why(o.why) }
         let t = info.tuning
+        if let by = info.setBy[o.key], by.hasSuffix("sigmas") {
+            let name = label(by)
+            if o.key == "steps" {
+                return String(localized: "Set by \(name): one step a sigma")
+            }
+            // H3's audio given no sigmas of its own follows the video's
+            // through both shifts: the video's still maps them.
+            if o.key == "video_shift",
+               (t.schedules["audio_sigmas"] ?? "").isEmpty {
+                return String(localized: "\(name) set the video's; it maps them to the audio's")
+            }
+            return String(localized: "Unused: \(name) set the schedule")
+        }
         if let by = info.setBy[o.key] {
             let name = info.options.first { $0.key == by }
                 .map(title) ?? label(by)
@@ -635,6 +653,10 @@ struct TuningPanel: View {
         case "video_shift": String(localized: "Video shift")
         case "audio_shift": String(localized: "Audio shift")
         case "shift": String(localized: "Shift")
+        case "sampler": String(localized: "Sampler")
+        case "sigmas": String(localized: "Sigmas")
+        case "video_sigmas": String(localized: "Video sigmas")
+        case "audio_sigmas": String(localized: "Audio sigmas")
         case "color_fix": String(localized: "Colour fix")
         case "guidance_scale": String(localized: "Guidance")
         case "fast_decoder": String(localized: "Fast decoder")
@@ -715,6 +737,9 @@ struct TuningPanel: View {
         case "video_shift": String(localized: "Sigma shift of the video schedule")
         case "audio_shift": String(localized: "Sigma shift of the audio schedule")
         case "shift": String(localized: "Time shift of the noise schedule")
+        case "sampler": String(localized: "How each step's prediction moves the result")
+        case "sigmas", "video_sigmas": String(localized: "Each step's noise, falling to 0, in place of the shift's schedule")
+        case "audio_sigmas": String(localized: "Empty: the video's, through the two shifts")
         case "tiles": String(localized: "Restored in tiles at the size it was trained at, or at once")
         case "tile_overlap": String(localized: "Pixels neighbouring tiles share, blended")
         case "color_fix": String(localized: "Each frame's colour kept to its source's")
@@ -745,6 +770,8 @@ struct TuningPanel: View {
         case "vdn_range": String(localized: "How far VDN's softmax half reaches: the query's chunk of 5 latent frames (about 0.7 s of video) and this many chunks either side; the linear half carries every frame beyond. Wider is more of the original attention, more exact and slower; a window over the whole clip turns the linear half off. Narrower hands more to the linear half. The branch was trained at 1, so another value is outside its training: judge the results by eye.")
         case "sol_attn": String(localized: "Training-free sparse attention: key blocks a cheap proxy scores low are folded in as their centroid. Saves about a quarter to a third of the denoise on a long clip.")
         case "sol_tau": String(localized: "In standard deviations of the routing score's spread. 1.0 is the published setting.")
+        case "sigmas", "video_sigmas", "audio_sigmas": String(localized: "The schedule AS RUN: the noise level each step starts from, from at most 1 falling to 0, as ComfyUI's SIGMAS list -- paste one as it is, brackets and all. It replaces the schedule the steps and the shift make, so the shift is unused, and it sets the steps: one a sigma, the final 0 aside (added when it is not written). Empty: the model's own schedule. MiniMax H3 takes the video's and the audio's apart; given only the video's, the audio's follow them through the two shifts, as ComfyUI maps them. Given both, give them as many sigmas. Under TaoMate's method neither is read. A few-step or turbo model was distilled on its own schedule: another is an experiment, judged by eye.")
+        case "sampler": String(localized: "The integrator: how the model's prediction at each step moves the picture or clip toward the next. The Model's Own runs Euler, or the step a few-step adapter was distilled with (Pika H3 Flex's re-noising). Euler is first order. Heun and DPM++ SDE take two forwards a step: about twice the time. DPM++ 2M and Res Multistep are second order off the step before, one forward a step. LCM (Re-noising) takes the clean estimate at each step and adds fresh noise to the next: made for few-step and turbo models, softer on others. A turbo model was distilled with Euler, so another sampler there is an experiment: judge it by eye. MiniMax H3 runs Euler, LCM and Res Multistep; under HyperFlow or HyperFlow H3 Flash only Euler, and pi-H3 and TaoMate step by their own. Res Multistep wants many steps: at a few-step LoRA's 4 a clip breaks up into blocks.")
         case "sol_threshold": String(localized: "How Sol-Attn estimates the spread of a block's routing scores, which its threshold counts in. Diagonal reads the key blocks' variance channel by channel, as Sol has run in Valtz until now. Exact reads their full covariance, as the published Sol-Attn does (Open-H3-Regenerate-2K's own refine runs it): about 5-10% less error at the same share of blocks kept. The two keep different shares at one threshold, so a threshold chosen for one does not carry over to the other.")
         case "sage_attn": String(localized: "SageAttention computes QK in int8 with exact key smoothing. Needs the M5's matrix cores.")
         case "sage_pv8": String(localized: "Runs attention's second product, P·V, in int8 as well: the product is kept in 32-bit integers across the key blocks, the probabilities on an 8-bit grid. For a clip, the first quarter of the steps keep SageAttention alone; a picture runs it on every step. On an M5 Ultra, a 1344×768 clip of 362 frames denoised about 8% sooner than with SageAttention alone (its attention 1.18×). Needs SageAttention; off in every Favor preset.")
@@ -803,6 +830,13 @@ struct TuningPanel: View {
         case ("hyperflow_flash_steps", "6"): String(localized: "6 Steps")
         case ("hyperflow_flash_steps", "8"): String(localized: "8 Steps")
         case ("sol_threshold", "diag"): String(localized: "Diagonal")
+        case ("sampler", "auto"): String(localized: "The Model's Own")
+        case ("sampler", "euler"): String(localized: "Euler")
+        case ("sampler", "heun"): String(localized: "Heun")
+        case ("sampler", "dpmpp_2m"): String(localized: "DPM++ 2M")
+        case ("sampler", "dpmpp_sde"): String(localized: "DPM++ SDE")
+        case ("sampler", "dmd"): String(localized: "LCM (Re-noising)")
+        case ("sampler", "res_multistep"): String(localized: "Res Multistep")
         case ("sol_threshold", "exact"): String(localized: "Exact")
         case ("refine_start", "draft"): String(localized: "Keep the Draft")
         case ("refine_start", "release"): String(localized: "NVIDIA's Recipe")
@@ -847,6 +881,20 @@ struct TuningPanel: View {
             String(localized: "Not rotated: the same speed, less exact")
         case ("sol_threshold", "diag"):
             String(localized: "The blocks' variance, channel by channel")
+        case ("sampler", "auto"):
+            String(localized: "Euler, or what its few-step adapter was made for")
+        case ("sampler", "euler"):
+            String(localized: "First order: one forward a step")
+        case ("sampler", "heun"):
+            String(localized: "Second order: two forwards a step, about twice as slow")
+        case ("sampler", "dpmpp_2m"):
+            String(localized: "Second order off the step before: one forward a step")
+        case ("sampler", "dpmpp_sde"):
+            String(localized: "Stochastic, two forwards a step: more varied detail")
+        case ("sampler", "dmd"):
+            String(localized: "The clean estimate, then fresh noise: for few-step models")
+        case ("sampler", "res_multistep"):
+            String(localized: "Second order off the step before, as ComfyUI's")
         case ("sol_threshold", "exact"):
             String(localized: "Their full covariance, as published: less error")
         case ("refine_start", "draft"):
@@ -1123,5 +1171,144 @@ struct AtIdealWidth: Layout {
         subviews.first?.place(
             at: bounds.origin, anchor: .topLeading,
             proposal: ProposedViewSize(width: bounds.width, height: nil))
+    }
+}
+
+extension TuningPanel {
+    /// What a schedule as run makes, as it stands: its steps -- or, for
+    /// MiniMax H3's audio given none, that it follows the video's.
+    static func sigmasNote(_ o: TuningOption, _ info: TuningInfo) -> String {
+        let text = info.tuning.schedules[o.key] ?? ""
+        let steps = TuningSigmasField.steps(text)
+        if steps > 0 {
+            let n = String(steps)
+            return String(localized: "\(n) steps, one a sigma")
+        }
+        return note(o)
+    }
+
+    /// The audio's sigmas and the video's at different counts: the clip
+    /// is refused so, said on the audio's row.
+    static func sigmasClash(_ o: TuningOption, _ info: TuningInfo) -> String? {
+        guard o.key == "audio_sigmas" else { return nil }
+        let a = TuningSigmasField.steps(info.tuning.schedules[o.key] ?? "")
+        let v = TuningSigmasField.steps(
+            info.tuning.schedules["video_sigmas"] ?? "")
+        guard a > 0, v > 0, a != v else { return nil }
+        let an = String(a), vn = String(v)
+        return String(localized: "\(an) steps, the video's \(vn): give both as many")
+    }
+}
+
+/// A schedule AS RUN typed or pasted -- "1, 0.9, 0.5, 0", ComfyUI's
+/// SIGMAS with its brackets -- taken on Return or when the keyboard
+/// leaves it, checked here first: one that is not a schedule (not numbers,
+/// not falling, not from exactly 1 to exactly 0) stays as typed, said in
+/// red with why, and is not sent. A list that stops above 0 is a partial
+/// denoise and one from below 1 needs a latent to start from: refused, as
+/// vpipe refuses them, never completed. Emptied, the model's own again.
+struct TuningSigmasField: View {
+    let text: String
+    let option: TuningOption
+    let commit: (String) -> Void
+    @State private var typed = ""
+    @State private var shown = ""
+    @State private var wrong = false
+    @State private var why = ""
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        TextField(TuningPanel.label(option.key), text: $typed,
+                  prompt: Text("Model's own"))
+            .labelsHidden()
+            .textFieldStyle(.roundedBorder)
+            .font(.callout.monospacedDigit())
+            .frame(width: 260)
+            .focused($focused)
+            .onSubmit(take)
+            .overlay(alignment: .trailing) {
+                if wrong {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.red)
+                        .padding(.trailing, 6)
+                        .help(why)
+                }
+            }
+            .onAppear { show(text) }
+            .onChange(of: text) { _, t in
+                if typed == shown || !focused { show(t) }
+            }
+            .onChange(of: focused) { _, f in
+                if !f { take() }
+            }
+    }
+
+    private func show(_ t: String) {
+        let v = t.replacingOccurrences(of: ",", with: ", ")
+        typed = v
+        shown = v
+        wrong = false
+    }
+
+    private func take() {
+        guard typed != shown else { return }
+        let trimmed = typed.trimmingCharacters(in: .whitespaces)
+        if trimmed.isEmpty {
+            wrong = false
+            commit("")
+            return
+        }
+        if let p = Self.problem(trimmed) {
+            why = p
+            wrong = true
+            return
+        }
+        wrong = false
+        commit(trimmed)
+    }
+
+    /// The sigmas -- nil when not a schedule. As the core reads them
+    /// (models/tuning.cc sigmas_of).
+    static func parse(_ text: String) -> [Double]? {
+        problem(text) == nil ? numbers(text) : nil
+    }
+
+    /// Why the text is not a schedule, in words; nil when it is one.
+    static func problem(_ text: String) -> String? {
+        guard let s = numbers(text) else {
+            return String(localized: "Not a schedule: only numbers, between commas or spaces")
+        }
+        guard s.count >= 2 else {
+            return String(localized: "Not a schedule: at least a 1 and a 0")
+        }
+        if s[0] != 1 {
+            let at = String(s[0])
+            return String(localized: "It starts at \(at): a picture or clip starts from noise, so the list starts at 1")
+        }
+        if s[s.count - 1] != 0 {
+            let at = String(s[s.count - 1])
+            return String(localized: "It ends at \(at): a schedule ends at 0 -- one that stops short is a partial denoise, not taken")
+        }
+        for i in 1..<s.count where !(s[i] < s[i - 1]) || s[i] < 0 {
+            return String(localized: "Not a schedule: each sigma below the one before")
+        }
+        return nil
+    }
+
+    /// The text's numbers, nil when a token is not one.
+    private static func numbers(_ text: String) -> [Double]? {
+        let seps = CharacterSet(charactersIn: "[],; \t\n")
+        var s: [Double] = []
+        for tok in text.components(separatedBy: seps) where !tok.isEmpty {
+            guard let d = Double(tok), d.isFinite else { return nil }
+            s.append(d)
+        }
+        return s.isEmpty ? nil : s
+    }
+
+    /// Its step count, 0 for none or not a schedule.
+    static func steps(_ text: String) -> Int {
+        guard !text.isEmpty, let s = parse(text) else { return 0 }
+        return s.count - 1
     }
 }

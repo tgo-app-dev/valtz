@@ -360,6 +360,7 @@ struct TitleBarControls: View {
             }
             .disabled(model.genStage.isEmpty || model.windowGivenOver)
             .titleBarCapsule()
+            .tourTarget("gen.title.clear")
         case .arrange:
             TitleBarButton(
                 symbol: "square.grid.3x3.square", title: "Arrange",
@@ -381,6 +382,7 @@ struct TitleBarControls: View {
             }
             .disabled(!model.canExportGenStage || model.windowGivenOver)
             .titleBarCapsule()
+            .tourTarget("gen.title.export")
         case .export:
             TitleBarButton(
                 symbol: "square.and.arrow.up", title: "Export",
@@ -403,6 +405,7 @@ struct TitleBarControls: View {
             }
             .disabled(!model.canGenCompare)
             .titleBarCapsule()
+            .tourTarget("gen.title.compare")
         case .compare:
             TitleBarButton(
                 symbol: "square.split.2x1", title: "Compare",
@@ -428,12 +431,15 @@ struct TitleBarControls: View {
                 symbol: "pencil.tip.crop.circle", title: "Markup",
                 help: model.genMarkupCopy != nil
                     ? "Done: the marked-up copy goes to the Scratch Tray"
+                    : model.genMarkupOnClip
+                    ? "A clip is marked up in Edit, on a timeline"
                     : "Mark up a copy of the picture on the stage",
                 on: model.genMarkupCopy != nil) {
                 model.toggleGenMarkup()
             }
-            .disabled(!model.canGenMarkup)
+            .disabled(!model.genMarkupOffered)
             .titleBarCapsule()
+            .tourTarget("gen.title.markup")
         case .markup:
             TitleBarButton(
                 symbol: "pencil.tip.crop.circle", title: "Markup",
@@ -633,7 +639,7 @@ struct TitleBarOverflow: View {
                 row("pencil.tip.crop.circle",
                     model.genMarkupCopy != nil ? "Done Marking Up"
                                                : "Mark Up a Copy",
-                    off: !model.canGenMarkup) {
+                    off: !model.genMarkupOffered) {
                     model.toggleGenMarkup()
                 }
             } else if folded.contains(.markup) {

@@ -342,6 +342,7 @@ Controller::generate_node_op(ProjectId pid, const Json& req)
       r.continue_from = asset_of("continue_from");
       r.tail_seconds = jget(x, "tail_seconds", 0.0);
       r.continue_latents = jget(x, "continue_latents", false);
+      r.continue_through = jget(x, "continue_through", false);
       r.keep_latents = jget(x, "keep_latents", false);
       r.reference_sound = jget(x, "reference_sound", false);
       r.whole = ids(jget(x, "whole", Json::array()));

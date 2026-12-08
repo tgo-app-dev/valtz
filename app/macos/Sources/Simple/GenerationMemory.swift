@@ -26,6 +26,8 @@ struct GenerationMemoryButtons: View {
     /// A node already run: its settings are its own; it may be kept, not
     /// changed.
     var frozen = false
+    /// The intro's targets on M and slot 1 (the card's group alone).
+    var tour = false
 
     /// What the next number does: recall (none), keep (M), empty (MC).
     private enum Armed { case none, store, clear }
@@ -45,6 +47,7 @@ struct GenerationMemoryButtons: View {
                    width: Self.mWidth, lit: armed != .none, filled: true) {
                 pressM()
             }
+            .tourTarget("gen.memory.m", if: tour)
             .onHover { inside in
                 overM = inside
                 command = NSEvent.modifierFlags.contains(.command)
@@ -63,6 +66,7 @@ struct GenerationMemoryButtons: View {
                        filled: set) {
                     slot(n)
                 }
+                .tourTarget("gen.memory.slot", if: tour && n == 1)
                 .disabled(armed == .none && frozen)
                 .help(armed == .clear
                       ? String(localized: "Clear memory \(n)")
@@ -161,5 +165,13 @@ struct GenerationMemoryButtons: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+    }
+}
+
+
+private extension View {
+    @ViewBuilder
+    func tourTarget(_ id: String, if on: Bool) -> some View {
+        if on { tourTarget(id) } else { self }
     }
 }

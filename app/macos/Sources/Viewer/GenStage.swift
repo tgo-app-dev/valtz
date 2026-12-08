@@ -40,6 +40,13 @@ struct GenStage: View {
                     // editor's stage is.
                     GenZoomFrame(model: model, pixels: px) { _ in
                         GenStageItem(model: model, asset: items[0])
+                            .overlay {
+                                if let c = model.genCropShown,
+                                   c.asset == items[0].id {
+                                    GenCropOverlay(model: model, crop: c)
+                                        .transition(.opacity)
+                                }
+                            }
                     }
                     .frame(width: g.size.width, height: g.size.height)
                 } else {
@@ -53,18 +60,44 @@ struct GenStage: View {
             .onChange(of: model.genZoomKey) {
                 model.genZoom = nil
                 model.genPan = .zero
+                model.genCrop = nil
             }
+            // Another item, or more than one: the trim left.
+            .onChange(of: model.genToolAsset?.id) { model.genTrim = nil }
             if model.genCompareShown {
-                CompareBar(
-                    mode: model.genViewer.mode,
-                    hasB: model.genViewer.b != nil,
-                    wipeLine: model.genViewer.wipeLine,
-                    current: nil, offersReturn: false,
-                    setMode: model.setGenCompareMode,
-                    toggleWipeLine: model.toggleGenWipeLine,
-                    swap: model.swapGenCompare)
-                    .frame(height: Self.bar)
-                    .transition(.opacity)
+                // The editor's bar of modes, then an (x) ending the
+                // compare -- as the title bar's Compare does.
+                HStack(spacing: 16) {
+                    CompareBar(
+                        mode: model.genViewer.mode,
+                        hasB: model.genViewer.b != nil,
+                        wipeLine: model.genViewer.wipeLine,
+                        current: nil, offersReturn: false,
+                        setMode: model.setGenCompareMode,
+                        toggleWipeLine: model.toggleGenWipeLine,
+                        swap: model.swapGenCompare)
+                        .fixedSize()
+                        .tourTarget("gen.compare.bar")
+                    TitleBarButton(symbol: "xmark", title: "Close",
+                                   help: "End the compare: the two pictures side by side again") {
+                        model.toggleGenCompare()
+                    }
+                    .titleBarCapsule()
+                }
+                .frame(height: Self.bar)
+                .transition(.opacity)
+            } else if model.genOffersCompare {
+                // Two pictures alone: the compare offered where the one
+                // picture's tools would be -- the title bar's Compare.
+                TitleBarButton(symbol: "square.split.2x1",
+                               title: "Compare",
+                               help: "Compare the two pictures on the stage",
+                               labeled: true) {
+                    model.toggleGenCompare()
+                }
+                .titleBarCapsule()
+                .frame(height: Self.bar)
+                .transition(.opacity)
             }
             // The editor's: the scrubber over the transport -- Loop, the
             // sound, |< << ◁| ▶ |▷ >> >| -- and, one picture or clip
@@ -78,11 +111,21 @@ struct GenStage: View {
                     }
                     HStack(spacing: 10) {
                         if !model.genPlayback.isEmpty {
+                            // Cropping: the five that find a frame alone.
                             GenTransport(model: model,
-                                         playback: model.genPlayback)
+                                         playback: model.genPlayback,
+                                         compact: model.genCropShown != nil
+                                             || model.genTrimShown != nil)
                         }
-                        if let a = model.genToolAsset {
+                        if let c = model.genCropShown {
+                            GenCropTools(model: model, crop: c)
+                                .transition(.opacity)
+                        } else if let t = model.genTrimShown {
+                            GenTrimTools(model: model, trim: t)
+                                .transition(.opacity)
+                        } else if let a = model.genToolAsset {
                             GenAssetTools(model: model, asset: a)
+                                .transition(.opacity)
                         }
                     }
                     .frame(height: Self.bar)
@@ -168,6 +211,13 @@ private struct GenStageItem: View {
     /// Its shape: what the overlays lie on is the picture, not its cell.
     private var aspect: CGFloat {
         if asset.kind == "audio" { return 2.6 }
+        // A timeline (a continuation's): its frame.
+        if asset.isComposition {
+            let f = model.ownFrame(of: asset)
+            if f.width > 0, f.height > 0 {
+                return CGFloat(f.width) / CGFloat(f.height)
+            }
+        }
         if let f = asset.info?.frame, f.w > 0, f.h > 0 {
             return CGFloat(f.w) / CGFloat(f.h)
         }
@@ -175,6 +225,13 @@ private struct GenStageItem: View {
         if let c = model.batchCell(of: asset.id)
             ?? model.taskThumbs[asset.id], c.height > 0 {
             return CGFloat(c.width) / CGFloat(c.height)
+        }
+        // A tool's result being made: what it is made from (an upscale,
+        // an interpolation, a frame grabbed keep its shape).
+        if let s = model.genStagePlaceholderSource[asset.id]
+            .flatMap({ model.asset(id: $0) }),
+           let f = s.info?.frame, f.w > 0, f.h > 0 {
+            return CGFloat(f.w) / CGFloat(f.h)
         }
         let d = model.dimensions
         if d.width > 0, d.height > 0 {
@@ -185,6 +242,9 @@ private struct GenStageItem: View {
 
     private var corner: CGFloat { model.stageCornerRadius }
 
+    /// Cropped: the crop's own marks alone over it.
+    private var cropping: Bool { model.genCropShown?.asset == asset.id }
+
     var body: some View {
         ZStack {
             content
@@ -193,11 +253,13 @@ private struct GenStageItem: View {
         // Its edge dragged: into the prompt box, a reference (as the
         // editor's stage's edge).
         .overlay {
-            if !making { GenEdgeBand(model: model, asset: asset) }
+            if !making, !cropping {
+                GenEdgeBand(model: model, asset: asset)
+            }
         }
         .overlay(alignment: .bottomLeading) {
             // Being made, its progress lies there instead.
-            if !making {
+            if !making, !cropping {
             Text(verbatim: asset.name)
                 .font(.system(size: 10, weight: .medium))
                 .foregroundStyle(.white)
@@ -211,8 +273,27 @@ private struct GenStageItem: View {
         .overlay(alignment: .topTrailing) {
             // Always there -- a ⌘ held to find it was hidden from
             // everyone not told; markup gives the stage way.
-            if !making, model.genMarkupCopy == nil {
+            if !making, !cropping, model.genMarkupCopy == nil {
                 HStack(spacing: 6) {
+                    // REJECTED from here, as its tile's trash does: a
+                    // scratch result removed -- off the stage and out of
+                    // the tray -- an accepted one taken out of the tray.
+                    if asset.inTray {
+                        Button {
+                            model.dropScratch(asset.id)
+                        } label: {
+                            Image(systemName: "trash.circle.fill")
+                                .font(.system(size: 22))
+                                .symbolRenderingMode(.palette)
+                                .foregroundStyle(.white,
+                                                 .black.opacity(0.6))
+                                .shadow(radius: 3)
+                        }
+                        .buttonStyle(.plain)
+                        .help(asset.isScratch
+                              ? "Reject it: removed from the Scratch Tray and the stage"
+                              : "Out of the Scratch Tray and off the stage — it stays in the Asset Library")
+                    }
                     // A picture, clip or sound of the tray's ACCEPTED
                     // from here, as its tile's tick does (accepted: lit,
                     // nothing to do).
@@ -253,7 +334,10 @@ private struct GenStageItem: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .task(id: "\(asset.id)-\(asset.head)") { await load() }
+        // A timeline drawn again (continued): its picture again.
+        .task(id: "\(asset.id)-\(asset.head)-\(model.genRendered[asset.id]?.lastPathComponent ?? "")") {
+            await load()
+        }
     }
 
     @ViewBuilder
@@ -314,6 +398,17 @@ private struct GenStageItem: View {
     }
 
     private func load() async {
+        // A timeline: its first frame, as the core draws it.
+        if asset.isComposition, asset.kind == "video" {
+            guard let core = model.core, let project = model.projectId
+            else { return }
+            let id = asset.id
+            image = await Task.detached(priority: .utility) {
+                core.thumbnail(project: project, asset: id, maxPixels: 1600)
+                    .flatMap { AppModel.loadImage($0) }
+            }.value
+            return
+        }
         guard let url = asset.url else { return }
         if asset.kind == "audio" {
             image = await AudioWaveform.image(url, width: 1200, height: 360)
@@ -444,9 +539,37 @@ private struct GenAssetTools: View {
     @Bindable var model: AppModel
     let asset: AssetDTO
 
+    /// The box on clips and something to offer: Continue (GenContinue).
+    private var continues: Bool {
+        model.genContinuable?.id == asset.id
+            && !model.genContinueOptions.isEmpty
+    }
+
     var body: some View {
+        if asset.isComposition {
+            // A timeline (a continuation's): carried on again, no more --
+            // the tools of a file are not its.
+            if continues { GenContinueButton(model: model) }
+        } else {
+            tools
+        }
+    }
+
+    private var tools: some View {
         HStack(spacing: 10) {
+            if model.genCanTrim, asset.kind == "audio" {
+                trimButton
+            }
+            if model.genCanCrop {
+                TitleBarButton(symbol: "crop", title: "Crop",
+                               help: "Drag a rectangle on it: what it holds, a new picture or clip into the Scratch Tray and onto the stage",
+                               labeled: true) {
+                    model.beginGenCrop()
+                }
+                .titleBarCapsule()
+            }
             if asset.kind == "video" {
+                if model.genCanTrim { trimButton }
                 TitleBarButton(symbol: "camera.viewfinder",
                                title: "Grab Frame",
                                help: "The frame where the clock is, as a picture in the Scratch Tray",
@@ -466,6 +589,16 @@ private struct GenAssetTools: View {
                 .titleBarCapsule()
             }
             if asset.kind == "audio" {
+                // A clip made to it: MiniMax H3 FL2VA's audio guide.
+                if model.activeModality == .video {
+                    TitleBarButton(symbol: "waveform.and.mic",
+                                   title: "Use as Audio",
+                                   help: "The sound the clip is made to — its picture follows it, lips with a voice — kept as its sound: MiniMax H3 FL2VA",
+                                   labeled: true) {
+                        model.genUseAsAudio()
+                    }
+                    .titleBarCapsule()
+                }
                 separate("separate", symbol: "person.wave.2",
                          title: "Vocals and Accompaniment",
                          help: "Its voice and its accompaniment, each a sound into the Scratch Tray",
@@ -475,6 +608,12 @@ private struct GenAssetTools: View {
                          help: "A voice's lead and its backing, each a sound into the Scratch Tray — best on vocals already separated",
                          missing: "Lead and backing: download BS-RoFormer Karaoke in Settings › Capabilities › Stem Separation")
             } else {
+            if asset.kind == "image" {
+                intoPrompt
+            }
+            if continues {
+                GenContinueButton(model: model)
+            }
             TitleBarButton(symbol: "arrow.up.left.and.arrow.down.right",
                            title: "Super Resolution",
                            help: "Restore it larger, into the Scratch Tray",
@@ -490,6 +629,62 @@ private struct GenAssetTools: View {
             }
         }
         .fixedSize()
+    }
+
+    private var trimButton: some View {
+        TitleBarButton(symbol: "timeline.selection", title: "Trim",
+                       help: "Mark where it begins and ends: what lies between, a new one into the Scratch Tray and onto the stage",
+                       labeled: true) {
+            model.beginGenTrim()
+        }
+        .titleBarCapsule()
+    }
+
+    /// The picture into the prompt's row, as the box below makes use of
+    /// it: an image prompt's picture to EDIT or a reference; a clip's
+    /// first or last frame, or a reference (DESIGN §10a Gen).
+    @ViewBuilder private var intoPrompt: some View {
+        switch model.activeModality {
+        case .image:
+            TitleBarButton(symbol: "pencil", title: "Edit Image",
+                           help: "The picture the prompt edits — in place of the one it edited",
+                           labeled: true) {
+                model.genEditImage()
+            }
+            .titleBarCapsule()
+            useAsReference
+        case .video:
+            TitleBarButton(symbol: "backward.end", title: "Use as the Beginning",
+                           help: "The picture the clip opens on — MiniMax H3 FL2VA",
+                           labeled: true) {
+                model.genUseAsKeyframe(.first)
+            }
+            .titleBarCapsule()
+            TitleBarButton(symbol: "forward.end", title: "Use as the End",
+                           help: "The picture the clip ends on — MiniMax H3 FL2VA",
+                           labeled: true) {
+                model.genUseAsKeyframe(.last)
+            }
+            .titleBarCapsule()
+            useAsReference
+        default:
+            EmptyView()
+        }
+    }
+
+    private var useAsReference: some View {
+        TitleBarButton(symbol: "plus.rectangle.on.rectangle",
+                       title: "Use as Reference",
+                       help: model.activeModality != .video
+                           ? "At the end of the prompt's row, a reference the picture draws on"
+                           : model.catalog.first { $0.id == model.modelChoice }?
+                               .referencesBeside == true
+                           ? "At the end of the prompt's row, a reference the clip draws on beside its first and last frames — MiniMax H3 FL2VA"
+                           : "At the end of the prompt's row, a reference the clip draws on — MiniMax H3 Ref2VA",
+                       labeled: true) {
+            model.genUseAsReference()
+        }
+        .titleBarCapsule()
     }
 
     private func separate(_ op: String, symbol: String,
@@ -612,7 +807,7 @@ private struct GenEmptyStage: View {
             HeroMark(sweep: model.markSweep, replay: model.replaySweep)
                 .opacity(model.fleetServing == nil ? 1 : 0)
                 .onAppear { model.startupSweep("gen") }
-            Text("Drag pictures, clips and sounds here from the Scratch Tray or the Asset Library — or double-click one")
+            Text("Drag pictures, clips and sounds here from the Scratch Tray, the Asset Library or the Finder — or double-click one")
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
@@ -675,7 +870,8 @@ private struct GenZoomFrame<Content: View>: View {
                             zoom: z)
                     }
                     .onEnded { _ in dragFrom = nil },
-                    including: zoomed ? .all : .subviews)
+                    including: zoomed && model.genCropShown == nil
+                        ? .all : .subviews)
                 .onGeometryChange(for: CGRect.self) {
                     $0.frame(in: .global)
                 } action: { r in
@@ -739,25 +935,32 @@ private struct GenZoomFrame<Content: View>: View {
 struct GenTransport: View {
     @Bindable var model: AppModel
     @Bindable var playback: GenPlayback
+    /// The crop's row beside it: no Loop or mute (kept as they were),
+    /// no fast wind.
+    var compact = false
 
     var body: some View {
         // Two clips or more play muted: the sound shown off.
         let allClips = playback.clipsMuted
             && playback.clips.count == playback.players.count
         HStack(spacing: 10) {
-            TitleBarButton(symbol: "repeat", title: "Loop",
-                           help: playback.loop
-                               ? "Play once"
-                               : "Play again and again",
-                           on: playback.loop) { playback.loop.toggle() }
-                .titleBarCapsule()
+            if !compact {
+                TitleBarButton(symbol: "repeat", title: "Loop",
+                               help: playback.loop
+                                   ? "Play once"
+                                   : "Play again and again",
+                               on: playback.loop) { playback.loop.toggle() }
+                    .titleBarCapsule()
+            }
             TransportButtons(
                 rate: playback.rate,
                 muted: playback.muted || allClips,
                 sound: model.genFrameRate.isMilliseconds, events: false,
+                compact: compact,
                 act: .init(
                     mute: { playback.muted.toggle() },
-                    previous: { playback.seek(0) },
+                    // |< >|: a trim's marks first, then the ends.
+                    previous: { model.genPrevious() },
                     rewind: { playback.fastRewind() },
                     stepBack: { model.genStep(-1) },
                     playPause: {
@@ -766,7 +969,7 @@ struct GenTransport: View {
                     },
                     stepForward: { model.genStep(1) },
                     forward: { playback.fastForward() },
-                    next: { playback.seek(playback.duration) }))
+                    next: { model.genNext() }))
         }
     }
 }
@@ -778,9 +981,12 @@ struct GenScrubber: View {
 
     var body: some View {
         let r = model.genFrameRate
+        let t = model.genTrimShown
         ScrubberRow(frame: r.frame(at: model.genPlayback.time),
                     length: model.genFrameCount,
                     units: r,
+                    marks: (t?.markIn.map { r.frame(at: t!.seconds($0)) },
+                            t?.markOut.map { r.frame(at: t!.seconds($0)) }),
                     seek: { model.genSeekFrame($0) },
                     letGo: { model.genScrubbed($0, resume: $1) },
                     rate: { model.genPlayback.rate },
@@ -858,8 +1064,11 @@ private struct GenEdgeBand: View {
     }
 }
 
-/// Tiles dropped on the Gen stage -- from the tray, the library, several
-/// at once: each put on it, after what is there.
+/// Dropped on the Gen stage: tiles -- from the tray, the library, several
+/// at once -- each put on it, after what is there; or media from OUTSIDE
+/// -- the Finder's files, a folder's media, a browser's picture --
+/// taken as the Scratch Tray takes them (imported as scratch) and put on
+/// the stage too.
 struct GenStageDrop: DropDelegate {
     let model: AppModel
     @Binding var targeted: Bool
@@ -868,8 +1077,12 @@ struct GenStageDrop: DropDelegate {
 
     func validateDrop(info: DropInfo) -> Bool {
         guard model.genMode else { return false }
-        let ids = DroppedMedia.rows(pasteboard)
-        return ids.contains { !model.genStage.contains($0) }
+        let pb = pasteboard
+        let ids = DroppedMedia.rows(pb)
+        if !ids.isEmpty {
+            return ids.contains { !model.genStage.contains($0) }
+        }
+        return !model.agentHolds && DroppedMedia.peek(pb).media
     }
 
     func dropEntered(info: DropInfo) {
@@ -880,11 +1093,18 @@ struct GenStageDrop: DropDelegate {
 
     func performDrop(info: DropInfo) -> Bool {
         targeted = false
-        let ids = DroppedMedia.rows(pasteboard)
-            .filter { !model.genStage.contains($0) }
-        guard !ids.isEmpty else { return false }
-        genLog.info("dropped on the stage: \(ids.count)")
-        model.sendToGenStage(ids)
+        let pb = pasteboard
+        let rows = DroppedMedia.rows(pb)
+        guard rows.isEmpty else {
+            let ids = rows.filter { !model.genStage.contains($0) }
+            guard !ids.isEmpty else { return false }
+            genLog.info("dropped on the stage: \(ids.count)")
+            model.sendToGenStage(ids)
+            return true
+        }
+        let intake = DroppedMedia.take(pb)
+        AppModel.dropLog.notice("taken on the Gen stage: \(intake.files.count) file(s), makes \(intake.makes)")
+        model.takeIntoTray(intake, toStage: true)
         return true
     }
 }

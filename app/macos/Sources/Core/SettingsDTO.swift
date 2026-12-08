@@ -171,7 +171,14 @@ struct CapabilityTree: Decodable, Sendable {
         /// ones it is linked to.
         var drawthings: [String]?
         var parts: [String: PartLink]?
+        /// Where they are from: "drawthings" (.ckpt stores), "comfyui"
+        /// (whole components: DiT, text encoder, video and audio VAE).
+        var partsFrom: String?
+        var partsFromComfy: Bool { partsFrom == "comfyui" }
         var takesDrawThings: Bool { !(drawthings ?? []).isEmpty }
+        /// Registered from ComfyUI files too (core catalog `check.comfy`).
+        var comfy: Bool?
+        var takesComfy: Bool { comfy ?? false }
         /// Its last READ-SPEED TEST, while it is where it was made.
         var readSpeed: ReadSpeed?
         /// A line of VERSIONS (core catalog `versions`: lightx2v's Turbo

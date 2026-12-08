@@ -1664,3 +1664,117 @@ TEST(assist, an_expanders_reply_is_read_after_its_thinking)
   CHECK(partial_enhance_reply(outside_thinking(
             s + "{\"expanded_caption\": \"no")) == "");
 }
+
+// A reply's room in a helper's context: as asked where it fits; past it
+// the answer and the reasoning sharing what is left, the answer never
+// below half its budget -- else it does not fit (refused before it
+// runs). MAGI-2's measured template on a 24 GB Mac's 32,768.
+TEST(assist, a_reply_is_fitted_to_the_helpers_context)
+{
+  using namespace valtz::assist;
+  auto r = reply_room(2048, 0, 32768, 3000);
+  CHECK(r.fits && r.answer == 2048 && r.reasoning == 0);
+  // Unknown context: as asked.
+  r = reply_room(16384, 8192, 0, 50000);
+  CHECK(r.fits && r.answer == 16384 && r.reasoning == 8192);
+  // MAGI-2: 16,245 read, 16,384 asked -- the answer what is left.
+  r = reply_room(16384, 0, 32768, 16245);
+  CHECK(r.fits && r.answer == 32768 - 16245 - 512);
+  // With thinking: the two in proportion, within the room.
+  r = reply_room(16384, 8192, 32768, 16245);
+  CHECK(r.fits);
+  CHECK(r.answer + r.reasoning == 32768 - 16245 - 512);
+  CHECK(r.answer >= 8192 && r.reasoning > 0);
+  // Not even half the answer's budget left: refused.
+  r = reply_room(4096, 0, 8192, 6500);
+  CHECK(!r.fits);
+  // A small budget whole, or nothing.
+  r = reply_room(200, 0, 8192, 7400);
+  CHECK(r.fits && r.answer == 200);
+  CHECK(prompt_tokens(std::string(3000, 'a'), 0) == 750 + 64);
+  CHECK(prompt_tokens("", 2) == 3264);
+  // A CJK character a token, whatever its three bytes.
+  CHECK(prompt_tokens("\xE7\x8B\x90\xE7\x8B\xB8", 0) == 2 + 64);
+}
+
+// A reply's JSON mended where a helper breaks it plainly (2026-12-08,
+// reported: Qwen4 35B-A3B thinking at "low", one H3 clip in five): a key
+// folded into the value before it, the guide's text form written inside
+// the JSON -- the sections in the first value too -- and raw line breaks
+// in a string. Read as meant; nothing else guessed.
+TEST(assist, a_reply_with_a_key_folded_into_a_value_is_mended)
+{
+  using namespace valtz::assist;
+  const std::string reply =
+      "{\"integrated_multimodal_description\": \"[Shot 1] A red fox trots "
+      "through the pines.\\n\\noverall_soundscape: Snow crunches.\\n\\n"
+      "non_diegetic_music: Low strings.\\n\\ntitle: Dawn Fox\", "
+      "\"overall_soundscape\": \"Muffled snow crunches under its paws."
+      "\\n\\nnon_diegetic_music\": \"Sustained low strings, then a "
+      "single held note.\", \"title\": \"Dawn Fox in Pines\"}";
+  auto r = parse_enhance_reply(reply);
+  REQUIRE_OK(r);
+  CHECK(r->title == "Dawn Fox in Pines");
+  // Each section once, its own key's words.
+  CHECK(r->prompt ==
+        "integrated_multimodal_description: [Shot 1] A red fox trots "
+        "through the pines.\n\noverall_soundscape: Muffled snow crunches "
+        "under its paws.\n\nnon_diegetic_music: Sustained low strings, "
+        "then a single held note.");
+  // A key left bare after the value before it: its quote read as the
+  // value's end (one in ten, the same helper).
+  const std::string bare =
+      "{\"integrated_multimodal_description\": \"[Shot 1] A fox stops."
+      "\\n\\noverall_soundscape: Snow crunches.\\n\\n"
+      "non_diegetic_music: Low strings.\\n\\n\"title\": \"Fox at Dawn\"}";
+  auto b = parse_enhance_reply(bare);
+  REQUIRE_OK(b);
+  CHECK(b->title == "Fox at Dawn");
+  CHECK(b->prompt ==
+        "integrated_multimodal_description: [Shot 1] A fox stops.\n\n"
+        "overall_soundscape: Snow crunches.\n\nnon_diegetic_music: Low "
+        "strings.");
+  // Quotes inside a value unescaped, its title written among its
+  // sections (two in twenty, the same helper): read, the title no
+  // section's words.
+  const std::string quoted =
+      "{\"integrated_multimodal_description\": \"[Shot 1] A fox stops."
+      "\\n\\noverall_soundscape: Snow crunches.\\n\\n"
+      "non_diegetic_music: Low strings.\\n\\ntitle: \"Fox at Dawn\"\", "
+      "\"overall_soundscape\": \"\", \"title\": \"\"}";
+  auto q = parse_enhance_reply(quoted);
+  REQUIRE_OK(q);
+  CHECK(q->prompt ==
+        "integrated_multimodal_description: [Shot 1] A fox stops.\n\n"
+        "overall_soundscape: Snow crunches.\n\nnon_diegetic_music: Low "
+        "strings.");
+  // Raw line breaks and tabs in a string.
+  auto j = extract_json_object("{\"prompt\": \"one\nline\ttwo\"}");
+  REQUIRE_OK(j);
+  CHECK((*j)["prompt"] == "one\nline\ttwo");
+  // A key folded where none breaks a line: not guessed at.
+  CHECK(!extract_json_object("{\"a\": \"x b\": \"y\"}").ok());
+  // A key's quotes escaped as if inside the value before it (one in
+  // thirty): the value never closed.
+  const std::string escaped =
+      "{\"integrated_multimodal_description\": \"[Shot 1] A fox stops."
+      "\\n\\noverall_soundscape: Snow crunches.\\n\\n"
+      "non_diegetic_music: Low strings.\\n\\n\\\"title\\\": "
+      "\\\"Fox at Dawn\\\"}";
+  auto x = parse_enhance_reply(escaped);
+  REQUIRE_OK(x);
+  CHECK(x->title == "Fox at Dawn");
+  CHECK(x->prompt ==
+        "integrated_multimodal_description: [Shot 1] A fox stops.\n\n"
+        "overall_soundscape: Snow crunches.\n\nnon_diegetic_music: Low "
+        "strings.");
+  // An answer written inside a thinking block never closed: there.
+  const std::string ts(kThinkStart), te(kThinkEnd);
+  CHECK(open_thinking(ts + "{\"a\": 1}") == "{\"a\": 1}");
+  CHECK(open_thinking(ts + "x" + te + "{\"a\": 1}").empty());
+  CHECK(open_thinking("{\"a\": 1}").empty());
+  // A plain object untouched.
+  auto k = extract_json_object("text {\"a\": \"b: c\", \"n\": 1} more");
+  REQUIRE_OK(k);
+  CHECK((*k)["a"] == "b: c");
+}

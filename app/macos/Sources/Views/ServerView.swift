@@ -338,6 +338,7 @@ extension ServerView {
         private var streamsExperts: Bool {
             helper.id.contains("deepseek") || helper.id.contains("flash-next")
                 || helper.id.contains("inkling")
+                || helper.id.contains("qwen4-35b-a3b")
         }
 
         var body: some View {
@@ -355,7 +356,8 @@ extension ServerView {
                         get: { knobs.expertCacheGb ?? 0 },
                         set: { set("expert_cache_gb", $0) })) {
                         Text("Auto").tag(0)
-                        ForEach([16, 32, 64, 128], id: \.self) { g in
+                        ForEach([4, 8, 12, 16, 32, 64, 128],
+                                id: \.self) { g in
                             Text("\(g) GB").tag(g)
                         }
                     }

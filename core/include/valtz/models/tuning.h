@@ -144,7 +144,34 @@
 //                          is 0.3, so not a whole number) -- or its
 //                          config stage's (`config_shift`: MOSS-Image's
 //                          5)
-//   <declared>             a family's OWN options (catalog
+//   sampler        choice  the integrator (vpipe's diffusion-sampler-
+//                          select on the generating stage's sampler
+//                          port): "auto" -- the model's own, no stage --
+//                          then the catalog's `engine.vpipe.samplers`
+//                          (Krea 2, FLUX.2 klein, Qwen-Image 2.1, Z-Image:
+//                          euler, heun, dpmpp_2m, dpmpp_sde, dmd; MiniMax
+//                          H3 and its picture models: euler, dmd,
+//                          res_multistep). Under H3's flow-map adapters
+//                          (HyperFlow, Flash) Euler alone; pi-H3 and
+//                          TaoMate withhold all but auto
+//   sigmas         sigmas  a picture's schedule AS RUN (ComfyUI's SIGMAS):
+//                          "1,0.9,0.5,0" -- a terminal 0 added, strictly
+//                          falling from at most 1; "" none -- on
+//                          scheduler-select's `sigmas` (catalog
+//                          `engine.vpipe.sigmas` "scheduler": Krea 2,
+//                          FLUX.2 klein, Qwen-Image 2.1, Z-Image), in
+//                          place of the grid the steps and `shift` make
+//   video_sigmas,
+//   audio_sigmas   sigmas  MiniMax H3's two (`sigmas` "config": its model
+//                          config's `sigmas` and `audio_sigmas`), each in
+//                          place of its shift's grid; the audio given none
+//                          follows the video's through the two shifts.
+//                          TaoMate's method clears them (it runs its own).
+//                          A list SETS the steps (its sigmas less one: the
+//                          video's, else the audio's, else a picture's)
+//                          and its shift's place -- tuning_options'
+//                          "set_by" names it for "steps" and the shift
+//   <declared>            a family's OWN options (catalog
 //                          `engine.vpipe.options`, an extension's
 //                          knobs): bool / int / real, with the text the
 //                          panel shows ("label", "note", "help",

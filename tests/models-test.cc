@@ -1139,6 +1139,12 @@ TEST(models, favor_presets_follow_the_catalog)
   CHECK(missing_loras(fl, h, "speed", {{"taomate", true}}).empty());
   CHECK(missing_loras(fl, h, "speed").size() == 1);
   CHECK(missing_loras(fl, h, "speed", {{"taomate", false}}).size() == 1);
+  // HyperFlow asked for takes the Turbo LoRA's slot: none to download --
+  // where HyperFlow is here.
+  CHECK(missing_loras(fl, h, "speed", {{"hyperflow", true}}).size() == 1);
+  h.hyperflow_installed = true;
+  CHECK(missing_loras(fl, h, "speed", {{"hyperflow", true}}).empty());
+  h.hyperflow_installed = false;
   // Before M5 (no matrix cores) with a Neural Engine: Fast the same 4-step
   // LoRA and Sol, the ANE's feed-forward in place of int8 GEMMs (and Sage)
   // -- as Med lends it, its q|k|v projection too from 24 GB.
@@ -1574,6 +1580,127 @@ TEST(models, a_refiners_options_sit_in_its_models_custom)
 // Sol's FLAVOUR wherever Sol is offered; its threshold a value a STEP
 // where the model's stage takes one (vpipe's sol_tau_steps: MiniMax H3),
 // written back the shortest way, each held to the range.
+// Custom's SAMPLER: the integrators the catalog lists for the family,
+// after Auto (the model's own); none where vpipe's stage runs one of its
+// own (FLUX.3, MOSS-Image, Fibo 2.0, MAGI-2). MiniMax H3 runs three, a
+// flow-map adapter there Euler alone; a value withheld goes back to Auto.
+TEST(models, a_sampler_is_chosen_where_the_family_runs_several)
+{
+  auto c = Catalog::builtin();
+  REQUIRE_OK(c);
+  TuningContext t;
+  t.matrix_cores = true;
+  t.hyperflow_installed = true;
+  const auto option = [](const Json& all, const char* key) {
+    for (const auto& o : all["options"]) {
+      if (o["key"] == key) {
+        return o;
+      }
+    }
+    return Json();
+  };
+  for (const char* id : {"krea2-turbo", "qwen-image-2.1", "z-image-turbo",
+                         "flux2-klein-9b"}) {
+    const Json all = tuning_options(*c->find(id), t, "balanced", false);
+    const Json s = option(all, "sampler");
+    REQUIRE(s.is_object());
+    CHECK(s["type"] == "choice");
+    CHECK(s["choices"] == Json::array({"auto", "euler", "heun", "dpmpp_2m",
+                                       "dpmpp_sde", "dmd"}));
+    CHECK(all["values"]["sampler"] == "auto");
+  }
+  for (const char* id : {"flux3-klein", "moss-image-sft",
+                         "fibo2-edit-turbo", "magi2-preview"}) {
+    CHECK(option(tuning_options(*c->find(id), t, "balanced", false),
+                 "sampler")
+              .is_null());
+  }
+  const ModelEntry& h3 = *c->find("minimax-h3-fl2va");
+  CHECK(option(tuning_options(h3, t, "balanced", false), "sampler")
+            ["choices"] == Json::array({"auto", "euler", "dmd",
+                                        "res_multistep"}));
+  const auto run = [&](const ModelEntry& m, Json o) {
+    return resolve_tuning(m, t, "balanced", false, o)["sampler"];
+  };
+  CHECK(run(*c->find("krea2-turbo"), {{"sampler", "dpmpp_2m"}}) ==
+        "dpmpp_2m");
+  CHECK(run(*c->find("krea2-turbo"), {{"sampler", "unipc"}}) == "auto");
+  CHECK(run(h3, {{"sampler", "res_multistep"}}) == "res_multistep");
+  CHECK(run(h3, {{"sampler", "heun"}}) == "auto");
+  // Under HyperFlow's flow map: Euler stays, the rest go back to Auto.
+  CHECK(run(h3, {{"hyperflow", true}, {"sampler", "euler"}}) == "euler");
+  CHECK(run(h3, {{"hyperflow", true}, {"sampler", "dmd"}}) == "auto");
+}
+
+// A schedule AS RUN: a picture's one list, MiniMax H3's two, each
+// settled "1,0.9,...,0" (a pasted ComfyUI SIGMAS read, a terminal 0
+// added, one not a schedule dropped), the steps its count, the shift it
+// replaces said to be set by it. TaoMate's method clears H3's.
+TEST(models, a_schedule_as_run_sets_the_steps_and_takes_the_shifts_place)
+{
+  auto c = Catalog::builtin();
+  REQUIRE_OK(c);
+  TuningContext t;
+  t.matrix_cores = true;
+  t.taomate_installed = true;
+  const auto keys = [](const Json& all) {
+    std::vector<std::string> k;
+    for (const auto& o : all["options"]) {
+      if (o["type"] == "sigmas") {
+        k.push_back(o["key"].get<std::string>());
+      }
+    }
+    return k;
+  };
+  const ModelEntry& krea = *c->find("krea2-turbo");
+  const ModelEntry& h3 = *c->find("minimax-h3-fl2va");
+  CHECK(keys(tuning_options(krea, t, "balanced", false)) ==
+        std::vector<std::string>{"sigmas"});
+  const std::vector<std::string> two = {"video_sigmas", "audio_sigmas"};
+  CHECK(keys(tuning_options(h3, t, "balanced", false)) == two);
+  CHECK(keys(tuning_options(*c->find("flux3-klein"), t, "balanced", false))
+            .empty());
+
+  Json all = tuning_options(krea, t, "balanced", false,
+                            {{"sigmas", "[1.0, 0.75, 0.5, 0.25, 0.0]"}});
+  CHECK(all["values"]["sigmas"] == "1,0.75,0.5,0.25,0");
+  CHECK(all["values"]["steps"] == 4);
+  CHECK(all["set_by"]["shift"] == "sigmas");
+  CHECK(all["set_by"]["steps"] == "sigmas");
+  // Not a schedule: none, the preset's steps.
+  all = tuning_options(krea, t, "balanced", false,
+                       {{"sigmas", "1, 0.5, 0.7"}});
+  CHECK(all["values"]["sigmas"] == "");
+  CHECK(!all["set_by"].contains("shift"));
+  // Nor is a list that stops above 0 (a partial denoise in ComfyUI) or
+  // one that starts below 1 (it needs a latent; these start from
+  // noise): refused, never completed -- as vpipe refuses them.
+  for (const char* bad : {"[1.0, 0.75, 0.5, 0.25]", "0.9, 0.5, 0"}) {
+    all = tuning_options(krea, t, "balanced", false, {{"sigmas", bad}});
+    CHECK(all["values"]["sigmas"] == "");
+  }
+
+  all = tuning_options(h3, t, "quality", false,
+                       {{"video_sigmas", "1, 0.9, 0.6, 0.2, 0"},
+                        {"audio_sigmas", "1, 0.8, 0.4, 0.1, 0"}});
+  CHECK(all["values"]["video_sigmas"] == "1,0.9,0.6,0.2,0");
+  CHECK(all["values"]["audio_sigmas"] == "1,0.8,0.4,0.1,0");
+  CHECK(all["values"]["steps"] == 4);
+  CHECK(all["set_by"]["video_shift"] == "video_sigmas");
+  CHECK(all["set_by"]["audio_shift"] == "audio_sigmas");
+  // The audio's alone: its count the steps, the video's shift its own.
+  all = tuning_options(h3, t, "quality", false,
+                       {{"audio_sigmas", "1, 0.5, 0"}});
+  CHECK(all["values"]["steps"] == 2);
+  CHECK(!all["set_by"].contains("video_shift"));
+  CHECK(all["set_by"]["audio_shift"] == "audio_sigmas");
+  // TaoMate's method runs its own grid: none.
+  all = tuning_options(h3, t, "quality", false,
+                       {{"taomate", true},
+                        {"video_sigmas", "1, 0.5, 0"}});
+  CHECK(all["values"]["video_sigmas"] == "");
+}
+
 TEST(models, sol_has_its_flavour_and_h3_a_threshold_a_step)
 {
   auto c = Catalog::builtin();
@@ -3818,4 +3945,146 @@ TEST(models, minimax_h3_is_four_parts)
     store.rescan();
     CHECK(store.info(*te).state == InstallState::Missing);
   }
+}
+
+// A helper's REASONING room by how hard it thinks: off none, low 4,096,
+// on and medium 8,192, high (and its makers' xhigh) 16,384 -- never
+// below what a model that always reasons writes (Inkling 2's 4,096, its
+// "off" too).
+TEST(models, a_helpers_reasoning_room_follows_its_effort)
+{
+  auto c = Catalog::builtin();
+  REQUIRE_OK(c);
+  const auto* bonsai = c->find("ternary-bonsai-2-27b");
+  const auto* inkling = c->find("inkling-2-mini-q4km");
+  REQUIRE(bonsai && inkling);
+  CHECK(reasoning_room(*bonsai, "off") == 0);
+  CHECK(reasoning_room(*bonsai, "low") == 4096);
+  CHECK(reasoning_room(*bonsai, "on") == 8192);
+  CHECK(reasoning_room(*bonsai, "medium") == 8192);
+  CHECK(reasoning_room(*bonsai, "high") == 16384);
+  CHECK(reasoning_room(*bonsai, "xhigh") == 16384);
+  CHECK(reasoning_room(*inkling, "off") == 4096);
+  CHECK(reasoning_room(*inkling, "low") == 4096);
+  CHECK(reasoning_room(*inkling, "high") == 16384);
+  // A model's own room by level.
+  ModelEntry own = *bonsai;
+  own.engine["vpipe"]["thinking"]["room"] = {{"high", 24576}};
+  CHECK(reasoning_room(own, "high") == 24576);
+  CHECK(reasoning_room(own, "low") == 4096);
+}
+
+namespace {
+
+void
+comfy_file(const std::filesystem::path& f, const Json& meta)
+{
+  Json h = {{"t", {{"dtype", "BF16"}, {"shape", {1}},
+                   {"data_offsets", {0, 2}}}}};
+  if (!meta.empty()) {
+    h["__metadata__"] = meta;
+  }
+  std::string text = h.dump();
+  text.append((8 - text.size() % 8) % 8, ' ');
+  std::filesystem::create_directories(f.parent_path());
+  std::ofstream out(f, std::ios::binary);
+  const std::uint64_t len = text.size();
+  for (int i = 0; i < 8; ++i) {
+    out.put(static_cast<char>((len >> (8 * i)) & 0xff));
+  }
+  out << text << std::string(2, '\0');
+}
+
+}
+
+// A COMFYUI LAYOUT as MiniMax H3's partitions' parts (catalog
+// `check.comfy`): each partition its own DiT by its file's name (the
+// plain packing before int8's; pi-H3's pruned DiT another model's), the
+// text encoder and VAEs by their headers. A file of the other partition
+// chosen is not this one's; a folder of only the other's DiT says so; a
+// Comfy-Org repack root whole for the engine as it is -- its tokenizer
+// there, no other partition's DiT -- is the folder, as before; and a
+// download kept inside ComfyUI's models folder is that download.
+TEST(models, a_comfyui_layout_is_an_h3_partitions_parts)
+{
+  namespace fs = std::filesystem;
+  auto c = Catalog::builtin();
+  REQUIRE_OK(c);
+  const ModelEntry* fl2va = c->find("minimax-h3-fl2va");
+  REQUIRE(fl2va != nullptr);
+  const auto root = test::temp_dir("comfy-h3");
+  const Json dit = {
+      {"config", R"({"transformer": {"image_model": "minimax_h3"}})"}};
+  const fs::path m = root / "ComfyUI" / "models";
+  for (const char* f : {"minimax_h3_fl2va_int8_convrot",
+                        "minimax_h3_fl2va_bf16", "minimax_h3_ref2va_bf16",
+                        "minimax_h3_fl2va_pruned_bf16"}) {
+    comfy_file(m / "diffusion_models" / (std::string(f) + ".safetensors"),
+               dit);
+  }
+  comfy_file(m / "text_encoders" / "qwen3vl_32b_minimax_h3_bf16.safetensors",
+             {{"minimax_h3_te", "{}"}});
+  comfy_file(m / "vae" / "minimax_h3_video_vae_fp16.safetensors",
+             {{"minimax_h3_video_vae", "{}"}});
+  comfy_file(m / "vae" / "minimax_h3_audio_vae_fp32.safetensors",
+             {{"minimax_h3_audio_vae", "{}"}});
+
+  auto k = check_model(*fl2va, root / "ComfyUI", &*c);
+  CHECK(k.usable);
+  CHECK(k.parts_from == "comfyui");
+  REQUIRE(k.parts.size() == 4);
+  CHECK(k.parts["dit"].filename() == "minimax_h3_fl2va_bf16.safetensors");
+  CHECK(k.parts["text_encoder"].filename() ==
+        "qwen3vl_32b_minimax_h3_bf16.safetensors");
+  // The int8 one chosen: that one.
+  k = check_model(*fl2va, m / "diffusion_models" /
+                              "minimax_h3_fl2va_int8_convrot.safetensors",
+                  &*c);
+  CHECK(k.parts["dit"].filename() ==
+        "minimax_h3_fl2va_int8_convrot.safetensors");
+  // The other partition's file chosen: not FL2VA's.
+  k = check_model(*fl2va, m / "diffusion_models" /
+                              "minimax_h3_ref2va_bf16.safetensors",
+                  &*c);
+  CHECK(k.parts.empty());
+  CHECK(!k.usable);
+
+  // Only Ref2VA's DiT: said.
+  const fs::path only = root / "only-ref2va";
+  comfy_file(only / "diffusion_models" / "minimax_h3_ref2va_bf16.safetensors",
+             dit);
+  k = check_model(*fl2va, only, &*c);
+  CHECK(!k.usable);
+  CHECK(k.to_json().dump().find("core.check_comfy_no_dit") !=
+        std::string::npos);
+
+  // A repack root as vpipe's fetch of Comfy-Org's repo lays it for one
+  // partition, its tokenizer beside: the folder, as before.
+  const fs::path repack = root / "Comfy-Org" / "MiniMax-H3";
+  fs::create_directories(repack);
+  for (const auto& e : fs::directory_iterator(m)) {
+    fs::copy(e.path(), repack / e.path().filename(),
+             fs::copy_options::recursive);
+  }
+  fs::remove(repack / "diffusion_models" /
+             "minimax_h3_ref2va_bf16.safetensors");
+  fs::remove(repack / "diffusion_models" /
+             "minimax_h3_fl2va_pruned_bf16.safetensors");
+  fs::create_directories(repack / "tokenizer");
+  std::ofstream(repack / "tokenizer" / "tokenizer.json") << "{}";
+  k = check_model(*fl2va, repack, &*c);
+  CHECK(k.parts.empty());
+  CHECK(k.usable);
+
+  // A released FL2VA kept inside ComfyUI's models folder: that folder.
+  const fs::path kept = m / "diffusers" / "MiniMax-H3" / "FL2VA";
+  fs::create_directories(kept / "transformer");
+  std::ofstream(kept / "model_index.json")
+      << R"({"_class_name": "MiniMaxH3Pipeline"})";
+  std::ofstream(kept / "transformer" / "config.json")
+      << R"({"_class_name": "MiniMaxH3DiTModel"})";
+  comfy_file(kept / "transformer" / "model.safetensors", Json::object());
+  k = check_model(*fl2va, kept, &*c);
+  CHECK(k.parts.empty());
+  CHECK(k.path == kept);
 }

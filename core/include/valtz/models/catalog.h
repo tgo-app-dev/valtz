@@ -107,6 +107,10 @@ struct ModelEntry {
     std::string path;
     std::string model;
     std::string at;
+    // Other places in the folder the engine reads it from (`also`): a
+    // Comfy-Org repack's `text_encoders/` and `vae/`, a diffusers root's
+    // `vae/`, a repo root's partition -- there, the part is the folder's.
+    std::vector<std::string> also;
   };
   std::vector<Share>       shares;
   // Its FRAME (catalog `frame`): the folder the engine reads it from
@@ -172,6 +176,18 @@ struct ModelEntry {
   // disk and never cached, the rest.
   double                   experts_gb = 0;
   double                   expert_cache_floor_gb = 0;
+  // The share of the GPU's working set Auto's cache is sized within
+  // beside the Mac's memory less vpipe's 8 GB of headroom (catalog
+  // `expert_cache_gpu_share`; 0: the memory alone): DeepSeek's 0.85, the
+  // room vpipe keeps for a forward's transient buffers. A Qwen MoE's Auto
+  // is sized by the memory alone, and a cache ASKED FOR may take the
+  // whole working set (Controller::asked_budget_); DeepSeek's stays in
+  // its share -- past it, a cache paged (46 s a token).
+  double                   expert_cache_gpu_share = 0;
+  // The working memory vpipe books beside such a model's context, GB --
+  // a long prompt's piece, its tower's encode of the largest picture a
+  // chat brings (catalog `stream_working_gb`; 0: DeepSeek's measured 7).
+  double                   stream_working_gb = 0;
   // A table it reads by row from disk that vpipe may hold in memory
   // instead (catalog `ngram_gb`; vpipe's ngram_resident): Qwen3.8
   // Flash-Next's n-gram embedding, 38.4 GB of its oQ5e pack -- taken only
@@ -309,6 +325,16 @@ struct Family {
 // (`engine.vpipe.max_edge`: FLUX.3 Image Klein's 4096); 0 when it says
 // nothing -- the size is then the engine's to refuse.
 int max_edge(const ModelEntry& e);
+
+// The room a helper's REASONING is given past its reply's own budget, by
+// how hard it is asked to think: off nothing, low 4,096, medium and on
+// 8,192, high (vpipe's xhigh) 16,384 tokens -- or the model's own
+// (`engine.vpipe.thinking.room`: {"low": n, ...}). Never below what a
+// model that always reasons writes (`engine.vpipe.reasoning_tokens`:
+// Inkling 2's 4,096, its "off" too). A flat 8,192 at every level had a
+// high-effort reply of a long clip's prompt spill its reasoning into the
+// answer's budget: 10,906 of 12,288 written, Bonsai 2 27B.
+int reasoning_room(const ModelEntry& e, std::string_view level);
 
 // The capabilities that make a feature: video-gen is text- or
 // image-to-video, video-edit reference-to-video, and so on.

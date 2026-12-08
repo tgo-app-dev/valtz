@@ -593,6 +593,22 @@
         }
       }
     },
+    "%@ is asked for; this Mac gives it about %@, the most its GPU keeps in memory beside the rest of the model." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "%1$@ is asked for; this Mac gives it about %2$@, the most its GPU keeps in memory beside the rest of the model."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "设定为 %1$@；这台 Mac 约能给 %2$@——除模型其余部分外，GPU 能常驻内存的上限。"
+          }
+        }
+      }
+    },
     "%@ is in slow storage now." : {
       "localizations" : {
         "zh-Hans" : {
@@ -717,6 +733,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "%@ 尚未下载：请在“设置 › 能力”中下载。"
+          }
+        }
+      }
+    },
+    "%@ is not downloaded: get it in Settings › Capabilities" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "%@ 尚未下载：请在“设置 › 能力”中获取"
           }
         }
       }
@@ -1250,6 +1276,16 @@
         }
       }
     },
+    "%@ set the video's; it maps them to the audio's" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "%@ 设定视频的调度；它仍用于换算音频的"
+          }
+        }
+      }
+    },
     "%@ sets it to %@" : {
       "localizations" : {
         "en" : {
@@ -1282,6 +1318,32 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "%@ 步，使用它自己的偏移"
+          }
+        }
+      }
+    },
+    "%@ steps, one a sigma" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "%@ 步，每个 sigma 一步"
+          }
+        }
+      }
+    },
+    "%@ steps, the video's %@: give both as many" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "%1$@ steps, the video's %2$@: give both as many"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "%1$@ 步，视频为 %2$@ 步：两者需相同"
           }
         }
       }
@@ -1706,6 +1768,26 @@
         }
       }
     },
+    "%@, continued" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "%@，已续接"
+          }
+        }
+      }
+    },
+    "%@, cropped" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "%@，已裁剪"
+          }
+        }
+      }
+    },
     "%@, edited" : {
       "localizations" : {
         "zh-Hans" : {
@@ -1774,6 +1856,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "%@（已标注）"
+          }
+        }
+      }
+    },
+    "%@, trimmed" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "%@，已修剪"
           }
         }
       }
@@ -2405,6 +2497,16 @@
         }
       }
     },
+    "1 ms" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "1 毫秒"
+          }
+        }
+      }
+    },
     "1 reference" : {
       "localizations" : {
         "zh-Hans" : {
@@ -2787,6 +2889,22 @@
         }
       }
     },
+    "A batch of %@ runs on this Mac alone: splitting with %@ takes a batch of 1." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "A batch of %1$@ runs on this Mac alone: splitting with %2$@ takes a batch of 1."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "%1$@ 张的批量只在这台 Mac 上运行：与 %2$@ 拆分运行需要批量为 1。"
+          }
+        }
+      }
+    },
     "A batch runs on this Mac: This Mac Only" : {
       "localizations" : {
         "zh-Hans" : {
@@ -2824,6 +2942,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "超过 768P 的参考生成片段由 MiniMax H3 FL2VA 精修，它看不到参考：微型代理会看到参考图片，并写出精修所读的文字"
+          }
+        }
+      }
+    },
+    "A clip is marked up in Edit, on a timeline" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "视频在编辑模式的时间线上标注"
           }
         }
       }
@@ -3253,6 +3381,16 @@
         }
       }
     },
+    "A number puts its settings back in one click; a slot drawn solid holds some, a dim one is empty. With ⌘ held over M it reads MC: MC, then a number, empties that slot." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "点按一个数字，一下即可恢复其中的设置；实心的位存有设置，暗淡的为空。按住 ⌘ 将指针放在 M 上，它会变成 MC：先点按 MC，再点按一个数字，即可清空那一条。"
+          }
+        }
+      }
+    },
     "A permission changed in System Settings takes effect when Valtz is opened again for screen and system audio recording; the others at once." : {
       "localizations" : {
         "zh-Hans" : {
@@ -3269,6 +3407,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "用相机拍摄的照片或视频：提示词的回形针 › 拍摄照片或视频…。"
+          }
+        }
+      }
+    },
+    "A picture from the tray is on the stage. Export writes what is on the stage to files -- each picture, clip or sound." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "草稿盘中的一张图片已在舞台上。“导出”会把舞台上的内容写成文件——每张图片、每段视频或声音各一个。"
           }
         }
       }
@@ -5437,6 +5585,36 @@
         }
       }
     },
+    "At the end of the prompt's row, a reference the clip draws on beside its first and last frames — MiniMax H3 FL2VA" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "放到提示词素材行末尾，作为片段在首尾帧之外参考的素材 — MiniMax H3 FL2VA"
+          }
+        }
+      }
+    },
+    "At the end of the prompt's row, a reference the clip draws on — MiniMax H3 Ref2VA" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "放在提示词参考行末尾，作为视频参考——MiniMax H3 Ref2VA"
+          }
+        }
+      }
+    },
+    "At the end of the prompt's row, a reference the picture draws on" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "放在提示词参考行末尾，作为图片参考"
+          }
+        }
+      }
+    },
     "Atlas" : {
       "localizations" : {
         "zh-Hans" : {
@@ -5646,6 +5824,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "音频偏移"
+          }
+        }
+      }
+    },
+    "Audio sigmas" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "音频 Sigma"
           }
         }
       }
@@ -7406,6 +7594,16 @@
         }
       }
     },
+    "Choose the weights for %@: the folder holding them, a ComfyUI models folder or one of its DiT files (.safetensors), or Draw Things' Models folder or one of its checkpoints (.ckpt)." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "为 %@ 选择权重：存放它们的文件夹、ComfyUI 的 models 文件夹或其中一个 DiT 文件（.safetensors），或 Draw Things 的 Models 文件夹或其中一个检查点（.ckpt）。"
+          }
+        }
+      }
+    },
     "Choose the weights for %@: the folder holding them, or Draw Things' Models folder or one of its checkpoints (.ckpt) — its DiT, text encoder or VAE. Its configs and tokenizer still come from its own files." : {
       "localizations" : {
         "zh-Hans" : {
@@ -7622,6 +7820,16 @@
         }
       }
     },
+    "Clear Stage takes everything off the stage. Nothing is deleted: the tray keeps it." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "“清空舞台”会把所有内容从舞台上移开。不会删除任何东西：草稿盘仍保留它们。"
+          }
+        }
+      }
+    },
     "Clear memory %lld" : {
       "localizations" : {
         "zh-Hans" : {
@@ -7708,6 +7916,26 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "清除：点按一个数字，清空那条记忆"
+          }
+        }
+      }
+    },
+    "Click Compare again to turn it off: the two pictures side by side again." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "再次点按“对比”即可关闭：两张图片重新并排显示。"
+          }
+        }
+      }
+    },
+    "Click Markup again when you are done: the marked-up copy goes to the Scratch Tray. Nothing drawn, no copy." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "完成后再次点按“标记”：标记过的副本会进入草稿盘。什么都没画，就不会留下副本。"
           }
         }
       }
@@ -8491,6 +8719,16 @@
         }
       }
     },
+    "Compare: two pictures alone on the stage, laid over each other. Click Compare." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "对比：舞台上只有两张图片时，将它们叠在一起比较。点按“对比”。"
+          }
+        }
+      }
+    },
     "Compose · %@" : {
       "localizations" : {
         "zh-Hans" : {
@@ -8907,6 +9145,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "从片段的最后几秒接续"
+          }
+        }
+      }
+    },
+    "Continue the clip from its end — its picture and sound, or the latents it kept — into a timeline in the Scratch Tray holding the clip and what carries it on" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "从片段结尾续接——依据它的画面和声音，或它保留的潜变量——放入暂存托盘中的一条时间线，其中包含原片段及其续接"
           }
         }
       }
@@ -9474,6 +9722,16 @@
         }
       }
     },
+    "Crop: what the rectangle holds, a new one into the Scratch Tray and onto the stage" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "裁剪：矩形框内的部分成为新的素材，放入草稿盘并放上舞台"
+          }
+        }
+      }
+    },
     "Cropped or moved" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -9654,6 +9912,26 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "DFlash 2 · 8 位（多占约 2.2 GB）"
+          }
+        }
+      }
+    },
+    "DPM++ 2M" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "DPM++ 2M"
+          }
+        }
+      }
+    },
+    "DPM++ SDE" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "DPM++ SDE"
           }
         }
       }
@@ -10973,6 +11251,16 @@
         }
       }
     },
+    "Drag a rectangle on it: what it holds, a new picture or clip into the Scratch Tray and onto the stage" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "在其上拖出一个矩形：框内的部分成为新的图片或片段，放入草稿盘并放上舞台"
+          }
+        }
+      }
+    },
     "Drag along to move, down off the bar to remove" : {
       "localizations" : {
         "zh-Hans" : {
@@ -11046,11 +11334,22 @@
       }
     },
     "Drag pictures, clips and sounds here from the Scratch Tray or the Asset Library — or double-click one" : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "从草稿盘或素材库把图片、视频和声音拖到这里——或双击其中一个"
+          }
+        }
+      }
+    },
+    "Drag pictures, clips and sounds here from the Scratch Tray, the Asset Library or the Finder — or double-click one" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "从草稿盘、素材库或访达把图片、视频和声音拖到这里——或双击其中一个"
           }
         }
       }
@@ -11769,6 +12068,16 @@
         }
       }
     },
+    "Each step's noise, falling to 0, in place of the shift's schedule" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "每一步的噪声，递减到 0，取代偏移生成的调度"
+          }
+        }
+      }
+    },
     "Each target keeps its own" : {
       "localizations" : {
         "zh-Hans" : {
@@ -11805,6 +12114,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "编辑"
+          }
+        }
+      }
+    },
+    "Edit Image" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "编辑图片"
           }
         }
       }
@@ -12061,6 +12380,16 @@
         }
       }
     },
+    "Empty: the video's, through the two shifts" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "留空：沿用视频的，经两个偏移换算"
+          }
+        }
+      }
+    },
     "Enabled" : {
       "localizations" : {
         "zh-Hans" : {
@@ -12118,6 +12447,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "结束导览"
+          }
+        }
+      }
+    },
+    "End the compare: the two pictures side by side again" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "结束比较：两张图片重新并排显示"
           }
         }
       }
@@ -12403,6 +12742,26 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "橡皮擦"
+          }
+        }
+      }
+    },
+    "Euler" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Euler"
+          }
+        }
+      }
+    },
+    "Euler, or what its few-step adapter was made for" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Euler，或其少步适配器训练时所用的方式"
           }
         }
       }
@@ -13162,6 +13521,26 @@
         }
       }
     },
+    "First order: one forward a step" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "一阶：每步一次前向"
+          }
+        }
+      }
+    },
+    "Fit" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "适配"
+          }
+        }
+      }
+    },
     "Fitting the window — click to hold the zoom (⌘9)" : {
       "localizations" : {
         "zh-Hans" : {
@@ -13727,6 +14106,16 @@
         }
       }
     },
+    "Freeform" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "自由"
+          }
+        }
+      }
+    },
     "From" : {
       "localizations" : {
         "zh-Hans" : {
@@ -13743,6 +14132,22 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "从 %@ 开始"
+          }
+        }
+      }
+    },
+    "From ComfyUI (%@): %@. Its configs and tokenizer are laid in Valtz's models folder." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "From ComfyUI (%1$@): %2$@. Its configs and tokenizer are laid in Valtz's models folder."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "来自 ComfyUI（%1$@）：%2$@。其配置和分词器放在 Valtz 的模型文件夹中。"
           }
         }
       }
@@ -14021,6 +14426,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "在 Hugging Face 上受限：需先在那里接受其许可"
+          }
+        }
+      }
+    },
+    "Gen's Stage" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "生成的舞台"
           }
         }
       }
@@ -14792,6 +15207,16 @@
         }
       }
     },
+    "Heun" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Heun"
+          }
+        }
+      }
+    },
     "Hidden" : {
       "localizations" : {
         "zh-Hans" : {
@@ -15435,6 +15860,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "画面贴合提示词的程度（CFG）"
+          }
+        }
+      }
+    },
+    "How each step's prediction moves the result" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "每一步的预测如何推进结果"
           }
         }
       }
@@ -16304,6 +16739,16 @@
         }
       }
     },
+    "It ends at %@: a schedule ends at 0 -- one that stops short is a partial denoise, not taken" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "它在 %@ 结束：调度须在 0 结束——提前结束的列表是部分去噪，不予采用"
+          }
+        }
+      }
+    },
     "It fits here, beside every expert: the model then holds about %@, %@ more, which leaves less room for its conversation and for pictures and clips beside it. For the model's next load." : {
       "localizations" : {
         "en" : {
@@ -16372,6 +16817,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "它查看你的项目——图片、页面、片段、声音——并向素材中添加：它生成的图片、它保存的文字。它不更改已有的内容：那是带 Valtz 工具的标签页的事。把图片粘贴或拖放到这里来谈论它们。"
+          }
+        }
+      }
+    },
+    "It starts at %@: a picture or clip starts from noise, so the list starts at 1" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "它从 %@ 开始：图片或视频从噪声开始，所以列表须从 1 开始"
           }
         }
       }
@@ -17333,6 +17788,16 @@
         }
       }
     },
+    "LCM (Re-noising)" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "LCM（重新加噪）"
+          }
+        }
+      }
+    },
     "Lakonik's pi-H3: pi-Flow v2 distillations of MiniMax H3 FL2VA into four or two steps, for a clip from words, a first frame, a last frame or both, with its soundtrack. Each is an adapter trained on Comfy-Org's PRUNED FL2VA DiT, which runs in place of FL2VA's own (21 GB at int8; its text encoder and VAEs are FL2VA's). Its steps, its grid and its shifts are its own; it takes a LoRA slot in place of the Turbo LoRA, and HyperFlow, Pika H3 Flex, TaoMate, VDN and MotionCache are off with it. Split with a paired Mac where both Macs' vpipe does it. No Favor preset turns it on." : {
       "localizations" : {
         "zh-Hans" : {
@@ -17743,6 +18208,26 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "离开聊天：回到提示框（⇧⌘E）"
+          }
+        }
+      }
+    },
+    "Leave the crop, nothing cut" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "退出裁剪，不做裁切"
+          }
+        }
+      }
+    },
+    "Leave the trim, nothing cut" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "退出修剪，不做裁切"
           }
         }
       }
@@ -19034,6 +19519,16 @@
         }
       }
     },
+    "Mark where it begins and ends: what lies between, a new one into the Scratch Tray and onto the stage" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "标记开始和结束的位置：两者之间的部分成为新的素材，放入草稿盘并放上舞台"
+          }
+        }
+      }
+    },
     "Markdown" : {
       "localizations" : {
         "zh-Hans" : {
@@ -19090,6 +19585,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "标记图层"
+          }
+        }
+      }
+    },
+    "Markup draws on a copy of the picture on the stage; the original is kept. Click Markup." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "“标记”会在舞台上图片的副本上绘制，原图保持不变。点按“标记”。"
           }
         }
       }
@@ -19333,6 +19838,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "记忆：先点按 M，再点按一个数字，即可把这些设置存在那里；按住 ⌘ 时为 MC，可清空一条"
+          }
+        }
+      }
+    },
+    "Memory: three slots of this card's settings for each tab -- the model, Favor and Tune's values, the size, the length, the seed. They are yours, kept across projects and windows." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "记忆：每个标签页有三个位，用来存放这张卡片的设置——模型、侧重与调校的数值、尺寸、时长、种子。它们属于你，在各个项目和窗口之间保留。"
           }
         }
       }
@@ -19595,6 +20110,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "模型倍数"
+          }
+        }
+      }
+    },
+    "Model's own" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "模型自带"
           }
         }
       }
@@ -20830,6 +21355,16 @@
         }
       }
     },
+    "No model here edits pictures: get one in Settings › Capabilities" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "这里没有可编辑图片的模型：请在“设置 › 能力”中获取"
+          }
+        }
+      }
+    },
     "No model here sees pictures" : {
       "localizations" : {
         "zh-Hans" : {
@@ -21200,6 +21735,36 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "不作关键帧"
+          }
+        }
+      }
+    },
+    "Not a schedule: at least a 1 and a 0" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "不是有效调度：至少要有一个 1 和一个 0"
+          }
+        }
+      }
+    },
+    "Not a schedule: each sigma below the one before" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "不是有效调度：每个 sigma 须低于前一个"
+          }
+        }
+      }
+    },
+    "Not a schedule: only numbers, between commas or spaces" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "不是有效调度：只能是数字，用逗号或空格隔开"
           }
         }
       }
@@ -21633,6 +22198,26 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "项目中还没有内容"
+          }
+        }
+      }
+    },
+    "Nothing is cut off: mark where it should begin or end." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "没有裁掉任何部分：请标记它应从哪里开始或在哪里结束。"
+          }
+        }
+      }
+    },
+    "Nothing is cut off: the crop holds the whole picture." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "没有裁掉任何部分：裁剪框包含了整个画面。"
           }
         }
       }
@@ -22563,6 +23148,16 @@
         }
       }
     },
+    "Original" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "原始比例"
+          }
+        }
+      }
+    },
     "Original (%@)" : {
       "localizations" : {
         "zh-Hans" : {
@@ -22629,6 +23224,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "其他…"
+          }
+        }
+      }
+    },
+    "Out of the Scratch Tray and off the stage — it stays in the Asset Library" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "移出草稿盘并从舞台上移除——它仍留在素材库中"
           }
         }
       }
@@ -24337,6 +24942,16 @@
         }
       }
     },
+    "Put a second picture on the stage beside it: double-click it in the tray, or click the eye on it." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "把第二张图片放到舞台上它的旁边：在草稿盘中连按它，或点按它上面的眼睛。"
+          }
+        }
+      }
+    },
     "Put in a New Folder" : {
       "localizations" : {
         "zh-Hans" : {
@@ -25266,6 +25881,16 @@
         }
       }
     },
+    "Reject it: removed from the Scratch Tray and the stage" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "弃用：从草稿盘和舞台上移除"
+          }
+        }
+      }
+    },
     "RelayVSR makes exactly four times the frames it reads. A Quarter of the Size reads the clip at a quarter of the size it is shown at, so a layer scaled 2x is read at half its clip's size: the least memory and time. Its Own Size reads the clip as it is wherever that is larger, then fits the four-times frames down to the size shown: more of the clip's detail read, at more memory and time. Its memory grows with the frames it reads: about 12 GB at 480 × 270 read, 22 GB at 960 × 540, 32 GB at 1280 × 720." : {
       "extractionState" : "stale",
       "localizations" : {
@@ -25944,6 +26569,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "请求"
+          }
+        }
+      }
+    },
+    "Res Multistep" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Res Multistep"
           }
         }
       }
@@ -26672,6 +27307,16 @@
         }
       }
     },
+    "Sampler" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "采样器"
+          }
+        }
+      }
+    },
     "Samples" : {
       "localizations" : {
         "zh-Hans" : {
@@ -27199,6 +27844,36 @@
         }
       }
     },
+    "Second order off the step before, as ComfyUI's" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "借助上一步的二阶，与 ComfyUI 的相同"
+          }
+        }
+      }
+    },
+    "Second order off the step before: one forward a step" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "借助上一步的二阶：每步一次前向"
+          }
+        }
+      }
+    },
+    "Second order: two forwards a step, about twice as slow" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "二阶：每步两次前向，约慢一倍"
+          }
+        }
+      }
+    },
     "Seconds" : {
       "localizations" : {
         "zh-Hans" : {
@@ -27710,6 +28385,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "将素材设为活动即可编辑。拖入提示词以使用它，拖到舞台上可将其图层放入当前内容，拖到舞台下方的 A 或 B 可进行比较，或拖到文件夹中。不再被使用的生成结果会标记为“未使用”，在你移除之前会一直保留。"
+          }
+        }
+      }
+    },
+    "Set by %@: one step a sigma" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "由%@设定：每个 sigma 一步"
           }
         }
       }
@@ -28586,6 +29271,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "视频调度的 sigma 偏移"
+          }
+        }
+      }
+    },
+    "Sigmas" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Sigma 序列"
           }
         }
       }
@@ -29890,6 +30585,16 @@
         }
       }
     },
+    "Stochastic, two forwards a step: more varied detail" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "随机，每步两次前向：细节更多变"
+          }
+        }
+      }
+    },
     "Stop" : {
       "localizations" : {
         "zh-Hans" : {
@@ -30551,6 +31256,16 @@
         }
       }
     },
+    "Taller than wide" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "竖向：高大于宽"
+          }
+        }
+      }
+    },
     "TaoMate" : {
       "localizations" : {
         "zh-Hans" : {
@@ -31000,6 +31715,16 @@
         }
       }
     },
+    "The Model's Own" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "模型自带"
+          }
+        }
+      }
+    },
     "The Models Folder" : {
       "localizations" : {
         "zh-Hans" : {
@@ -31292,6 +32017,16 @@
         }
       }
     },
+    "The clean estimate, then fresh noise: for few-step models" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "先取干净估计，再加新噪声：适用于少步模型"
+          }
+        }
+      }
+    },
     "The clip as it forms, each step" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -31389,6 +32124,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "所选形状中文字的颜色"
+          }
+        }
+      }
+    },
+    "The compare's modes: A or B alone, side by side, one over the other, a wipe to drag across -- either way, its line shown or hidden -- and the difference. A and B swap places too." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "对比的模式：只看 A 或 B、并排、上下排列、可拖动的擦除对比（横竖皆可，分隔线可显示或隐藏），以及差异。A 和 B 也可以互换位置。"
           }
         }
       }
@@ -31500,6 +32245,16 @@
         }
       }
     },
+    "The first frame may not hold beside references: its subject stays, but the scene can change. To keep it exactly, make the clip from the first frame alone, then continue it through its end with the references (keep its latents for continuing)." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "与参考素材同用时，首帧可能保持不住：主体不变，但场景可能变化。若要精确保留首帧，请先只用首帧生成片段，再带上参考素材从它的结尾续接（为续接保留其潜变量）。"
+          }
+        }
+      }
+    },
     "The fleet's arithmetic: every member's GPU and Neural Engine TFLOP/s, this Mac's included, added up, of the highest the fleet has reached since Valtz started." : {
       "localizations" : {
         "zh-Hans" : {
@@ -31546,6 +32301,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "文件夹未更改"
+          }
+        }
+      }
+    },
+    "The frame rate a sound is stepped at: how far ◁| and |▷ move it" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "声音逐帧移动所用的帧率：决定 ◁| 和 |▷ 每次移动多少"
           }
         }
       }
@@ -31636,6 +32401,26 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "检查器：舞台上内容的信息，以及素材——项目里的所有内容。"
+          }
+        }
+      }
+    },
+    "The integrator: how the model's prediction at each step moves the picture or clip toward the next. The Model's Own runs Euler, or the step a few-step adapter was distilled with (Pika H3 Flex's re-noising). Euler is first order. Heun and DPM++ SDE take two forwards a step: about twice the time. DPM++ 2M and Res Multistep are second order off the step before, one forward a step. LCM (Re-noising) takes the clean estimate at each step and adds fresh noise to the next: made for few-step and turbo models, softer on others. A turbo model was distilled with Euler, so another sampler there is an experiment: judge it by eye. MiniMax H3 runs Euler, LCM and Res Multistep; under HyperFlow or HyperFlow H3 Flash only Euler, and pi-H3 and TaoMate step by their own. Res Multistep wants many steps: at a few-step LoRA's 4 a clip breaks up into blocks." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "积分器：模型每一步的预测如何把图片或片段推向下一步。“模型自带”运行 Euler，或少步适配器蒸馏时所用的步法（Pika H3 Flex 的重新加噪）。Euler 为一阶。Heun 和 DPM++ SDE 每步两次前向，用时约为两倍。DPM++ 2M 和 Res Multistep 借助上一步达到二阶，每步一次前向。LCM（重新加噪）在每一步取干净估计，再为下一步加入新噪声：为少步和 Turbo 模型而设，用在其他模型上会更柔和。Turbo 模型是用 Euler 蒸馏的，换用其他采样器属于试验：请用眼睛判断。MiniMax H3 支持 Euler、LCM 和 Res Multistep；在 HyperFlow 或 HyperFlow H3 Flash 下只有 Euler，pi-H3 和 TaoMate 按各自的步法运行。Res Multistep 需要较多步数：在少步 LoRA 的 4 步下，片段会碎成色块。"
+          }
+        }
+      }
+    },
+    "The largest rectangle of the shape, as it is turned, in the middle" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "按当前比例和方向，取居中的最大矩形"
           }
         }
       }
@@ -31746,6 +32531,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "较低的上限会在当前工作结束后生效。"
+          }
+        }
+      }
+    },
+    "The markup tools: select, brush and eraser, lines and shapes, the pen, text, the eyedropper, colours and effects. What you draw goes on the copy." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "标记工具：选择、画笔与橡皮擦、线条与形状、钢笔、文字、吸管、颜色与效果。你画的内容都在副本上。"
           }
         }
       }
@@ -32037,6 +32832,36 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "它所编辑的原图（第一张），以及它依据的其他图片"
+          }
+        }
+      }
+    },
+    "The picture the clip ends on — MiniMax H3 FL2VA" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "视频结束时的画面——MiniMax H3 FL2VA"
+          }
+        }
+      }
+    },
+    "The picture the clip opens on — MiniMax H3 FL2VA" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "视频开始时的画面——MiniMax H3 FL2VA"
+          }
+        }
+      }
+    },
+    "The picture the prompt edits — in place of the one it edited" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "提示词要编辑的图片——替换原先要编辑的那张"
           }
         }
       }
@@ -32335,6 +33160,16 @@
         }
       }
     },
+    "The schedule AS RUN: the noise level each step starts from, from at most 1 falling to 0, as ComfyUI's SIGMAS list -- paste one as it is, brackets and all. It replaces the schedule the steps and the shift make, so the shift is unused, and it sets the steps: one a sigma, the final 0 aside (added when it is not written). Empty: the model's own schedule. MiniMax H3 takes the video's and the audio's apart; given only the video's, the audio's follow them through the two shifts, as ComfyUI maps them. Given both, give them as many sigmas. Under TaoMate's method neither is read. A few-step or turbo model was distilled on its own schedule: another is an experiment, judged by eye." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "实际运行的调度：每一步开始时的噪声水平，从不超过 1 递减到 0，与 ComfyUI 的 SIGMAS 列表相同——可原样粘贴，括号也行。它取代由步数和偏移生成的调度，因此偏移不再使用；它也决定步数：每个 sigma 一步，末尾的 0 不计（未写时会自动补上）。留空：模型自带的调度。MiniMax H3 的视频和音频分开设置；只给视频的，音频按 ComfyUI 的换算方式经两个偏移跟随视频。两者都给时，数量需相同。在 TaoMate 方法下两者都不读取。少步或 Turbo 模型是按自己的调度蒸馏的：换用其他调度属于试验，请用眼睛判断。"
+          }
+        }
+      }
+    },
     "The scissors cut a clip in two. Click them to take them up." : {
       "localizations" : {
         "zh-Hans" : {
@@ -32396,6 +33231,16 @@
         }
       }
     },
+    "The size it is cut to, in pixels" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "裁剪后的尺寸（像素）"
+          }
+        }
+      }
+    },
     "The slow models folder is not there: is its drive connected?" : {
       "localizations" : {
         "zh-Hans" : {
@@ -32452,6 +33297,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "与片段一起生成的声音"
+          }
+        }
+      }
+    },
+    "The sound the clip is made to — its picture follows it, lips with a voice — kept as its sound: MiniMax H3 FL2VA" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "按这段声音生成片段 — 画面跟随声音，口型对上人声 — 并保留为片段的声音：MiniMax H3 FL2VA"
           }
         }
       }
@@ -33418,6 +34273,16 @@
         }
       }
     },
+    "To keep the settings: click M, then a number. M stays dark until you pick one." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "要存下设置：先点按 M，再点按一个数字。在你选好数字之前，M 保持深色。"
+          }
+        }
+      }
+    },
     "To last frame · %@" : {
       "localizations" : {
         "zh-Hans" : {
@@ -33434,6 +34299,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "要让它放得下"
+          }
+        }
+      }
+    },
+    "To mark up a clip, use Edit: there markup goes on a layer of a timeline, without changing the clip. Gen has no layers or timeline." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "要标注视频，请使用编辑模式：标注会放在时间线的图层上，不改动视频本身。生成模式没有图层和时间线。"
           }
         }
       }
@@ -33934,6 +34809,16 @@
         }
       }
     },
+    "Trim: what lies between the marks, a new one into the Scratch Tray and onto the stage" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "修剪：两个标记之间的部分成为新的素材，放入草稿盘并放上舞台"
+          }
+        }
+      }
+    },
     "Try Again" : {
       "localizations" : {
         "zh-Hans" : {
@@ -34288,6 +35173,16 @@
         }
       }
     },
+    "Unlink the ComfyUI Files" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "取消链接 ComfyUI 文件"
+          }
+        }
+      }
+    },
     "Unlink the Draw Things Files" : {
       "localizations" : {
         "zh-Hans" : {
@@ -34437,6 +35332,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "未使用"
+          }
+        }
+      }
+    },
+    "Unused: %@ set the schedule" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "未使用：调度由%@设定"
           }
         }
       }
@@ -34591,6 +35496,16 @@
         }
       }
     },
+    "Use as Audio" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "用作音频"
+          }
+        }
+      }
+    },
     "Use as Mask" : {
       "localizations" : {
         "zh-Hans" : {
@@ -34622,12 +35537,31 @@
       }
     },
     "Use as Reference" : {
-      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "用作参考"
+          }
+        }
+      }
+    },
+    "Use as the Beginning" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "用作开头"
+          }
+        }
+      }
+    },
+    "Use as the End" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "用作结尾"
           }
         }
       }
@@ -35254,6 +36188,16 @@
         }
       }
     },
+    "Video sigmas" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "视频 Sigma"
+          }
+        }
+      }
+    },
     "Video summary" : {
       "localizations" : {
         "zh-Hans" : {
@@ -35777,6 +36721,16 @@
         }
       }
     },
+    "What is kept: its first and last frame, and how long it lasts" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "保留的部分：首帧、末帧及其时长"
+          }
+        }
+      }
+    },
     "What is still being built: switched on here to try it. It may change, or go." : {
       "localizations" : {
         "zh-Hans" : {
@@ -36083,6 +37037,26 @@
         }
       }
     },
+    "Where it begins: the frame shown (I)" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "开始位置：当前显示的帧（I）"
+          }
+        }
+      }
+    },
+    "Where it ends: the frame shown, kept (O)" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "结束位置：当前显示的帧，保留在内（O）"
+          }
+        }
+      }
+    },
     "Where it starts on %@ -- a timecode, #frame or seconds" : {
       "localizations" : {
         "zh-Hans" : {
@@ -36338,6 +37312,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "白平衡"
+          }
+        }
+      }
+    },
+    "Wider than tall" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "横向：宽大于高"
           }
         }
       }
@@ -37167,6 +38151,16 @@
         }
       }
     },
+    "audio VAE" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "音频 VAE"
+          }
+        }
+      }
+    },
     "bf16 weights" : {
       "localizations" : {
         "zh-Hans" : {
@@ -37540,6 +38534,57 @@
         }
       }
     },
+    "core.audio_guide_needs_sound" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“{name}” has no sound to make the clip to."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "“{name}”没有可用来生成片段的声音。"
+          }
+        }
+      }
+    },
+    "core.audio_guide_not_for_model" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "{model} does not make a clip to a sound."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "{model} 不能按一段声音生成片段。"
+          }
+        }
+      }
+    },
+    "core.audio_guide_with_continue" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A clip continued through its end keeps that clip's sound: it is not made to another one too."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "从结尾续接的片段沿用原片段的声音，不能再按另一段声音生成。"
+          }
+        }
+      }
+    },
     "core.awaited_download_failed" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -37757,6 +38802,91 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "已有录音正在进行。"
+          }
+        }
+      }
+    },
+    "core.check_comfy_also" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "{file} is used; also there: {files}."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "使用 {file}；该处还有：{files}。"
+          }
+        }
+      }
+    },
+    "core.check_comfy_dit" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "{file} is {model}'s DiT, a ComfyUI file ({size})."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "{file} 是 {model} 的 DiT，一个 ComfyUI 文件（{size}）。"
+          }
+        }
+      }
+    },
+    "core.check_comfy_no_dit" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "{path} holds no DiT of {model}: only another release's ({files})."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "{path} 中没有 {model} 的 DiT，只有另一版本的（{files}）。"
+          }
+        }
+      }
+    },
+    "core.check_comfy_part" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "{file} is {part}, a ComfyUI file ({size})."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "{file} 是 {part}，一个 ComfyUI 文件（{size}）。"
+          }
+        }
+      }
+    },
+    "core.check_comfy_part_missing" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "{model} needs {part}, which the ComfyUI folder does not hold and is not here: download it from Models."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "{model} 需要 {part}，ComfyUI 文件夹中没有，本机也没有：请在“模型”中下载。"
           }
         }
       }
@@ -38152,6 +39282,23 @@
         }
       }
     },
+    "core.check_part_from" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Its {component} is {part}'s, used from {path}."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "其 {component} 属于 {part}，从 {path} 使用。"
+          }
+        }
+      }
+    },
     "core.check_parts_missing" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -38492,6 +39639,23 @@
         }
       }
     },
+    "core.continue_through_not_for_model" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "{model} does not continue a clip through its end: choose MiniMax H3 FL2VA or Ref2VA."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "{model} 不能从片段结尾续接：请选择 MiniMax H3 FL2VA 或 Ref2VA。"
+          }
+        }
+      }
+    },
     "core.decompose_clip_sound" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -38692,6 +39856,40 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "引擎无法执行 {operation}。"
+          }
+        }
+      }
+    },
+    "core.enhance_cut_at_budget" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The assistant's answer was cut off at its limit of {tokens} tokens. Try again, or turn its thinking down in Settings › Agentic Helper."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "助手的回答在 {tokens} 个词元的上限处被截断。请重试，或在“设置 › 智能助手”中调低它的思考程度。"
+          }
+        }
+      }
+    },
+    "core.enhance_cut_at_context" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The assistant's answer was cut off at the end of its context of {tokens} tokens. Shorten the request, or give the assistant more context in Settings › Agentic Helper."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "助手的回答在其 {tokens} 个词元的上下文末尾被截断。请缩短请求，或在“设置 › 智能助手”中给它更多上下文。"
           }
         }
       }
@@ -39376,6 +40574,23 @@
         }
       }
     },
+    "core.helper_prompt_too_long" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This request is too long for the assistant: about {tokens} tokens and its answer do not fit its context of {context}. Shorten it, or give the assistant more context in Settings › Agentic Helper."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "这个请求对助手来说太长：约 {tokens} 个词元加上回答，放不进它 {context} 的上下文。请缩短请求，或在“设置 › 智能助手”中给它更多上下文。"
+          }
+        }
+      }
+    },
     "core.import_failed_some" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -39474,6 +40689,23 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "那一帧已有另一个关键帧：关键帧只能在相邻的两个关键帧之间移动。"
+          }
+        }
+      }
+    },
+    "core.keyframes_beside_references" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "{model} keeps the picture a clip ends on, or the clip it continues, beside references only on a newer engine: update Valtz."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "只有更新版的引擎才能让 {model} 在读取参考素材的同时保留片段的结尾画面或所续接的片段：请更新 Valtz。"
           }
         }
       }
@@ -39818,6 +41050,23 @@
         }
       }
     },
+    "core.model_needs_tokenizer" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "{model} needs its tokenizer: download {tokenizer} from Models, or MiniMax H3's text encoder, which carries it."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "{model} 需要其分词器：请在“模型”中下载 {tokenizer}，或下载包含分词器的 MiniMax H3 文本编码器。"
+          }
+        }
+      }
+    },
     "core.model_not_installed" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -39865,6 +41114,40 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "{model} 已下载但未解包：请重新下载。"
+          }
+        }
+      }
+    },
+    "core.model_part_missing" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "{model} needs {part}, which is not here yet. Download it from Models."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "{model} 需要 {part}，但它尚未就绪。请在“模型”中下载。"
+          }
+        }
+      }
+    },
+    "core.model_parts_need_engine" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "{model} reads {part} from {path}, outside its folder, and this engine reads a model's parts only from its folder. Update Valtz."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "{model} 需从其文件夹之外的 {path} 读取 {part}，而此引擎只能从模型自身的文件夹读取部件。请更新 Valtz。"
           }
         }
       }
@@ -41569,6 +42852,23 @@
         }
       }
     },
+    "core.split_sigmas" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Made whole: this Mac's vpipe or the paired Mac's does not read Custom's Sigmas on a split -- update both."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "整体生成：本机或配对 Mac 的 vpipe 在拆分时不读取自定义的 Sigmas——请都更新。"
+          }
+        }
+      }
+    },
     "core.split_taomate_lora" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -43181,6 +44481,23 @@
         }
       }
     },
+    "tour.memory" : {
+      "extractionState" : "extracted_with_value",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Memory"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "记忆"
+          }
+        }
+      }
+    },
     "turn %@ s" : {
       "localizations" : {
         "zh-Hans" : {
@@ -43217,6 +44534,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "最长 %@"
+          }
+        }
+      }
+    },
+    "video VAE" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "视频 VAE"
           }
         }
       }

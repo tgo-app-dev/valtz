@@ -306,7 +306,13 @@ private struct ReferenceThumb: View {
                         if model.endsOnPicture {
                             keyframeItem("Last Frame", .last, role)
                         }
-                        keyframeItem("Not a Keyframe", .neither, role)
+                        // Beside FL2VA's keyframes, a picture that is
+                        // none is a reference (Ref2VA-like).
+                        if model.readsReferencesBeside {
+                            keyframeItem("Reference", .neither, role)
+                        } else {
+                            keyframeItem("Not a Keyframe", .neither, role)
+                        }
                     }
                 } else if item.kind == "image" {
                     Button(item.isBase ? "Not the Picture to Edit"

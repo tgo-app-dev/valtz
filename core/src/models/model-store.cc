@@ -174,7 +174,9 @@ ModelStore::scan_link_(const ModelEntry& e, const fs::path& target) const
     // A folder model linked to one of its files: the folder.
     info.file = e.file.empty() ? fs::path() : target.filename();
     if (e.file.empty()) {
-      return scan_dir_(e, info.dir, info);
+      InstallInfo i = scan_dir_(e, info.dir, info, /*own=*/true);
+      i.linked = true;
+      return i;
     }
     info.state = InstallState::Installed;
     info.bytes = fs::file_size(target, ec);
@@ -183,8 +185,11 @@ ModelStore::scan_link_(const ModelEntry& e, const fs::path& target) const
   if (!fs::is_directory(target, ec)) {
     return info;
   }
+  // Its own paths there (catalog `only`), as in a folder of the roots: a
+  // folder linked for a MiniMax H3 partition holding only the VAEs is not
+  // the partition.
   if (e.file.empty()) {
-    InstallInfo i = scan_dir_(e, target, info);
+    InstallInfo i = scan_dir_(e, target, info, /*own=*/true);
     i.linked = true;
     return i;
   }
@@ -503,7 +508,8 @@ ModelStore::scan_dir_(const ModelEntry& e, const fs::path& dir,
   } else {
     for (const auto& o : e.only) {
       const fs::path p = dir / o;
-      if (fs::is_symlink(p, ec)) {
+      // (In a folder linked from elsewhere a link is the person's: read.)
+      if (!info.linked && fs::is_symlink(p, ec)) {
         continue;
       }
       if (fs::is_directory(p, ec)) {
@@ -556,6 +562,7 @@ ModelStore::scan_dir_(const ModelEntry& e, const fs::path& dir,
     info.state = partial   ? InstallState::Partial
                  : weights ? InstallState::Installed
                            : InstallState::Partial;
+    info.configs_only = !weights && !partial;
   // A FRAME Valtz laid (catalog `frame`, Controller::fit_frame_): its
   // configs alone, marked -- whole as what it is, its weights to be
   // given apart. A download over it brings weights (or its `.part`s):
@@ -564,6 +571,7 @@ ModelStore::scan_dir_(const ModelEntry& e, const fs::path& dir,
       fs::exists(dir / kFrameMarker, ec)) {
     info.state = InstallState::Installed;
     info.frame = true;
+    info.frame_laid = true;
     return info;
   }
   // Weights and no `.part` is not yet whole: a sharded download paused
@@ -667,6 +675,11 @@ ModelStore::info(const ModelEntry& e) const
   for (const auto& [part, file] : part_links_of(e.id)) {
     std::error_code ec;
     i.parts[part] = {file, fs::is_regular_file(file, ec)};
+  }
+  // A frame whose DiT is linked apart (a ComfyUI or Draw Things file):
+  // whole -- what a frame lacks is given.
+  if (i.frame && !i.part("dit").empty()) {
+    i.frame = false;
   }
   std::lock_guard lk(_mu);
   _cache[e.id] = i;

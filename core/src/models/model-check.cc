@@ -10,6 +10,7 @@
 #include <limits>
 #include <map>
 #include <set>
+#include <tuple>
 
 namespace valtz::models {
 
@@ -76,6 +77,7 @@ struct StHeader {
   std::uint64_t want = 0;
   std::uint64_t have = 0;
   Json          tensors = Json::object();
+  Json          meta = Json::object();  // its `__metadata__`
 };
 
 StHeader
@@ -108,6 +110,7 @@ read_safetensors(const fs::path& p)
   if (j.is_discarded() || !j.is_object()) {
     return h;
   }
+  h.meta = jget(j, "__metadata__", Json::object());
   j.erase("__metadata__");
   std::uint64_t end = 0;
   for (const auto& t : j) {
@@ -359,7 +362,8 @@ check_weight_file(const fs::path& f, const fs::path& base, ModelCheck& c,
 // A folder's files: each whole, every part an index lists there and
 // holding its tensors, every component its pipeline lists.
 void
-check_folder_files(const fs::path& dir, ModelCheck& c)
+check_folder_files(const fs::path& dir, ModelCheck& c, const ModelEntry& e,
+                   const Catalog* cat, const PartFinder& find)
 {
   std::error_code ec;
   std::map<std::string, std::set<std::string>> names;
@@ -456,10 +460,26 @@ check_folder_files(const fs::path& dir, ModelCheck& c)
           !v[1].is_string()) {
         continue;
       }
-      if (!fs::exists(dir / it.key(), ec)) {
-        note(c, Level::Error, msg::kCheckComponentMissing,
-             {{"path", dir.string()}, {"component", it.key()}});
+      if (fs::exists(dir / it.key(), ec)) {
+        continue;
       }
+      // A part it shares (catalog `shares`: MiniMax H3's text encoder and
+      // VAEs, downloads of their own): where it is found, said.
+      const auto sh = std::ranges::find_if(e.shares, [&](const auto& x) {
+        return x.path == it.key();
+      });
+      if (sh != e.shares.end() && find) {
+        if (const fs::path at = find(*sh, dir); !at.empty()) {
+          const ModelEntry* pm = cat ? cat->find(sh->model) : nullptr;
+          note(c, Level::Info, msg::kCheckPartFrom,
+               {{"component", it.key()},
+                {"part", pm ? pm->name : sh->model},
+                {"path", at.string()}});
+          continue;
+        }
+      }
+      note(c, Level::Error, msg::kCheckComponentMissing,
+           {{"path", dir.string()}, {"component", it.key()}});
     }
   }
   if (c.weight_files == 0) {
@@ -491,7 +511,8 @@ files_text(const Json& is)
 }
 
 void
-check_folder(const ModelEntry& e, ModelCheck& c, const Catalog* cat)
+check_folder(const ModelEntry& e, ModelCheck& c, const Catalog* cat,
+             const PartFinder& find)
 {
   std::error_code ec;
   fs::path dir = fs::is_regular_file(c.chosen, ec) ? c.chosen.parent_path()
@@ -594,7 +615,7 @@ check_folder(const ModelEntry& e, ModelCheck& c, const Catalog* cat)
           {"wanted", files_text(is)}});
     return;
   }
-  check_folder_files(dir, c);
+  check_folder_files(dir, c, e, cat, find);
   bool all_files = true;
   for (const auto& f : files) {
     if (!fs::exists(dir / f, ec)) {
@@ -1214,10 +1235,275 @@ find_drawthings(const ModelEntry& e, ModelCheck& c)
   return true;
 }
 
+
+
+// ---- a ComfyUI layout -------------------------------------------------
+
+// The folder a ComfyUI layout's role folders are in: the folder chosen,
+// its `models/` (ComfyUI's own install), or the one above a role folder
+// chosen -- or holding a file chosen, a subfolder or two down. Never a
+// folder further up: a download kept inside ComfyUI's models folder is
+// that download. Empty: none.
+fs::path
+comfy_root(const fs::path& p)
+{
+  std::error_code ec;
+  const auto role = [](const fs::path& d) {
+    const std::string n = d.filename().string();
+    return n == "diffusion_models" || n == "text_encoders" || n == "vae";
+  };
+  const auto holds = [&](const fs::path& d) {
+    return fs::is_directory(d / "diffusion_models", ec) ||
+           fs::is_directory(d / "text_encoders", ec);
+  };
+  if (fs::is_regular_file(p, ec)) {
+    fs::path d = p.parent_path();
+    for (int up = 0; up < 3 && d.has_parent_path(); ++up) {
+      if (role(d) && holds(d.parent_path())) {
+        return d.parent_path();
+      }
+      d = d.parent_path();
+    }
+    return {};
+  }
+  if (holds(p)) {
+    return p;
+  }
+  if (holds(p / "models")) {
+    return p / "models";
+  }
+  if (role(p) && holds(p.parent_path())) {
+    return p.parent_path();
+  }
+  return {};
+}
+
+// A packing vpipe does not read from a ComfyUI file (its fp8 scaled, a
+// GGUF): passed over.
+bool
+comfy_unread(const std::string& name)
+{
+  return name.find("fp8") != std::string::npos ||
+         name.find("gguf") != std::string::npos ||
+         name.find("mxfp") != std::string::npos;
+}
+
+// A quantized packing vpipe reads (int8 ConvRot, NVFP4): after a plain
+// file of the same part.
+bool
+comfy_quantized(const std::string& name)
+{
+  return name.find("int8") != std::string::npos ||
+         name.find("nvfp4") != std::string::npos ||
+         name.find("fp4") != std::string::npos;
+}
+
+bool
+words_in(const std::string& name, const Json& words)
+{
+  return std::ranges::any_of(strings(words), [&](const std::string& w) {
+    return name.find(lower(w)) != std::string::npos;
+  });
+}
+
+// Whether a header is a part as `want` describes it: its `meta` key (its
+// value holding `says`), or -- `shape` "qwen3_vl" -- a Qwen3-VL text stack
+// and its vision tower by their tensors.
+bool
+comfy_is(const Json& want, const StHeader& h)
+{
+  if (!h.readable) {
+    return false;
+  }
+  const auto key = jget<std::string>(want, "meta", "");
+  if (!key.empty() && h.meta.contains(key)) {
+    const auto says = jget<std::string>(want, "says", "");
+    const Json v = h.meta[key];
+    const std::string text = v.is_string() ? v.get<std::string>()
+                                           : to_text(v);
+    return says.empty() || text.find(says) != std::string::npos;
+  }
+  if (jget<std::string>(want, "shape", "") == "qwen3_vl") {
+    const Json emb = jget(h.tensors, "model.embed_tokens.weight",
+                          Json::object());
+    const Json shape = jget(emb, "shape", Json::array());
+    const int width = jget(want, "width", 0);
+    return h.tensors.contains("visual.patch_embed.proj.weight") &&
+           shape.is_array() && shape.size() == 2 &&
+           (width == 0 || shape[1] == width);
+  }
+  return false;
+}
+
+struct ComfyFound {
+  std::vector<fs::path> picks;   // the part's files, the one to use first
+  std::vector<fs::path> others;  // another release's (`not_named`)
+};
+
+// `want`'s files under `root`'s role folder (two levels of subfolders, as
+// ComfyUI lets them be kept), ranked: `first` (the file chosen), then
+// plain packings, then the shortest name.
+ComfyFound
+comfy_find(const fs::path& root, const Json& want, const fs::path& first)
+{
+  ComfyFound out;
+  std::error_code ec;
+  const fs::path in = root / jget<std::string>(want, "in", "");
+  if (!fs::is_directory(in, ec)) {
+    return out;
+  }
+  int budget = 400;
+  for (auto it = fs::recursive_directory_iterator(
+           in, fs::directory_options::skip_permission_denied, ec);
+       it != fs::recursive_directory_iterator() && --budget > 0;
+       it.increment(ec)) {
+    if (ec) {
+      break;
+    }
+    if (it.depth() > 2) {
+      it.disable_recursion_pending();
+    }
+    const fs::path& p = it->path();
+    const std::string name = lower(p.filename().string());
+    if (hidden(p.lexically_relative(in)) || !it->is_regular_file(ec) ||
+        lower(p.extension().string()) != ".safetensors" ||
+        comfy_unread(name)) {
+      continue;
+    }
+    if (!comfy_is(want, read_safetensors(p))) {
+      continue;
+    }
+    // A release told by its file's name alone (a partition's DiT).
+    if (words_in(name, jget(want, "not_named", Json::array()))) {
+      out.others.push_back(p);
+      continue;
+    }
+    const Json named = jget(want, "named", Json::array());
+    if (!strings(named).empty() && !words_in(name, named)) {
+      continue;
+    }
+    out.picks.push_back(p);
+  }
+  std::ranges::sort(out.picks, [&](const fs::path& a, const fs::path& b) {
+    const auto rank = [&](const fs::path& p) {
+      const std::string n = lower(p.filename().string());
+      return std::tuple{p != first, comfy_quantized(n), n.size(), n};
+    };
+    return rank(a) < rank(b);
+  });
+  return out;
+}
+
+// `c.chosen` as a ComfyUI layout of `e`'s parts (catalog `check.comfy`):
+// true when it is one -- `c` then its parts, or why not. False: not a
+// ComfyUI layout, or a repack root whole for the engine as it is (the
+// folder, checked as one).
+bool
+find_comfy(const ModelEntry& e, ModelCheck& c, const Catalog* cat,
+           const PartFinder& find)
+{
+  const Json cf = jget(e.check, "comfy", Json());
+  if (!cf.is_object() || cf.empty()) {
+    return false;
+  }
+  std::error_code ec;
+  const fs::path root = comfy_root(c.chosen);
+  if (root.empty()) {
+    return false;
+  }
+  const fs::path first =
+      fs::is_regular_file(c.chosen, ec) ? c.chosen : fs::path();
+  std::map<std::string, ComfyFound> found;
+  for (auto it = cf.begin(); it != cf.end(); ++it) {
+    found[it.key()] = comfy_find(root, *it, first);
+  }
+  const auto& dit = found["dit"];
+  // A file chosen that is not its DiT (the other partition's): not this
+  // model's.
+  if (!first.empty() && std::ranges::find(dit.picks, first) ==
+                            dit.picks.end()) {
+    return false;
+  }
+  if (dit.picks.empty()) {
+    // Not this model's -- another's file chosen, or none of it here.
+    if (!first.empty() || dit.others.empty()) {
+      return false;
+    }
+    c.path = root;
+    std::vector<std::string> names;
+    for (const auto& p : dit.others) {
+      names.push_back(p.filename().string());
+    }
+    note(c, Level::Error, msg::kCheckComfyNoDit,
+         {{"model", e.name}, {"path", root.string()},
+          {"files", joined(names)}});
+    return true;
+  }
+  // A repack root the engine reads whole as before (vpipe's own fetch of
+  // Comfy-Org's repo): every part, its tokenizer, no other partition's
+  // DiT -- and a file not chosen in it.
+  const bool whole =
+      first.empty() && dit.others.empty() &&
+      fs::is_regular_file(root / "tokenizer" / "tokenizer.json", ec) &&
+      std::ranges::all_of(found, [](const auto& f) {
+        return !f.second.picks.empty();
+      });
+  if (whole) {
+    return false;
+  }
+  c.path = dit.picks.front();
+  c.parts_from = "comfyui";
+  c.identity = "ComfyUI";
+  c.confirmed = true;
+  for (auto it = cf.begin(); it != cf.end(); ++it) {
+    const std::string part = it.key();
+    const auto& f = found[part];
+    const auto sh = std::ranges::find_if(e.shares, [&](const auto& x) {
+      return x.path == part;
+    });
+    const ModelEntry* pm =
+        sh != e.shares.end() && cat ? cat->find(sh->model) : nullptr;
+    const std::string pname =
+        pm ? pm->name : sh != e.shares.end() ? sh->model : part;
+    if (f.picks.empty()) {
+      // Not in the ComfyUI folder: its own download, where it is.
+      const fs::path at =
+          sh != e.shares.end() && find ? find(*sh, root) : fs::path();
+      if (!at.empty()) {
+        note(c, Level::Info, msg::kCheckPartFrom,
+             {{"component", part}, {"part", pname},
+              {"path", at.string()}});
+      } else {
+        note(c, Level::Warning, msg::kCheckComfyPartMissing,
+             {{"model", e.name}, {"part", pname}});
+      }
+      continue;
+    }
+    const fs::path& p = f.picks.front();
+    c.parts[part] = p;
+    const auto size = fs::file_size(p, ec);
+    c.bytes += ec ? 0 : size;
+    check_weight_file(p, p.parent_path(), c, nullptr);
+    note(c, Level::Info,
+         part == "dit" ? msg::kCheckComfyDit : msg::kCheckComfyPart,
+         {{"file", p.filename().string()}, {"model", e.name},
+          {"part", pname}, {"size", size_text(ec ? 0 : size)}});
+    if (f.picks.size() > 1) {
+      std::vector<std::string> names;
+      for (std::size_t i = 1; i < f.picks.size(); ++i) {
+        names.push_back(f.picks[i].filename().string());
+      }
+      note(c, Level::Info, msg::kCheckComfyAlso,
+           {{"file", p.filename().string()}, {"files", joined(names)}});
+    }
+  }
+  return true;
+}
 }
 
 ModelCheck
-check_model(const ModelEntry& e, const fs::path& target, const Catalog* cat)
+check_model(const ModelEntry& e, const fs::path& target, const Catalog* cat,
+            const PartFinder& find)
 {
   ModelCheck c;
   std::error_code ec;
@@ -1225,12 +1511,17 @@ check_model(const ModelEntry& e, const fs::path& target, const Catalog* cat)
   if (c.chosen.has_filename() == false && c.chosen.has_parent_path()) {
     c.chosen = c.chosen.parent_path();  // a trailing slash
   }
+  // A ComfyUI layout: its components, the parts of `e`.
+  ModelCheck comfy;
+  comfy.chosen = c.chosen;
   if (fs::is_regular_file(c.chosen, ec) &&
       looks_like_drawthings(c.chosen)) {
     c.path = c.chosen;
     check_drawthings(e, c, c.chosen);
+  } else if (e.file.empty() && find_comfy(e, comfy, cat, find)) {
+    c = std::move(comfy);
   } else if (e.file.empty()) {
-    check_folder(e, c, cat);
+    check_folder(e, c, cat, find);
     // No download there: a Draw Things checkpoint of its DiT may be.
     if (has_error(c) && fs::is_directory(c.chosen, ec)) {
       ModelCheck d;
@@ -1243,8 +1534,10 @@ check_model(const ModelEntry& e, const fs::path& target, const Catalog* cat)
     check_file(e, c);
   }
   c.usable = !has_error(c);
-  // Draw Things' parts: each said; what they lack, said once.
-  if (c.usable && !c.parts.empty()) {
+  // Draw Things' parts: each said; what they lack, said once. (A
+  // ComfyUI layout's are whole components: its frame brings the rest.)
+  if (c.usable && !c.parts.empty() && c.parts_from.empty()) {
+    c.parts_from = "drawthings";
     note(c, Level::Info, msg::kCheckDrawThingsConfigs, {{"model", e.name}});
   }
   if (c.usable && c.parts.empty()) {
@@ -1272,6 +1565,51 @@ check_model(const ModelEntry& e, const fs::path& target, const Catalog* cat)
         return static_cast<int>(a.level) > static_cast<int>(b.level);
       });
   return c;
+}
+
+bool
+part_folder_is(const ModelEntry& part, const std::string& at,
+               const fs::path& dir)
+{
+  std::error_code ec;
+  if (!fs::is_directory(dir, ec)) {
+    return false;
+  }
+  // The part's own check, under `at` in its folder.
+  const std::string pre = at.empty() ? std::string() : at + "/";
+  Json is = Json::object();
+  const Json all = jget(part.check, "is", Json::object());
+  for (auto it = all.begin(); all.is_object() && it != all.end(); ++it) {
+    if (it.key().starts_with(pre)) {
+      is[it.key().substr(pre.size())] = *it;
+    }
+  }
+  for (const auto& f : strings(jget(part.check, "files", Json::array()))) {
+    if (f.starts_with(pre) && !fs::is_regular_file(dir / f.substr(pre.size()),
+                                                   ec)) {
+      return false;
+    }
+  }
+  if (!is.empty() && !fits(is, dir)) {
+    return false;
+  }
+  // Weights there: a .safetensors, or an index of them, in it or a
+  // folder down (a VAE's `source/`).
+  for (auto it = fs::recursive_directory_iterator(
+           dir, fs::directory_options::skip_permission_denied, ec);
+       it != fs::recursive_directory_iterator(); it.increment(ec)) {
+    if (ec) {
+      break;
+    }
+    if (it.depth() > 1) {
+      it.disable_recursion_pending();
+    }
+    if (it->path().extension() == ".safetensors" &&
+        it->is_regular_file(ec)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 std::string

@@ -2677,7 +2677,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 if let c = env["VALTZ_SNAPSHOT_CONTINUE"] {
                     Self.continueScripted(m, c)
                     try? await Task.sleep(for: .milliseconds(400))
-                    print("snapshot: continue \(c) refs=\(m.promptAttachments.map { $0.kind + ($0.continues ? ($0.fromLatents ? ($0.cleaned ? ">LC" : ">L") : ">") : "") }.joined(separator: ",")) model=\(m.modelChoice.isEmpty ? "auto" : m.modelChoice) running=\(m.runningModel) guided=\(m.guidedContinuation != nil)")
+                    print("snapshot: continue \(c) refs=\(m.promptAttachments.map { $0.kind + ($0.continues ? ($0.fromLatents ? ($0.cleaned ? ">LC" : $0.through ? ">LT" : ">L") : ">") : "") }.joined(separator: ",")) model=\(m.modelChoice.isEmpty ? "auto" : m.modelChoice) running=\(m.runningModel) guided=\(m.guidedContinuation != nil) through=\(m.throughContinuation != nil)")
                 }
                 // ...and dragged from the stage into the prompt, as the
                 // picture to edit.
@@ -6155,7 +6155,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     // "gen:mode:<compare mode>", "gen:markup", "gen:play",
                     // "gen:clearstage" -- each
                     // printing `snapshot: gen <step> tray= library=
-                    // stage= shelf= compare= markup=`.
+                    // stage= shelf= compare= markup= offersCompare=
+                    // tools= making=<tool|gen,...>`.
                     case "gen":
                         let parts = arg.split(separator: ":").map(String.init)
                         let n = parts.count > 1 ? Int(parts[1]) ?? 0 : 0
@@ -6168,8 +6169,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                         case "ref": pick(tray).map(m.sendToGenRow)
                         case "libref": pick(lib).map(m.sendToGenRow)
                         case "accept": pick(tray).map(m.acceptScratch)
-                        // "gen:drop:<n>": the tray tile's trash.
+                        // "gen:drop:<n>": the tray tile's trash;
+                        // "gen:reject:<n>" the stage's n-th item's trash.
                         case "drop": pick(tray).map(m.dropScratch)
+                        case "reject":
+                            let st = m.genStage
+                            if n < st.count { m.dropScratch(st[n]) }
                         // "gen:prompts:on|off": the tray's prompts;
                         // "gen:loadprompt:<n>" the n-th one into the box,
                         // "gen:loadoriginal:<n>" the words before it.
@@ -6205,6 +6210,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                         // tools -- Super Resolution's popover opened.
                         case "grab": m.genGrabFrame()
                         case "interp": m.genInterpolate()
+                        // "gen:continue:through|cleaned|latent:<s>|ref:
+                        // <s>": Continue's menu item; "gen:continuemenu"
+                        // its items printed (`snapshot: gen-continue`).
+                        case "continue":
+                            let how = parts.count > 1 ? parts[1] : "ref"
+                            let secs = parts.count > 2
+                                ? Int(parts[2]) ?? 0 : 0
+                            let method: AppModel.ContinueMethod =
+                                switch how {
+                                case "through": .through
+                                case "cleaned": .cleaned
+                                case "latent": .latents
+                                default: .reference
+                                }
+                            m.genContinue(seconds: secs, method: method)
+                        case "continuemenu":
+                            let o = m.genContinueOptions
+                            FileHandle.standardError.write(Data(
+                                "snapshot: gen-continue offered=\(m.genContinuable?.name.replacingOccurrences(of: " ", with: "_") ?? "-") through=\(o.through.map { "\($0.frames)@\($0.model.replacingOccurrences(of: " ", with: "_"))\($0.cleans ? "+clean" : "")" } ?? "-") latent=\(o.latentGuides.map { String($0.asked) }.joined(separator: ",")) ref=\(o.guides.map { "\($0.asked):\($0.frames)" }.joined(separator: ",")) tray=\(m.trayItems.map { "\($0.isComposition ? "T" : String($0.kind.prefix(1))):\($0.name.prefix(24).replacingOccurrences(of: " ", with: "_"))" }.joined(separator: ","))\n".utf8))
                         // "gen:sep" / "gen:sep:lead": a sound's
                         // separations.
                         case "sep":
@@ -6221,6 +6245,99 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                                 scale: parts.count > 2
                                     ? Double(parts[2]) ?? 2 : 2)
                         case "srpanel": m.genResolveOpen = true
+                        // THE CROP: "gen:crop" its row's Crop;
+                        // "gen:cropratio:<free|original|43|32|169>",
+                        // "gen:croporient:<landscape|portrait>",
+                        // "gen:croprect:x,y,w,h" (pixels),
+                        // "gen:cropdrag:x0,y0>x1,y1" a drag in pixels as
+                        // the pointer's (its grip by where it starts),
+                        // "gen:cropok" the tick, "gen:cropcancel" the (x),
+                        // "gen:cropfit" Fit.
+                        case "crop": m.beginGenCrop()
+                        case "cropratio":
+                            if parts.count > 1,
+                               let r = GenCropRatio(hook: parts[1]) {
+                                m.setGenCropRatio(r)
+                            }
+                        case "croporient":
+                            m.turnGenCrop(parts.count > 1
+                                          && parts[1] == "portrait"
+                                          ? .portrait : .landscape)
+                        case "croprect":
+                            let v = (parts.count > 1 ? parts[1] : "")
+                                .split(separator: ",")
+                                .compactMap { Double($0) }
+                            if v.count == 4 {
+                                m.genCrop?.rect = CGRect(
+                                    x: v[0], y: v[1], width: v[2],
+                                    height: v[3])
+                            }
+                        case "cropdrag":
+                            let ends = (parts.count > 1 ? parts[1] : "")
+                                .split(separator: ">").map {
+                                    $0.split(separator: ",")
+                                        .compactMap { Double($0) }
+                                }
+                            if ends.count == 2, ends[0].count == 2,
+                               ends[1].count == 2 {
+                                m.dragGenCrop(
+                                    from: CGPoint(x: ends[0][0],
+                                                  y: ends[0][1]),
+                                    to: CGPoint(x: ends[1][0],
+                                                y: ends[1][1]))
+                            }
+                        case "cropok":
+                            m.genCommitCrop()
+                            for _ in 0..<600 where m.genCropBusy {
+                                try? await Task.sleep(for: .milliseconds(100))
+                            }
+                        case "cropcancel": m.endGenCrop()
+                        case "cropfit": m.fitGenCrop()
+                        // THE TRIM: "gen:trim" its row's Trim;
+                        // "gen:seek:<seconds>" the clock there;
+                        // "gen:markin", "gen:markout", "gen:prev" |<,
+                        // "gen:next" >|, "gen:step:<n>" ◁| |▷ n times,
+                        // "gen:trimrate:<fps>" a sound's step rate,
+                        // "gen:trimok" the tick, "gen:trimcancel".
+                        case "trim": m.beginGenTrim()
+                        case "seek":
+                            m.genPlayback.seek(parts.count > 1
+                                               ? Double(parts[1]) ?? 0 : 0)
+                        case "markin": m.markGenTrim(in: true)
+                        case "markout": m.markGenTrim(in: false)
+                        case "prev": m.genPrevious()
+                        case "next": m.genNext()
+                        case "step": m.genStep(n)
+                        case "trimrate": m.genTrimAudioRate = max(1, n)
+                        case "trimok":
+                            m.genCommitTrim()
+                            for _ in 0..<600 where m.genTrimBusy {
+                                try? await Task.sleep(for: .milliseconds(100))
+                            }
+                        case "trimcancel": m.endGenTrim()
+                        // "gen:sizes": each stage item's size and file.
+                        case "sizes":
+                            let l = m.genStageAssets.map { a in
+                                "\(a.info?.frame.w ?? 0)x\(a.info?.frame.h ?? 0)@\(a.url?.path ?? "-")"
+                            }.joined(separator: " ")
+                            FileHandle.standardError.write(Data(
+                                "snapshot: gen-sizes \(l)\n".utf8))
+                        // "gen:edit", "gen:asref", "gen:begin", "gen:end":
+                        // the stage's picture into the prompt's row;
+                        // "gen:row" prints the row and the model chosen.
+                        case "edit": m.genEditImage()
+                        case "asref": m.genUseAsReference()
+                        case "begin": m.genUseAsKeyframe(.first)
+                        case "end": m.genUseAsKeyframe(.last)
+                        // "gen:audio": the stage's sound the clip is made
+                        // to (Use as Audio).
+                        case "audio": m.genUseAsAudio()
+                        case "row":
+                            let row = m.promptAttachments.map { a in
+                                "\(m.asset(id: a.asset ?? "")?.name.prefix(12) ?? "?"):\(a.kind)\(a.isBase ? "*" : "")\(m.keyframeRole(a).map { ":" + $0.rawValue } ?? "")\(m.referenceBadge(a).map { "#" + $0 } ?? "")"
+                            }.joined(separator: ",")
+                            FileHandle.standardError.write(Data(
+                                "snapshot: gen-row target=\(m.activeModality.rawValue) model=\(m.modelChoice.isEmpty ? "auto" : m.modelChoice) row=\(row.replacingOccurrences(of: " ", with: "_")) picture=\(m.genStagePicture != nil) markup=\(m.genMarkupOffered)/\(m.genMarkupOnClip) notice=\((m.banner ?? "").prefix(70).replacingOccurrences(of: " ", with: "_"))\n".utf8))
                         case "markup": m.toggleGenMarkup()
                         // "gen:draw:<ops>": the markup toolbar's steps on
                         // the copy, as MARKUP_OPS's ("|"; "~" for the
@@ -6306,7 +6423,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                         }
                         try? await Task.sleep(for: .milliseconds(400))
                         FileHandle.standardError.write(Data(
-                            "snapshot: gen \(arg) tray=\(m.trayItems.map { "\($0.kind.prefix(1))\($0.isScratch ? "" : "+")" }.joined(separator: ",")) library=\(m.libraryItems.count) stage=\(m.genStage.count)/\(m.genStageAssets.count) picked=\(m.genSelection.count) running=\(m.runningBatchAssets.count) shelf=\(m.genShelf.rawValue) compare=\(m.genCompare) markup=\(m.genMarkupCopy != nil) playing=\(m.genPlayback.playing) clipsMuted=\(m.genPlayback.clipsMuted) at=\(String(format: "%.2f", m.genPlayback.time))/\(String(format: "%.2f", m.genPlayback.duration)) zoom=\(m.genZoomable ? (m.genZoom.map { String(format: "%.2f", $0) } ?? "fit") + "@" + String(format: "%.2f", m.genFitZoom) + "+" + String(format: "%.0f,%.0f", m.genPan.width, m.genPan.height) : "-") batch=\(m.batchCount)/\(m.batchSeeds)/\(m.batchMode) previews=\(m.batchPreviews.count) clips=\(m.taskClips.values.map { "\($0.frames.count)f@\($0.step)" }.joined(separator: ",")) prompts=\(m.trayPrompts.map { "\($0.original != nil ? "e" : "p")\($0.made)" }.joined(separator: ",")) box=\(m.prompt.prefix(40).replacingOccurrences(of: " ", with: "_")) tasks=\(m.tasks.map { "\($0.badge):\($0.state)" }.joined(separator: ",")) notice=\((m.banner ?? "").prefix(60).replacingOccurrences(of: " ", with: "_")) stopped=\(m.batchStopped.count) mode=\(m.genMode) targets=\(m.modalities.map(\.rawValue).joined(separator: ","))\n".utf8))
+                            "snapshot: gen \(arg) tray=\(m.trayItems.map { "\($0.kind.prefix(1))\($0.isScratch ? "" : "+")" }.joined(separator: ",")) library=\(m.libraryItems.count) stage=\(m.genStage.count)/\(m.genStageAssets.count) picked=\(m.genSelection.count) running=\(m.runningBatchAssets.count) shelf=\(m.genShelf.rawValue) compare=\(m.genCompare) markup=\(m.genMarkupCopy != nil) playing=\(m.genPlayback.playing) clipsMuted=\(m.genPlayback.clipsMuted) at=\(String(format: "%.2f", m.genPlayback.time))/\(String(format: "%.2f", m.genPlayback.duration)) zoom=\(m.genZoomable ? (m.genZoom.map { String(format: "%.2f", $0) } ?? "fit") + "@" + String(format: "%.2f", m.genFitZoom) + "+" + String(format: "%.0f,%.0f", m.genPan.width, m.genPan.height) : "-") batch=\(m.batchCount)/\(m.batchSeeds)/\(m.batchMode) previews=\(m.batchPreviews.count) clips=\(m.taskClips.values.map { "\($0.frames.count)f@\($0.step)" }.joined(separator: ",")) prompts=\(m.trayPrompts.map { "\($0.original != nil ? "e" : "p")\($0.made)" }.joined(separator: ",")) box=\(m.prompt.prefix(40).replacingOccurrences(of: " ", with: "_")) tasks=\(m.tasks.map { "\($0.badge):\($0.state)" }.joined(separator: ",")) notice=\((m.banner ?? "").prefix(60).replacingOccurrences(of: " ", with: "_")) stopped=\(m.batchStopped.count) offersCompare=\(m.genOffersCompare) tools=\(m.genToolAsset != nil) trim=\(m.genTrimShown.map { t in "\(t.markIn.map(String.init) ?? "-")-\(t.markOut.map(String.init) ?? "-")/\(t.length)@\(t.rate.num)/\(t.rate.den):\(m.genTrimAudioRate)" } ?? "-") crop=\(m.genCropShown.map { c in let o = c.output; return "\(Int(c.rect.minX)),\(Int(c.rect.minY)),\(Int(c.rect.width))x\(Int(c.rect.height)):\(c.ratio.rawValue):\(c.shownOrientation.rawValue):\(Int(o.width))x\(Int(o.height))" } ?? "-") stageKinds=\(m.genStageAssets.map { $0.isComposition ? "T" : String($0.kind.prefix(1)) }.joined()) played=\(m.genPlayback.players.count) row=\(m.promptAttachments.map { "\($0.kind.prefix(1))\($0.continues ? ">" : "")\($0.through ? "T" : $0.fromLatents ? "L" : "")" }.joined(separator: ",")) model=\(m.modelChoice) making=\(m.genStageAssets.filter { !$0.isMade }.map { m.genStagePlaceholderSource[$0.id] != nil ? "tool" : "gen" }.joined(separator: ",")) mode=\(m.genMode) targets=\(m.modalities.map(\.rawValue).joined(separator: ","))\n".utf8))
                     // "prompt:video|image|audio|agent": View › Video
                     // Prompt, ... (⌘1 to ⌘4: a background run's menu
                     // items take no key) -- the line's `target=`, `fr=`.
@@ -7289,10 +7406,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let m = model, env["VALTZ_SNAPSHOT_START_OVER"] != nil {
             let old = m.projectPath
             let busy = m.isBusy
+            let modeBefore = m.projectMode ?? m.screen.rawValue
             m.startOver()
             let gone = !FileManager.default.fileExists(atPath: old)
+            let modeAfter = m.projectMode ?? m.screen.rawValue
             FileHandle.standardError.write(Data(
-                "snapshot: startOver busy=\(busy) went=\(m.projectPath != old) oldPackageGone=\(gone) downloads=\(Self.downloadSummary(m))\n".utf8))
+                "snapshot: startOver busy=\(busy) went=\(m.projectPath != old) oldPackageGone=\(gone) mode=\(modeBefore)>\(modeAfter) downloads=\(Self.downloadSummary(m))\n".utf8))
         }
         // The editor's window closed as ⌘W closes it: asked about
         // first (VALTZ_SNAPSHOT_CLOSE answers), Cancel keeping it.
@@ -7431,7 +7550,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     let title: String = m.windowTitle
                         .replacingOccurrences(of: " ", with: "_")
                     let kind: String = m.isAnonymous ? "anon" : "named"
-                    return "\(i):\(title):\(kind):\(shown):\(m.assets.count)"
+                    let mode: String = m.projectMode ?? m.screen.rawValue
+                    return "\(i):\(title):\(kind):\(shown):\(m.assets.count):\(mode)"
                 }.joined(separator: ",")
                 let sessions = ((try? FileManager.default
                     .contentsOfDirectory(atPath: AppModel.sessionRoot.path))
@@ -9054,7 +9174,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                                 .name ?? fid)
                     }
                     FileHandle.standardError.write(Data(
-                        "snapshot: fake-drop at=\(parts[1]) crossed=\(crossed) view=\(hit.map { "\(type(of: $0))@\(Int($0.convert($0.bounds, to: nil).minX)),\(Int(h - $0.convert($0.bounds, to: nil).maxY))" } ?? "-") entered=\(entered.rawValue) updated=\(updated.rawValue) performed=\(performed) assets=\(before)>\(model?.assets.count ?? 0) rowFolder=\(rowFolder) came=\((model?.assets.map(\.name) ?? []).filter { !took.contains($0) }.map { $0.replacingOccurrences(of: " ", with: "_") }.joined(separator: "+")) row=\(model?.promptAttachments.map { $0.url.lastPathComponent }.joined(separator: "+") ?? "-") inside=\(inside.map { "\(type(of: $0))" } ?? "-") appkit=\(appkit.map { "\(type(of: $0))@\(Int($0.convert($0.bounds, to: nil).minX)),\(Int(h - $0.convert($0.bounds, to: nil).maxY))" } ?? "-") mentions=\(model?.promptMentions.count ?? 0) banner=\(model?.banner ?? "-")\n".utf8))
+                        "snapshot: fake-drop at=\(parts[1]) crossed=\(crossed) view=\(hit.map { "\(type(of: $0))@\(Int($0.convert($0.bounds, to: nil).minX)),\(Int(h - $0.convert($0.bounds, to: nil).maxY))" } ?? "-") entered=\(entered.rawValue) updated=\(updated.rawValue) performed=\(performed) assets=\(before)>\(model?.assets.count ?? 0) rowFolder=\(rowFolder) came=\((model?.assets.map(\.name) ?? []).filter { !took.contains($0) }.map { $0.replacingOccurrences(of: " ", with: "_") }.joined(separator: "+")) row=\(model?.promptAttachments.map { $0.url.lastPathComponent }.joined(separator: "+") ?? "-") inside=\(inside.map { "\(type(of: $0))" } ?? "-") appkit=\(appkit.map { "\(type(of: $0))@\(Int($0.convert($0.bounds, to: nil).minX)),\(Int(h - $0.convert($0.bounds, to: nil).maxY))" } ?? "-") mentions=\(model?.promptMentions.count ?? 0) genStage=\(model?.genStageAssets.map { $0.name.replacingOccurrences(of: " ", with: "_") }.joined(separator: "+") ?? "-") genTray=\(model?.trayItems.count ?? 0) banner=\(model?.banner ?? "-")\n".utf8))
                 }
             }
         }
@@ -9236,7 +9356,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 + "promptText=\(m.prompt.replacingOccurrences(of: " ", with: "_").replacingOccurrences(of: "\n", with: "|")) "
                 + "immersive=\(m.promptImmersive) editorEdited=\(m.editorEdited) tabs=\(m.promptTabs.count) activeTab=\(m.activePromptTab) tabTitles=\(m.promptTabs.indices.map { m.promptTabTitle($0).replacingOccurrences(of: " ", with: "_") }.joined(separator: "|")) markdown=\(m.promptMarkdown) "
                 + "promptAsset=\(m.promptAssetId ?? "-") unbound=\(m.unboundRefTags.joined(separator: ",")) refTags=\(AppModel.refTags(in: m.prompt).count) prompts=\(m.assets.filter(\.isPrompt).count) "
-                + "references=\(m.usesReferences) badges=\(m.promptAttachments.map { (m.referenceBadge($0) ?? "-") + ($0.continues ? ($0.fromLatents ? ($0.cleaned ? ">LC" : ">L") : ">") : "") }.joined(separator: ",")) canContinue=\(m.canContinueClip) latentRow=\(m.offersKeepLatents ? (m.keepLatents ? "on" : "off") : "-") guides=\(m.guideLengths.map { "\($0.asked):\($0.frames)" }.joined(separator: ",")) running=\(m.runningModel) clipRows=\(m.activeModality == .video) lengthStyle=\(m.clipLengthStyle.rawValue) lengthScale=\(m.clipLengthScale.lowest)-\(m.clipLengthScale.highest)/\(m.clipLengthScale.step) clipFrames=\(m.clipFrames) canStart=\(m.canStart) "
+                + "references=\(m.usesReferences) badges=\(m.promptAttachments.map { (m.referenceBadge($0) ?? "-") + ($0.continues ? ($0.fromLatents ? ($0.cleaned ? ">LC" : $0.through ? ">LT" : ">L") : ">") : "") }.joined(separator: ",")) canContinue=\(m.canContinueClip) latentRow=\(m.offersKeepLatents ? (m.keepLatents ? "on" : "off") : "-") guides=\(m.guideLengths.map { "\($0.asked):\($0.frames)" }.joined(separator: ",")) running=\(m.runningModel) clipRows=\(m.activeModality == .video) lengthStyle=\(m.clipLengthStyle.rawValue) lengthScale=\(m.clipLengthScale.lowest)-\(m.clipLengthScale.highest)/\(m.clipLengthScale.step) clipFrames=\(m.clipFrames) canStart=\(m.canStart) "
                 + "trayLead=\(trayLead) keyframes=\(keyframes) preset=\(preset) "
                 + "songPlan=\(m.songPlan.rawValue) songLength=\(m.songSeconds.map(String.init) ?? "auto") "
                 + "lyrics=\(m.songWords.sections)s/\(m.songWords.lines)l style=\(m.songWords.style.replacingOccurrences(of: " ", with: "_")) "

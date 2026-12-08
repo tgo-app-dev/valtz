@@ -207,6 +207,37 @@ stage(std::string_view id, std::string_view type, Json iports, Json config)
           {"config", std::move(config)}};
 }
 
+// The person's SAMPLER (Favor's Custom `sampler`, models/tuning.h): the
+// integrator vpipe's `diffusion-sampler-select` hands the generating
+// stage on its sampler port (3), pushed onto `stages`; unwired for
+// "auto" or none, so such a job's graph is as it always was -- the
+// model's own (Euler, or an adapter's contract). `seed` is its re-noise
+// seed (DPM++ SDE's, the re-noising step's), 0 where the stage draws it
+// from the job's own (MiniMax H3).
+Json
+sampler_port(const JobSpec& job, Json& stages, std::int64_t seed)
+{
+  const auto method = jget<std::string>(
+      jget(job.params, "tuning", Json::object()), "sampler", "auto");
+  if (method.empty() || method == "auto") { return unwired(); }
+  Json cfg = {{"method", method}};
+  if (seed != 0) { cfg["seed"] = seed; }
+  stages.push_back(stage("sampler-select", "diffusion-sampler-select",
+                         Json::array(), cfg));
+  return port("sampler-select");
+}
+
+// A schedule AS RUN from the job's tuning (Favor's Custom `sigmas`,
+// `video_sigmas`, `audio_sigmas`: "1,0.9,...,0", settled by
+// models/tuning.cc), as vpipe's stages take it -- the same text; "" for
+// none.
+std::string
+run_sigmas_of(const JobSpec& job, const char* key)
+{
+  return jget<std::string>(jget(job.params, "tuning", Json::object()), key,
+                           "");
+}
+
 // The text encoder's and the VAE's WEIGHTS where they are linked apart
 // (Draw Things checkpoints: ModelRef::encoder_weights / vae_weights), on
 // the stage that reads them -- its config, tokenizer and latent
@@ -784,10 +815,12 @@ build_h3_image(const JobSpec& job, const std::vector<RefImage>& refs,
   stages.push_back(stage(cfg_stage, cfg_stage, Json::array(), cfg));
 
   // generate-video: 0 cond, 1 neg (none: no guidance), 2 model, 3 / 4
-  // sampler and scheduler (its own grid), 5 / 6 keyframes (none), 7 / 8
-  // an edit's picture rows, 9 the config beat.
+  // sampler (the person's, else its own) and scheduler (its own grid),
+  // 5 / 6 keyframes (none), 7 / 8 an edit's picture rows, 9 the config
+  // beat.
+  const Json sampler = sampler_port(job, stages, 0);
   Json gen_in = Json::array({cond, unwired(), port("model-select"),
-                             unwired(), unwired(), unwired(), unwired(),
+                             sampler, unwired(), unwired(), unwired(),
                              ref_video, ref_audio, port(cfg_stage)});
   Json gen_cfg = {{"steps", steps}, {"seed", seed}};
   if (!job.model.dit.empty()) {
@@ -926,6 +959,12 @@ build_image(const JobSpec& job, const std::vector<RefImage>& refs,
   // that and nothing else.
   if (jget(vp, "steps_fixed", false)) {
     steps = jget(defaults, "steps", 8);
+  }
+  // A schedule as run (Favor's Custom `sigmas`) is its own count, on any
+  // family that takes one -- a distilled one too.
+  const std::string run_sigmas = run_sigmas_of(job, "sigmas");
+  if (!run_sigmas.empty()) {
+    steps = static_cast<int>(std::ranges::count(run_sigmas, ','));
   }
   auto seed = jget<std::int64_t>(job.params, "seed", 0);
 
@@ -1177,9 +1216,18 @@ build_image(const JobSpec& job, const std::vector<RefImage>& refs,
   }
 
   Json sched = jget(vp, "scheduler", Json());
+  // A schedule as run goes on a scheduler-select of its own where the
+  // family has none (FLUX.2 klein, Qwen-Image 2.1 Turbo): vpipe's
+  // generating stage runs it as written, whatever else the spec says.
+  if (!run_sigmas.empty() && !sched.is_object()) {
+    sched = Json::object();
+  }
   bool have_sched = sched.is_object();
   if (have_sched) {
     sched["steps"] = steps;
+    if (!run_sigmas.empty()) {
+      sched["sigmas"] = run_sigmas;
+    }
     // Favor's Custom may move the shift.
     const Json t = jget(job.params, "tuning", Json::object());
     if (t.is_object() && t.contains("shift") && t["shift"].is_number()) {
@@ -1238,8 +1286,9 @@ build_image(const JobSpec& job, const std::vector<RefImage>& refs,
   // generate-image: 0 cond, 1 neg, 2 model, 3 sampler, 4 scheduler,
   // 5/6 single ref latents (unused), 7 model_config, 8 ref_latents --
   // the list, from vae-encode's oport 1.
+  const Json sampler = sampler_port(job, stages, seed);
   Json gen_in = Json::array({cond, negative, port("model-select"),
-                             unwired(),
+                             sampler,
                              have_sched ? port("scheduler-select")
                                         : unwired()});
   if (!cfg_stage.empty() || edit) {
@@ -1731,9 +1780,21 @@ build_video(const JobSpec& job, const std::optional<RefImage>& first,
     return make_error(Code::InvalidArgument,
                       "a draft regenerated needs its latent upscaler");
   }
-  if (guide && (first || last || !refs.empty())) {
+  // Keyframes and a guide BESIDE references (param
+  // "keyframes_with_references", vpipe's minimax-h3-keyframes-with-
+  // references/1): FL2VA reading references as Ref2VA does, a picture
+  // it ends on and a clip it continues through its tail laid after them.
+  const bool beside_refs =
+      !refs.empty() && jget(job.params, "keyframes_with_references", false);
+  if (guide && !guide->sound_only &&
+      (first || (!refs.empty() && !beside_refs))) {
     return make_error(Code::InvalidArgument,
                       "a clip guided through a tail opens on nothing else");
+  }
+  if (guide && guide->sound_only && !refs.empty() && !beside_refs) {
+    return make_error(Code::InvalidArgument,
+                      "a sound guides a clip from references only where "
+                      "vpipe lays a guide beside them");
   }
   // A family that REFINES in its own denoise (catalog `refine`: MAGI-2's
   // 1080p refiner, set on its config stage): past `above` on the short
@@ -1785,7 +1846,7 @@ build_video(const JobSpec& job, const std::optional<RefImage>& first,
     return make_error(Code::Unsupported, std::format(
         "{} does not read references", job.model.id));
   }
-  if (!refs.empty() && first) {
+  if (!refs.empty() && (first || last) && !beside_refs) {
     return make_error(Code::InvalidArgument,
                       "a clip opens on a picture or reads references");
   }
@@ -2229,6 +2290,15 @@ build_video(const JobSpec& job, const std::optional<RefImage>& first,
         cfg[k] = t[k].get<double>();
       }
     }
+    // The schedules as run, the video's and the audio's (vpipe's
+    // `sigmas`, `audio_sigmas`), in place of their shifts' grids -- the
+    // draft's only: a 2K refine's config is its own.
+    if (const auto v = run_sigmas_of(job, "video_sigmas"); !v.empty()) {
+      cfg["sigmas"] = v;
+    }
+    if (const auto a = run_sigmas_of(job, "audio_sigmas"); !a.empty()) {
+      cfg["audio_sigmas"] = a;
+    }
     // TaoMate's method, said either way: its adapter in the first slot
     // runs the streaming method when on, and nothing else ever does --
     // but as a plain LoRA (`taomate_lora`): the ordinary denoise with it.
@@ -2325,7 +2395,8 @@ build_video(const JobSpec& job, const std::optional<RefImage>& first,
   // (generate-video's guide ports, vpipe's frame 0 by default) -- the
   // windows of the latents it kept, else its tail encoded here: its
   // frames fitted to the clip's size and through the video VAE, its
-  // sound through the audio VAE.
+  // sound through the audio VAE. Or a SOUND alone (`sound_only`): its
+  // soundtrack pinned over the whole clip, the picture made to it.
   Json guide_video = unwired(), guide_audio = unwired();
   if (guide && guide->kept()) {
     stages.push_back(stage("guide-latent", "load-tensor", Json::array(),
@@ -2342,7 +2413,7 @@ build_video(const JobSpec& job, const std::optional<RefImage>& first,
                               {"count", guide->audio_latent.count}}));
       guide_audio = port("guide-audio");
     }
-  } else if (guide) {
+  } else if (guide && !guide->sound_only) {
     stages.push_back(stage("guide-read", "load-video", Json::array(),
                            {{"input_url", guide->clip.string()},
                             {"enable_audio", false}}));
@@ -2370,41 +2441,43 @@ build_video(const JobSpec& job, const std::optional<RefImage>& first,
                                         port("model-select")}),
                            with_vae({{"unload_when_idle", "always"}}, job)));
     guide_video = port("guide-latent");
-    if (guide->audio) {
-      Json read = {{"input_url", guide->clip.string()}};
-      if (guide->start_s > 0) {
-        read["start_s"] = guide->start_s;
-      }
-      if (guide->duration_s > 0) {
-        read["duration_s"] = guide->duration_s;
-      }
-      stages.push_back(stage("guide-sound", "load-audio", Json::array(),
-                             std::move(read)));
-      stages.push_back(stage("guide-pcm", "audio-to-pcm",
-                             Json::array({port("guide-sound")}),
-                             {{"output_sample_rate", 32000},
-                              {"channels", 2},
-                              {"chunk_duration_s",
-                               std::max(guide->duration_s, 1.0)},
-                              {"max_chunk_duration_s", 60.0}}));
-      stages.push_back(stage("guide-audio", "audio-vae-encode",
-                             Json::array({port("guide-pcm"),
-                                          port("model-select")}),
-                             with_vae({{"unload_when_idle", "always"}},
-                                      job)));
-      guide_audio = port("guide-audio");
+  }
+  if (guide && !guide->kept() && guide->audio) {
+    Json read = {{"input_url", guide->clip.string()}};
+    if (guide->start_s > 0) {
+      read["start_s"] = guide->start_s;
     }
+    if (guide->duration_s > 0) {
+      read["duration_s"] = guide->duration_s;
+    }
+    stages.push_back(stage("guide-sound", "load-audio", Json::array(),
+                           std::move(read)));
+    stages.push_back(stage("guide-pcm", "audio-to-pcm",
+                           Json::array({port("guide-sound")}),
+                           {{"output_sample_rate", 32000},
+                            {"channels", 2},
+                            {"chunk_duration_s",
+                             std::max(guide->duration_s, 1.0)},
+                            {"max_chunk_duration_s", 60.0}}));
+    stages.push_back(stage("guide-audio", "audio-vae-encode",
+                           Json::array({port("guide-pcm"),
+                                        port("model-select")}),
+                           with_vae({{"unload_when_idle", "always"}},
+                                    job)));
+    guide_audio = port("guide-audio");
   }
 
   // generate-video: 0 cond, 1 neg (inert: H3 is guidance-distilled),
-  // 2 model, 3 sampler, 4 scheduler (H3 brings its own), 5 / 6 first /
-  // last keyframe, 7 / 8 Ref2VA rows, 9 model_config -- and 12 / 13 a
-  // guide's latent and soundtrack.
+  // 2 model, 3 sampler (the person's, else its own; the re-noise seed
+  // the clip's), 4 scheduler (H3 brings its own), 5 / 6 first / last
+  // keyframe, 7 / 8 Ref2VA rows, 9 model_config -- and 12 / 13 a guide's
+  // latent and soundtrack.
   const Json neg = negative && prompt_read
                        ? port("diffusion-conditioner", 1)
                        : unwired();
+  const Json sampler = sampler_port(job, stages, 0);
   Json gen_in = Json::array({cond, neg, port("model-select"),
-                             unwired(), unwired(), anchor, anchor_last,
+                             sampler, unwired(), anchor, anchor_last,
                              ref_video, ref_audio, port(cfg_stage)});
   if (guide) {
     for (const Json& j : {unwired(), unwired(), guide_video, guide_audio}) {
@@ -2413,6 +2486,9 @@ build_video(const JobSpec& job, const std::optional<RefImage>& first,
   }
   Json gen_cfg = {{"width", gen_w}, {"height", gen_h}, {"frames", frames},
                   {"fps", fps}, {"steps", steps}, {"seed", seed}};
+  if (beside_refs && (first || last || guide)) {
+    gen_cfg["keyframes_with_references"] = true;
+  }
   gen_cfg = merged(gen_cfg, jget(vp, "generate", Json::object()));
   gen_cfg = merged(gen_cfg, accel_of(job));
   // A community DiT in place of the model's (Favor's Custom): a single
@@ -2608,6 +2684,13 @@ build_video(const JobSpec& job, const std::optional<RefImage>& first,
     g.audio_part = song->path;
     g.audio_is_source = true;
     g.audio_start = song->start_s;
+    g.audio_duration = static_cast<double>(frames) / fps;
+  } else if (guide && guide->sound_only) {
+    // Made to a sound: the sound itself is its soundtrack (the model's
+    // own is that sound again, through its VAE).
+    g.audio_part = guide->clip;
+    g.audio_is_source = true;
+    g.audio_start = guide->start_s;
     g.audio_duration = static_cast<double>(frames) / fps;
   } else {
     // The soundtrack (32 kHz stereo for H3), as a 16-bit WAV.
@@ -3087,6 +3170,13 @@ helper_chat_config(const JobSpec& job)
   if (const auto mb = jget<std::int64_t>(job.params, "expert_cache_mb", 0);
       mb > 0) {
     chat_cfg["expert_cache_mb"] = mb;
+  }
+  // Each picture held to that many tokens (vpipe's max_picture_tokens,
+  // DESIGN §15 0zzzzy): the tower's encode booked at it, not at the
+  // checkpoint's largest picture -- the room the expert cache gets.
+  if (const auto t = jget<std::int64_t>(job.params, "max_picture_tokens", 0);
+      t > 0) {
+    chat_cfg["max_picture_tokens"] = t;
   }
   // Its n-gram table held in memory (the Agent's N-gram Table: vpipe's
   // ngram_resident, vpipe 29ef2378) -- taken where it fits, else read by
@@ -5323,6 +5413,83 @@ build_fetch_model(const JobSpec& job)
             {"stages", stages},
             {"subpipelines", Json::array()}};
   return g;
+}
+
+void
+lay_parts_apart(const JobSpec& job, Json& graph)
+{
+  if (job.model.parts.empty() || job.model.parts_for.empty()) {
+    return;
+  }
+  // vpipe's stages that read an H3 part from the model they are given.
+  static constexpr std::string_view kReaders[] = {
+      "diffusion-conditioner", "video-ref-encoder", "vae-encode",
+      "vae-decode",            "audio-vae-encode",  "audio-vae-decode",
+      "generate-video",        "train-lora",
+  };
+  // (A folder named with a trailing separator is the same folder.)
+  const auto norm = [](const fs::path& p) {
+    fs::path n = p.lexically_normal();
+    return n.has_filename() || !n.has_parent_path() ? n : n.parent_path();
+  };
+  const auto ours = [&](const std::string& dir) {
+    if (dir.empty()) {
+      return false;
+    }
+    const fs::path d = norm(dir);
+    return std::ranges::any_of(job.model.parts_for, [&](const auto& r) {
+      return norm(r) == d;
+    });
+  };
+  // A graph's stages, and those of the subpipelines it holds -- the
+  // model-selects of every level known to all (a subpipeline's stage may
+  // be wired to its parent's).
+  std::set<std::string> selects;
+  auto find = [&](auto& self, const Json& g) -> void {
+    for (const auto& st : jget(g, "stages", Json::array())) {
+      if (jget<std::string>(st, "type", "") == "model-select" &&
+          ours(jget<std::string>(jget(st, "config", Json::object()),
+                                 "hf_dir", ""))) {
+        selects.insert(jget<std::string>(st, "id", ""));
+      }
+    }
+    for (const auto& sub : jget(g, "subpipelines", Json::array())) {
+      self(self, sub);
+    }
+  };
+  find(find, graph);
+  auto lay = [&](auto& self, Json& g) -> void {
+    if (!g.is_object()) {
+      return;
+    }
+    if (g.contains("stages") && g["stages"].is_array()) {
+      for (Json& st : g["stages"]) {
+        const auto type = jget<std::string>(st, "type", "");
+        if (std::ranges::find(kReaders, type) == std::ranges::end(kReaders)) {
+          continue;
+        }
+        bool reads = ours(jget<std::string>(jget(st, "config",
+                                                 Json::object()),
+                                            "hf_dir", ""));
+        for (const auto& in : jget(st, "iports", Json::array())) {
+          reads = reads ||
+                  selects.contains(jget<std::string>(in, "src", ""));
+        }
+        if (!reads) {
+          continue;
+        }
+        for (const auto& [part, at] : job.model.parts) {
+          st["config"][part + "_dir"] = at.string();
+        }
+      }
+    }
+    if (g.contains("subpipelines") && g["subpipelines"].is_array()) {
+      for (Json& sub : g["subpipelines"]) {
+        self(self, sub);
+      }
+    }
+  };
+  lay(lay, graph);
 }
 
 void

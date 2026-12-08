@@ -823,6 +823,10 @@ struct PromptAttachment: Identifiable, Hashable, Sendable {
     /// guide's frames restored by an image edit, their latents ramped in
     /// -- Continue's Through Its End, Cleaned.
     var cleaned = false
+    /// ...THROUGH its end (Continue's Through Its End): on a model whose
+    /// guide is asked for (Ref2VA) the request says so; FL2VA, chosen,
+    /// always is.
+    var through = false
     /// A clip or a sound referenced WHOLE (Ref2VA): not cut to the clip's
     /// length, as every other one is -- its scissors badge off.
     var whole = false
@@ -1196,6 +1200,10 @@ final class AppModel: TuningHost {
     /// What the Gen stage shows, in order: assets of the tray or the
     /// library, sent there.
     var genStage: [String] = []
+    /// A stage tool's result while it is made (DESIGN §10a Gen): the
+    /// asset it is made from, whose shape its tile takes until it has
+    /// one of its own.
+    var genStagePlaceholderSource: [String: String] = [:]
     /// Which of the two panels lies in front: the tray, or the library.
     var genShelf: GenShelf = .tray
     /// How each panel is sorted (its menu); not kept between launches.
@@ -1208,6 +1216,20 @@ final class AppModel: TuningHost {
     var genViewer = ViewerState()
     /// Super Resolution's popover open, under the stage's one item.
     var genResolveOpen = false
+    /// The Gen stage's CROP being set on its one picture or clip (the
+    /// row's Crop), and its cut being made.
+    var genCrop: GenCrop?
+    var genCropBusy = false
+    /// Its TRIM being set on its one clip or sound (the row's Trim), its
+    /// cut being made, and the rate a sound is stepped at meanwhile.
+    var genTrim: GenTrim?
+    var genTrimBusy = false
+    var genTrimAudioRate = 30
+    /// Gen's TIMELINES drawn to play (GenContinue): each one's movie, as
+    /// the core renders it; how many times each was asked again.
+    var genRendered: [String: URL] = [:]
+    @ObservationIgnored var genRenderEpoch: [String: Int] = [:]
+    @ObservationIgnored var genRendering: Set<String> = []
     /// The Gen stage's ZOOM, where one picture or clip is on it or two are
     /// compared: device pixels per image pixel, nil while it fits (as the
     /// editor's stage counts it); `genPan` the picture's middle off the
@@ -1400,7 +1422,9 @@ final class AppModel: TuningHost {
         withAnimation(Self.motion) {
             proceduralEnabled = on
             if !on {
-                if modality == .procedural { setModality(.image) }
+                if modality == .procedural {
+                    setModality(screen == .agent ? .agent : .image)
+                }
                 agentDismiss(.procedural)
             }
         }
@@ -3470,6 +3494,15 @@ final class AppModel: TuningHost {
         else { return nil }
         let pics = promptAttachments.filter { $0.kind == "image" }
         let ends = runningModelInfo?.lastFrame == true
+        // Continued through a clip's end, it opens on that clip's tail:
+        // a picture marked LAST alone is a keyframe -- beside references
+        // (FL2VA's), the rest of the pictures.
+        if guidedContinuation != nil {
+            guard ends, readsReferencesBeside,
+                  let last = pics.first(where: { $0.keyframe == .last })
+            else { return nil }
+            return (nil, last)
+        }
         let free = { (p: PromptAttachment) in
             !p.isBase && (p.keyframe == nil || (!ends && p.keyframe == .last))
         }
@@ -3498,6 +3531,51 @@ final class AppModel: TuningHost {
     /// last, or neither: a model CHOSEN that opens on pictures (FL2VA),
     /// which reads nothing else of the row.
     var offersKeyframeRoles: Bool { videoChoicePinned && opensOnPicture }
+
+    /// A model CHOSEN that reads the row's pictures as REFERENCES beside
+    /// its keyframes (FL2VA, as Ref2VA reads them -- zero-shot: catalog
+    /// `references.with_keyframes`). A picture that is no keyframe is one
+    /// of them.
+    var readsReferencesBeside: Bool {
+        videoChoicePinned && runningModelInfo?.referencesBeside == true
+    }
+
+    /// The row's pictures FL2VA reads as references: those that are not
+    /// its first or last frame, in the row's order.
+    var besideReferences: [PromptAttachment] {
+        guard readsReferencesBeside else { return [] }
+        let k = keyframes
+        return promptAttachments.filter {
+            $0.kind == "image" && $0.id != k?.first?.id
+                && $0.id != k?.last?.id
+        }
+    }
+
+    /// The SOUND a chosen model makes the clip to (catalog `audio_guide`:
+    /// FL2VA) -- the row's first sound: pinned over the clip, lips
+    /// following a voice, and kept as its sound. None beside a clip
+    /// continued through its end (it keeps that clip's).
+    var audioGuideItem: PromptAttachment? {
+        guard videoChoicePinned, runningModelInfo?.audioGuide == true,
+              guidedContinuation == nil else { return nil }
+        return promptAttachments.first { $0.kind == "audio" }
+    }
+
+    /// FL2VA opening on a picture beside references: zero-shot, its first
+    /// frame keeps the subject but not always the scene. Said at Start,
+    /// with the way that holds: open on the picture, then continue
+    /// through its end with the references.
+    var firstFrameBesideReferences: Bool {
+        readsReferencesBeside && keyframes?.first != nil
+            && !besideReferences.isEmpty
+    }
+
+    /// Said where it applies: the first frame may not hold beside
+    /// references, and the way that does.
+    func warnFirstFrameBesideReferences() {
+        guard firstFrameBesideReferences else { return }
+        flash(String(localized: "The first frame may not hold beside references: its subject stays, but the scene can change. To keep it exactly, make the clip from the first frame alone, then continue it through its end with the references (keep its latents for continuing)."), level: .warning)
+    }
 
     /// A model that ends a clip on a picture (FL2VA): the row's menu
     /// offers Last Frame.
@@ -3532,6 +3610,7 @@ final class AppModel: TuningHost {
                     role == .last ? KeyframeMark.last : .neither
             }
         }
+        warnFirstFrameBesideReferences()
     }
 
     /// The n-th picture of the row (0 first) said to be the clip's first
@@ -3548,10 +3627,13 @@ final class AppModel: TuningHost {
         guard videoChoicePinned else { return [] }
         let k = keyframes
         let g = guidedContinuation
+        let refs = Set(besideReferences.map(\.id))
+        let sound = audioGuideItem?.id
         return promptAttachments.filter {
             $0.isMedia
                 && $0.id != k?.first?.id && $0.id != k?.last?.id
-                && $0.id != g?.id
+                && $0.id != g?.id && !refs.contains($0.id)
+                && $0.id != sound
         }
     }
 
@@ -3564,6 +3646,17 @@ final class AppModel: TuningHost {
         guard videoChoicePinned, runningModelInfo?.continuesThrough != nil
         else { return nil }
         return promptAttachments.first { $0.continues && $0.kind == "video" }
+    }
+
+    /// The clip continued THROUGH its end on any model: FL2VA's above,
+    /// or Ref2VA's, asked (Continue's Through Its End), its references
+    /// read beside it.
+    var throughContinuation: PromptAttachment? {
+        if let g = guidedContinuation { return g }
+        guard usesReferences else { return nil }
+        return promptAttachments.first {
+            $0.continues && $0.through && $0.kind == "video"
+        }
     }
 
     /// Start makes a clip FROM REFERENCES (Ref2VA): the row holds a clip,
@@ -3639,7 +3732,8 @@ final class AppModel: TuningHost {
         var long: String
     }
     func refNames() -> [UUID: RefName] {
-        let tags = usesReferences ? referenceTags : [:]
+        let named = usesReferences || readsReferencesBeside
+        let tags = named ? referenceTags : [:]
         var counts: [String: Int] = [:]
         var out: [UUID: RefName] = [:]
         for att in promptAttachments {
@@ -3651,7 +3745,8 @@ final class AppModel: TuningHost {
                 kind: k, index: index,
                 short: String(kindName.prefix(1)) + String(index + 1),
                 long: kindName + " " + String(index + 1))
-            if usesReferences {
+            if usesReferences || (named && tags[assetId(of: att) ?? ""]
+                                        .map { !$0.isEmpty } == true) {
                 if let id = assetId(of: att), let tag = tags[id],
                    !tag.isEmpty {
                     let said = tag.trimmingCharacters(
@@ -3739,7 +3834,16 @@ final class AppModel: TuningHost {
     /// What the model calls each staged reference ("<Picture 1>"), by
     /// asset -- the core's naming, in the order it reads them.
     var referenceTags: [String: String] {
-        guard usesReferences, let core, let projectId else { return [:] }
+        guard let core, let projectId else { return [:] }
+        // FL2VA's pictures beside its keyframes, named as it names them.
+        if readsReferencesBeside {
+            let refs = besideReferences.compactMap { assetId(of: $0) }
+            guard !refs.isEmpty else { return [:] }
+            return core.videoReferenceTags(
+                project: projectId, model: imageModel, references: refs,
+                continueFrom: nil, latentsOnly: [])
+        }
+        guard usesReferences else { return [:] }
         let r = referenceRequest
         return core.videoReferenceTags(
             project: projectId, model: videoReferenceModel,
@@ -3777,7 +3881,8 @@ final class AppModel: TuningHost {
     /// What a reference model calls a row item ("Video 1"), while it
     /// reads references: its badge, said out.
     func referenceName(_ item: PromptAttachment) -> String? {
-        guard usesReferences, let id = assetId(of: item),
+        guard usesReferences || readsReferencesBeside,
+              let id = assetId(of: item),
               let tag = referenceTags[id], !tag.isEmpty else { return nil }
         return tag.trimmingCharacters(in: CharacterSet(charactersIn: "<>"))
     }
@@ -3808,7 +3913,10 @@ final class AppModel: TuningHost {
     }
 
     func referenceBadge(_ item: PromptAttachment) -> String? {
-        if usesReferences {
+        // The sound a clip is made to (FL2VA's audio guide).
+        if audioGuideItem?.id == item.id { return "♪" }
+        if usesReferences || (readsReferencesBeside
+                              && besideReferences.contains { $0.id == item.id }) {
             guard let id = assetId(of: item),
                   let tag = referenceTags[id], !tag.isEmpty else { return nil }
             // "<Picture 1>" -> "P1": an identifier, the model's, as text.
@@ -3830,14 +3938,27 @@ final class AppModel: TuningHost {
         var frames: Int       // at the model's rate
         var seconds: Double   // what that is
     }
-    var guideLengths: [GuideLength] {
+    var guideLengths: [GuideLength] { guideLengths(of: nil) }
+
+    /// The lengths for `clip` (nil: the one on the stage).
+    func guideLengths(of clip: AssetDTO?) -> [GuideLength] {
         let m = catalog.first { $0.id == videoReferenceModel }
         let fps = m?.fps ?? 24
         let step = max(1, m?.frameGrid?.step ?? 1)
         let off = max(1, m?.frameGrid?.offset ?? 1)
         // The clip's length, in the model's frames.
-        let fit = stageClipLength.map {
-            Int((Double($0) * fps / max(stageFrameRate.fps, 1) + 1e-6)
+        let length: Int?
+        let rate: FrameRate
+        if let clip {
+            length = clip.isComposition ? (clip.timeline ?? clip.length)
+                                        : (clip.timeline ?? clip.info?.frames)
+            rate = clip.compositionRate ?? clip.info?.frameRate ?? .fallback
+        } else {
+            length = stageClipLength
+            rate = stageFrameRate
+        }
+        let fit = length.map {
+            Int((Double($0) * fps / max(rate.fps, 1) + 1e-6)
                 .rounded(.down))
         }
         var out: [GuideLength] = []
@@ -3874,25 +3995,34 @@ final class AppModel: TuningHost {
     /// it, frozen -- never the timeline, which the continuation lands on
     /// after its last frame: no cycle of the clip made from the timeline
     /// that shows it.
-    func continueClip(seconds: Int, method: ContinueMethod = .reference) {
-        guard let core, let projectId, let clip = currentClip,
-              clip.kind == "video" else { return }
+    /// `clip` (nil: the one on the stage); `maker`: the clip whose
+    /// model a continuation through its end follows (nil: `clip`) --
+    /// Gen's timeline holding the clip it continues. The guide made, if
+    /// one was.
+    @discardableResult
+    func continueClip(seconds: Int, method: ContinueMethod = .reference,
+                      clip given: AssetDTO? = nil,
+                      maker: AssetDTO? = nil) -> String? {
+        guard let core, let projectId, let clip = given ?? currentClip,
+              clip.kind == "video" else { return nil }
         flushPanels()
         // Through its end: a guide of the frames FL2VA redoes, at its
         // grid -- a plain clip itself, as it is.
-        let through = method.throughEnd ? throughModel : nil
+        let through = method.throughEnd
+            ? throughModel(for: maker ?? clip) : nil
         if method.throughEnd {
-            guard through != nil else { return }
+            guard let through else { return nil }
             if !clip.isComposition {
-                continueWith(clip.id, method: method)
-                return
+                continueWith(clip.id, method: method, through: through)
+                return nil
             }
         }
         let name: String
         if through != nil {
             name = String(localized: "\(clip.name), its end")
         } else if seconds > 0 {
-            let shown = guideLengths.first { $0.asked == seconds }
+            let shown = guideLengths(of: maker ?? clip)
+                .first { $0.asked == seconds }
             let len = String(format: "%.1f",
                              shown?.seconds ?? Double(seconds))
             name = String(localized: "\(clip.name), last \(len) s")
@@ -3907,7 +4037,7 @@ final class AppModel: TuningHost {
         ])
         guard r.ok, let guide = r["asset"] as? String else {
             flash(r.message, level: .error)
-            return
+            return nil
         }
         if let tl = r["composition"] as? String,
            let end = (r["end"] as? NSNumber)?.intValue {
@@ -3915,7 +4045,8 @@ final class AppModel: TuningHost {
                                                               offset: end)
         }
         reloadAssets()
-        continueWith(guide, method: method)
+        continueWith(guide, method: method, through: through)
+        return guide
     }
 
     /// A FRAME of the clip on the stage, where the player is: a still
@@ -3969,37 +4100,60 @@ final class AppModel: TuningHost {
         var throughEnd: Bool { self == .through || self == .cleaned }
     }
 
-    /// The model that continues a clip through its end (FL2VA's guide):
-    /// Auto's for clips from words, where it is one.
-    var throughModel: CatalogModel? {
-        let id = autoPick("generate", .video)
-        return catalog.first { $0.id == id && $0.continuesThrough != nil }
+    /// The model that continues a clip through its end (DESIGN §4e): the
+    /// one chosen, else the one that made the clip -- Ref2VA guided
+    /// through a Ref2VA clip's end, its references read beside it -- else
+    /// Auto's for clips from words (FL2VA). Only models that run here
+    /// (Auto's picks) and take a guide.
+    var throughModel: CatalogModel? { throughModel(for: currentClip) }
+
+    func throughModel(for clip: AssetDTO?) -> CatalogModel? {
+        let runs = [autoPick("generate", .video), autoPick("edit", .video)]
+            .filter { !$0.isEmpty }
+        // A timeline: SEEN THROUGH -- the clip its end shows alone, whose
+        // latents a continuation through it carries, is the one made.
+        let shown = clip.flatMap { $0.isComposition ? tailClip(of: $0) : $0 }
+        let made = shown?.recipe?.model ?? ""
+        for id in [modelChoice, made, autoPick("generate", .video)]
+        where runs.contains(id) {
+            if let m = catalog.first(where: {
+                $0.id == id && $0.continuesThrough != nil
+            }) {
+                return m
+            }
+        }
+        return nil
     }
 
     /// What Continue's menu offers the clip on the stage: from its kept
     /// latents -- through its end, its last seconds carried -- where they
     /// cover them; its last seconds as a reference where Ref2VA is here.
     struct ContinueOptions {
-        var through: (frames: Int, model: String)?
+        var through: (frames: Int, model: String, cleans: Bool)?
         var latentGuides: [GuideLength] = []
         var guides: [GuideLength] = []
         var isEmpty: Bool {
             through == nil && latentGuides.isEmpty && guides.isEmpty
         }
     }
-    var continueOptions: ContinueOptions {
+    var continueOptions: ContinueOptions { continueOptions(for: nil) }
+
+    /// What it offers `clip` (nil: the one on the stage).
+    func continueOptions(for clip: AssetDTO?) -> ContinueOptions {
         var o = ContinueOptions()
-        let lengths = guideLengths
+        let lengths = guideLengths(of: clip)
         let refs = !autoPick("edit", .video).isEmpty
         if refs { o.guides = lengths }
-        let through = throughModel
+        let through = throughModel(for: clip ?? currentClip)
         let tails = (through?.continuesThrough.map { [$0] } ?? [])
             + lengths.map(\.frames)
-        let kept = stageLatents(tails: tails)
+        let kept = latents(of: clip ?? currentClip, tails: tails)
         guard kept.kept else { return o }
         var fits = kept.fits[...]
         if let t = through, let n = t.continuesThrough {
-            if fits.popFirst() == true { o.through = (n, t.name) }
+            if fits.popFirst() == true {
+                o.through = (n, t.name, t.cleansGuide == true)
+            }
         }
         if refs {
             o.latentGuides = zip(lengths, fits).filter(\.1).map(\.0)
@@ -4013,8 +4167,32 @@ final class AppModel: TuningHost {
     @ObservationIgnored private var latentsMemo:
         (id: String, rev: Int, tails: [Int], kept: Bool, fits: [Bool])?
     func stageLatents(tails: [Int]) -> (kept: Bool, fits: [Bool]) {
+        latents(of: currentClip, tails: tails)
+    }
+
+    /// The clip a timeline's end shows ALONE -- its last 22 frames
+    /// (FL2VA's guide) one plain clip, nothing over or beside it, no look
+    /// along it (core kept_latents' `clip`, continued_tail_) -- else nil:
+    /// what a continuation of the timeline from kept latents carries.
+    @ObservationIgnored private var tailMemo:
+        (id: String, rev: Int, clip: String?)?
+    func tailClip(of timeline: AssetDTO) -> AssetDTO? {
+        guard let core, let projectId, timeline.isComposition,
+              timeline.kind == "video" else { return nil }
+        if let m = tailMemo, m.id == timeline.id, m.rev == assetsRevision {
+            return m.clip.flatMap { asset(id: $0) }
+        }
+        let r = core.assetOp(project: projectId, "latents",
+                             ["asset": timeline.id, "tails": [Int]()])
+        let clip = r.ok ? r["clip"] as? String : nil
+        tailMemo = (timeline.id, assetsRevision, clip)
+        return clip.flatMap { asset(id: $0) }
+    }
+
+    func latents(of clip: AssetDTO?,
+                 tails: [Int]) -> (kept: Bool, fits: [Bool]) {
         let none = (kept: false, fits: tails.map { _ in false })
-        guard let core, let projectId, let clip = currentClip,
+        guard let core, let projectId, let clip,
               clip.kind == "video" else { return none }
         if let m = latentsMemo, m.id == clip.id, m.rev == assetsRevision,
            m.tails == tails {
@@ -4034,7 +4212,8 @@ final class AppModel: TuningHost {
     /// carried on as `method` says. The prompt comes back where the
     /// timeline was: what is left to do is in its box.
     private func continueWith(_ asset: String,
-                              method: ContinueMethod = .reference) {
+                              method: ContinueMethod = .reference,
+                              through: CatalogModel? = nil) {
         guard let id = addAssetReferences([asset]).first else { return }
         if timelineOpen { showTimeline(false) }
         var list = promptAttachments
@@ -4042,6 +4221,7 @@ final class AppModel: TuningHost {
             list[j].continues = list[j].id == id
             list[j].fromLatents = list[j].continues && method != .reference
             list[j].cleaned = list[j].continues && method == .cleaned
+            list[j].through = list[j].continues && method.throughEnd
         }
         withAnimation(Self.motion) { promptAttachments = list }
         if modality != .video {
@@ -4049,12 +4229,13 @@ final class AppModel: TuningHost {
         }
         // Through its end: the model that is guided so, chosen. Else a
         // reference model's: another chosen gives way to Auto.
-        if method.throughEnd, let t = throughModel {
+        if method.throughEnd, let t = through ?? throughModel {
             modelChoice = t.id
         } else if videoChoicePinned {
             modelChoice = ""
         }
-        if guidedContinuation == nil,
+        // (Through its end the clip is no reference: none named.)
+        if guidedContinuation == nil, !method.throughEnd,
            prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
            let lead = catalog.first(where: { $0.id == videoReferenceModel })?
                .continuation, !lead.isEmpty {
@@ -4105,6 +4286,9 @@ final class AppModel: TuningHost {
         if m == .video, let b = baseAttachment, b.kind == "image" {
             adoptBaseSize(b.url)
         }
+        // The Agent's screen holds the chat alone: a target of the
+        // editor's (Continue from Assets, say) takes the editor with it.
+        if screen == .agent && !m.isAgentic { show(.editor) }
     }
 
     /// The box's words left with the target it leaves, and the ones
@@ -7235,7 +7419,7 @@ final class AppModel: TuningHost {
         // Through its end (FL2VA's guide): at the size of the clip it
         // continues, whatever the row says -- its tail lies on the new
         // clip's own frames.
-        if let g = guidedContinuation, let id = assetId(of: g),
+        if let g = throughContinuation, let id = assetId(of: g),
            let c = asset(id: id),
            let f = c.ownFrame ?? c.info.map({
                FrameSizeDTO(w: $0.frame.w, h: $0.frame.h)
@@ -7737,11 +7921,17 @@ final class AppModel: TuningHost {
             req["latents_only"] = latentsOnlyIds
             if let c = r.cont {
                 req["continue"] = c
-                // From the latents it kept, as Continue's menu said.
+                // From the latents it kept, as Continue's menu said --
+                // through its end (Ref2VA's guide, asked for).
                 if promptAttachments.contains(where: {
                     $0.continues && $0.fromLatents
                 }) {
                     req["continue_latents"] = true
+                }
+                if promptAttachments.contains(where: {
+                    $0.continues && $0.through
+                }) {
+                    req["continue_through"] = true
                 }
             }
             req["reference_sound"] = hasSongReference && keepSongSound
@@ -7756,6 +7946,8 @@ final class AppModel: TuningHost {
             req["continue"] = id
             if g.fromLatents { req["continue_latents"] = true }
             if g.cleaned { req["clean_guide"] = true }
+            // ...ending on a picture (FL2VA beside references).
+            if let l = keyframes?.last { req["last"] = assetId(of: l) }
             req["inline"] = inlineAssets
         } else if let k = keyframes {
             // As each looks: its modified copy, rendered by the core. Its
@@ -7769,6 +7961,21 @@ final class AppModel: TuningHost {
             if let f = k.first { req["first"] = assetId(of: f) }
             if let l = k.last { req["last"] = assetId(of: l) }
             req["inline"] = inlineAssets
+        }
+        // FL2VA reads the rest of its pictures as references (Ref2VA-
+        // like), and makes the clip to the row's sound.
+        if !usesReferences {
+            let besides = besideReferences
+            for att in besides + [audioGuideItem].compactMap({ $0 })
+            where assetId(of: att) == nil {
+                flash(String(localized: "Still importing \(att.url.lastPathComponent)…"), level: .warning)
+                return
+            }
+            if !besides.isEmpty {
+                req["references"] = besides.compactMap { assetId(of: $0) }
+                req["inline"] = inlineAssets
+            }
+            if let a = audioGuideItem { req["audio_guide"] = assetId(of: a) }
         }
         // A chosen model reads its keyframes only: the rest is said --
         // but a picture the person said is no keyframe.
@@ -7788,6 +7995,7 @@ final class AppModel: TuningHost {
         }
         began(job: job, kind: .video,
               continues: req["continue"] as? String)
+        warnFirstFrameBesideReferences()
     }
 
     /// A RefMod asset saved as it is (DESIGN §4s): its .safetensors, named
@@ -7881,6 +8089,16 @@ final class AppModel: TuningHost {
     /// A job Start began: the light sweeps once, before its first preview,
     /// and a long prompt shrinks to its three rows (the box's own toggle
     /// grows it again) -- the stage takes the height.
+    /// Gen: a task a stage tool began -- Interpolate, Super Resolution,
+    /// a separation -- ends as Gen's generations do: its tile on the
+    /// stage becomes its result (the same asset), a failed or stopped
+    /// one's goes.
+    func noteGenToolTask(_ job: String, kind: Modality) {
+        var ctx = TaskContext(kind: kind, base: nil)
+        ctx.scratch = true
+        taskContexts[job] = ctx
+    }
+
     private func began(job: String, kind: Modality = .image,
                        continues: String? = nil) {
         markSweep += 1
@@ -7893,6 +8111,12 @@ final class AppModel: TuningHost {
         if genMode {
             var ctx = TaskContext(kind: kind, base: nil)
             ctx.scratch = true
+            // A continuation (Gen's Continue): it lands on the timeline
+            // holding the clip it continues, that timeline in the tray.
+            if let land = genContinuationBegan(guide: continues) {
+                ctx.onto = land.onto
+                ctx.offset = land.offset
+            }
             taskContexts[job] = ctx
             generationBase = nil
             stageAtStart = nil
@@ -9085,9 +9309,12 @@ final class AppModel: TuningHost {
         if let seed = Int64(seedText) { req["seed"] = seed }
         if !refs.isEmpty { req["references"] = refs }
         // A batch (Start's menu): that many pictures, one at the seed and
-        // the rest after it, made together.
-        if startBatch > 1 {
-            req["batch"] = startBatch
+        // the rest after it, made together -- by Start itself too, as the
+        // menu's row says.
+        let batch = startBatch > 1 ? startBatch
+            : offersBatch ? batchCount : 1
+        if batch > 1 {
+            req["batch"] = batch
             req["batch_seeds"] = batchSeeds
             req["batch_mode"] = batchMode
         }
@@ -9098,6 +9325,14 @@ final class AppModel: TuningHost {
             return
         }
         began(job: job)
+        // Start would have split it with the paired Mac: a batch runs
+        // here alone (the core's), said.
+        if batch > 1, startDestination.isEmpty,
+           let pair = startDestinations.first(where: { $0.kind == .split }),
+           pair.ready {
+            flash(String(localized: "A batch of \(String(batch)) runs on this Mac alone: splitting with \(pair.name) takes a batch of 1."),
+                  level: .warning)
+        }
     }
 
     func stop() {
@@ -12519,14 +12754,19 @@ final class AppModel: TuningHost {
     /// copies -- and a new one begins with a new name, an empty prompt,
     /// no result, and the generation settings and adjustments at their
     /// defaults.
+    /// The new one opens where the old one was -- Gen, Edit, View, the
+    /// Atlas, or the screen it was on -- not in Edit.
     func startOver() {
         guard isAnonymous, !isBusy else { return }
-        anonymousAfresh()
+        anonymousAfresh(keepMode: true)
     }
 
     /// The anonymous session deleted and a new one begun (Start Over's,
-    /// New Anonymous Project's once its work has stopped).
-    private func anonymousAfresh() {
+    /// New Anonymous Project's once its work has stopped). `keepMode`:
+    /// the window stays in its mode (Start Over); else the new project
+    /// is shown in the editor, as any new project is.
+    private func anonymousAfresh(keepMode: Bool = false) {
+        let mode = projectMode
         guard let core else { return }
         if let id = projectId { _ = core.discardProject(id) }
         removeSession(shared: !EditorWindows.shared.several)
@@ -12534,7 +12774,24 @@ final class AppModel: TuningHost {
         withAnimation(Self.motion) { resetSession() }
         anonymousName = Self.randomAnonymousName()
         startAnonymousSession()
-        showEditorForNewProject()
+        guard keepMode else {
+            showEditorForNewProject()
+            return
+        }
+        viewOnlyPutAway = nil
+        // The Agent's screen: its target again (the reset put the box
+        // back on pictures) and a tab to talk in.
+        if screen == .agent { enterAgentScreen(kept: agentStage) }
+        switch mode {
+        case "gen":
+            syncGenPlayback()
+        case "atlas":
+            reloadAtlas(force: true)
+        // Edit and View as they were; the Agent's, the trainer's or the
+        // Log's screen too.
+        default:
+            break
+        }
     }
 
     /// File › New Anonymous Project: a new ANONYMOUS session -- private,
@@ -12590,6 +12847,13 @@ final class AppModel: TuningHost {
         leaveAtlas()
         atlas = nil
         atlasRead = nil
+        // Gen's stage, picks and marked-up copy were its media.
+        genMarkupCopy = nil
+        genMarkupSource = nil
+        genStage = []
+        genSelection = []
+        genCompare = false
+        genPlayback.pause()
         // An anonymous session's attachment and export folders go with it.
         sessionPanelFolders = [:]
         // The prompt, with its inline media, and the prompt asset it was.
@@ -13977,6 +14241,27 @@ final class AppModel: TuningHost {
             reloadTasks()
             batchStopped = batchStopped.filter { asset(id: $0) != nil }
             genStage = genStage.filter { asset(id: $0) != nil }
+            // Failed or stopped: a tile left being made, its task gone,
+            // goes -- nothing will replace it.
+            if ev.kind != "job.finished" {
+                withAnimation(Self.motion) {
+                    genStage.removeAll { id in
+                        asset(id: id).map {
+                            !$0.isMade && genTask(of: $0.id) == nil
+                        } ?? true
+                    }
+                    if !canGenCompare { genCompare = false }
+                }
+                genStagePlaceholderSource = genStagePlaceholderSource
+                    .filter { genStage.contains($0.key) }
+            }
+            // A continuation made: on its timeline, and that onto the
+            // stage too.
+            if ev.kind == "job.finished", let onto = ctx.onto,
+               let made = ev.payload["asset"] as? String {
+                genContinuationLanded(made, job: job, onto: onto,
+                                      offset: ctx.offset)
+            }
             // A clip or a sound made: its player, in step with the rest.
             syncGenPlayback()
             return

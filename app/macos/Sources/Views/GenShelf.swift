@@ -395,6 +395,7 @@ struct GenTile: View {
 
     var body: some View {
         card(model.genTask(of: asset.id))
+            .tourTarget("gen.tile.\(asset.id)")
             .onHover { h in
                 withAnimation(.easeOut(duration: 0.12)) { hovering = h }
             }
@@ -690,7 +691,7 @@ struct GenTile: View {
     }
 
     private func load() async {
-        guard asset.head > 0, let core = model.core,
+        guard asset.isMade, let core = model.core,
               let project = model.projectId else { return }
         if asset.kind == "audio", let url = asset.url {
             image = await AudioWaveform.image(url, width: 384, height: 384)

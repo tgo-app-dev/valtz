@@ -126,6 +126,11 @@ struct GuideMedia {
   double                start_s = 0;
   double                duration_s = 0;
   ContentHash           hash = {};
+  // A SOUND alone guides the clip (param "audio_guide", FL2VA): its
+  // soundtrack pinned from the clip's first frame, the picture made to
+  // it -- lips following a voice -- and kept as the clip's sound. No
+  // picture: it lies beside the keyframes and references.
+  bool                  sound_only = false;
   bool kept() const { return !latent.empty(); }
 };
 
@@ -535,6 +540,14 @@ Result<BuiltGraph> build_chat(const JobSpec&);
 // the VAE, conditioning, reference and upscaling stages beside them. A
 // job without it is left as it was, so its graph is the one it always had.
 void untune_stages(const JobSpec& job, Json& graph);
+
+// A MiniMax H3 partition's PARTS outside its folder (ModelRef::parts:
+// its text encoder and VAEs where they are -- downloads of their own,
+// ComfyUI files): each stage that reads them from the model -- by its
+// `hf_dir`, or the model-select it is wired to -- of a folder in
+// `parts_for` given `<part>_dir` (vpipe's minimax-h3-parts/1). Nothing
+// where the parts are the model's own.
+void lay_parts_apart(const JobSpec& job, Json& graph);
 // agent-turn (DESIGN §9b): the conversation so far into vpipe's text-chat
 // as its conversation beat (text-prompt's `value`), the helper loaded and
 // decoding as a chat's; the turn record out of result-sink, the reply as

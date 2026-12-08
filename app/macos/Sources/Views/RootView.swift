@@ -180,6 +180,7 @@ struct RootView: View {
                                 .combined(with: .opacity))
                     } else if model.markupOpen && !model.viewOnly {
                         MarkupBar(model: model)
+                            .tourTarget("markup.bar")
                             .transition(.move(edge: .top)
                                 .combined(with: .opacity))
                     }
@@ -818,6 +819,16 @@ struct ProjectDropDelegate: DropDelegate {
         intake.files.removeAll { model.isStageDrag($0) }
         if DroppedMedia.isStage(pb) || !DroppedMedia.rows(pb).isEmpty {
             intake.files = []
+        }
+        // On Gen, the window is its stage: what is let go beside the
+        // stage's own drop places -- the room around the empty stage's
+        // mark, the margins between items -- goes where a drop on the
+        // stage does, the Scratch Tray and the stage (reported: it went
+        // to the Asset Library, the stage left empty).
+        if model.genMode && model.screen == .editor {
+            AppModel.dropLog.notice("taken on the window, for the Gen stage: \(intake.files.count) file(s), makes \(intake.makes)")
+            model.takeIntoTray(intake, toStage: true)
+            return true
         }
         AppModel.dropLog.notice("taken on the window: \(intake.files.count) file(s), makes \(intake.makes)")
         model.takeIntoAssets(intake, added: true)

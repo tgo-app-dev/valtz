@@ -165,6 +165,10 @@ public:
   // a conversation nearing it is COMPACTED. 0: not known (compacted only
   // once a turn does not fit).
   virtual std::int64_t context_tokens() const { return 0; }
+  // The room its model's REASONING takes before a reply, where it thinks
+  // (the helper's thinking, models::reasoning_room): kept free with the
+  // next turn's reply when compaction reckons. 0: none, or not known.
+  virtual std::int64_t reasoning_tokens() const { return 0; }
   // The conversation is over: what is kept for it let go.
   virtual void close() {}
   // The turn's LIVE SPEED as it goes, where the backend can say (the

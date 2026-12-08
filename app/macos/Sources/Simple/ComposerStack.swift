@@ -1313,7 +1313,9 @@ struct ComposerStack: View {
         if model.usesReferences {
             let name = model.modelName(model.videoReferenceModel)
             let cont = model.promptAttachments.first(where: \.continues)
-            return cont?.fromLatents == true
+            return cont?.through == true
+                ? String(localized: "Continue through its end · \(name)")
+                : cont?.fromLatents == true
                 ? String(localized: "Continue from its latents · \(name)")
                 : cont != nil
                 ? String(localized: "Continue · \(name)")
@@ -2468,7 +2470,9 @@ private struct DrawerSettings: View {
                                 width: selectorWidth > 0 ? selectorWidth : nil)
                     Spacer(minLength: 0)
                     GenerationMemoryButtons(model: model,
-                                            target: model.activeModality)
+                                            target: model.activeModality,
+                                            tour: true)
+                        .tourTarget("gen.memory")
                 }
                 .gridCellColumns(2)
             }

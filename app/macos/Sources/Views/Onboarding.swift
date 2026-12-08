@@ -138,6 +138,10 @@ final class Onboarding {
     @ObservationIgnored private(set) weak var demo: AppModel?
     /// The demo timeline's clip's layer: selected for the scissors' step.
     @ObservationIgnored private(set) var demoClipLayer: String?
+    /// The demo's two pictures in the Scratch Tray: the Gen stage's steps
+    /// -- export, markup, a second picture put on, the compare -- work on
+    /// them.
+    @ObservationIgnored private(set) var demoTrayPictures: [String] = []
     @ObservationIgnored private var window: NSWindow?
     @ObservationIgnored private var poll: Timer?
     @ObservationIgnored private var replay = false
@@ -565,6 +569,15 @@ final class Onboarding {
         m.reloadAssets()
         if let a = m.asset(id: tl) { m.setActive(a) }
         demoClipLayer = clipLayer
+        // Two pictures in the Scratch Tray, as if Gen had made them.
+        var tray: [URL] = []
+        for (i, c) in [(NSColor.systemPurple, NSColor.systemIndigo),
+                       (NSColor.systemRed, NSColor.systemOrange)]
+            .enumerated() {
+            let u = dir.appendingPathComponent("Sample \(i + 4).png")
+            if Self.writeSample(u, c.0, c.1, n: i + 4) { tray.append(u) }
+        }
+        demoTrayPictures = await m.importIntoTray(tray).compactMap { $0 }
         m.setPrompt(String(localized: "A lighthouse on a cliff at dusk, waves breaking below, the beam sweeping through sea mist"))
     }
 
@@ -686,6 +699,7 @@ final class Onboarding {
             w.performClose(nil)
         }
         demo = nil
+        demoTrayPictures = []
         if let back = EditorWindows.shared.models.first(where: {
             !$0.isTourDemo }) {
             back.bringToFront()
@@ -1736,6 +1750,24 @@ enum TourScript {
                          requires: ["tune.open"], wrapUp: restore))
         }
 
+        // The card's MEMORY -- [ M | 1 | 2 | 3 ] at its top right -- after
+        // Tune, whose values it keeps, before the card is left. Shown,
+        // not done: the person's own slots are left as they are.
+        chapter = ("memory", String(localized: "tour.memory",
+                                    defaultValue: "Memory"))
+        // Its own step to open the card: done at once where Tune left
+        // it open; a Tune chapter skipped does not pass this one over.
+        let memoryCard = card()
+        add(TourStep(id: "gen.memory", target: "gen.memory",
+                     text: String(localized: "Memory: three slots of this card's settings for each tab -- the model, Favor and Tune's values, the size, the length, the seed. They are yours, kept across projects and windows."),
+                     action: .demonstrate, requires: [memoryCard]))
+        add(TourStep(id: "gen.memory.store", target: "gen.memory.m",
+                     text: String(localized: "To keep the settings: click M, then a number. M stays dark until you pick one."),
+                     action: .demonstrate, requires: [memoryCard]))
+        add(TourStep(id: "gen.memory.recall", target: "gen.memory.slot",
+                     text: String(localized: "A number puts its settings back in one click; a slot drawn solid holds some, a dim one is empty. With ⌘ held over M it reads MC: MC, then a number, empties that slot."),
+                     action: .demonstrate, requires: [memoryCard]))
+
         // What Gen makes: the Scratch Tray, the Asset Library behind it.
         chapter = ("tray", String(localized: "The Scratch Tray"))
         add(TourStep(id: "gen.tray", target: "gen.tray",
@@ -1751,6 +1783,79 @@ enum TourScript {
                      action: .until { m.genShelf == .tray },
                      requires: ["gen.library"],
                      wrapUp: { m.setGenShelf(.tray) }))
+
+        // Gen's STAGE and its title bar, on the demo's two tray pictures:
+        // Export, Markup and its tools, a second picture put on, the
+        // compare and its modes, then Clear Stage.
+        let pics = Onboarding.shared.demoTrayPictures
+        if pics.count >= 2 {
+            let first = pics[0], second = pics[1]
+            chapter = ("stage", String(localized: "Gen's Stage"))
+            var export = TourStep(
+                id: "gen.export", target: "gen.title.export",
+                text: String(localized: "A picture from the tray is on the stage. Export writes what is on the stage to files -- each picture, clip or sound."),
+                action: .demonstrate, requires: ["gen.screen"])
+            // The first picture alone on the stage.
+            export.enter = {
+                guard m.genStage != [first] else { return }
+                m.clearGenStage()
+                m.sendToGenStage(first)
+            }
+            add(export)
+            let markupOff: @MainActor () -> Void = {
+                if m.genMarkupCopy != nil { m.endGenMarkup() }
+            }
+            add(TourStep(id: "gen.markup", target: "gen.title.markup",
+                         text: String(localized: "Markup draws on a copy of the picture on the stage; the original is kept. Click Markup."),
+                         action: .until { m.genMarkupCopy != nil },
+                         requires: ["gen.screen"]))
+            add(TourStep(id: "gen.markup.tools", target: "markup.bar",
+                         text: String(localized: "The markup tools: select, brush and eraser, lines and shapes, the pen, text, the eyedropper, colours and effects. What you draw goes on the copy."),
+                         action: .demonstrate, requires: ["gen.markup"]))
+            add(TourStep(id: "gen.markup.done", target: "gen.title.markup",
+                         text: String(localized: "Click Markup again when you are done: the marked-up copy goes to the Scratch Tray. Nothing drawn, no copy."),
+                         action: .until { m.genMarkupCopy == nil },
+                         requires: ["gen.markup"], wrapUp: markupOff))
+            add(TourStep(id: "gen.stage.add", target: "gen.tile.\(second)",
+                         text: String(localized: "Put a second picture on the stage beside it: double-click it in the tray, or click the eye on it."),
+                         action: .until { m.genStage.contains(second) },
+                         requires: ["gen.screen"],
+                         wrapUp: {
+                             markupOff()
+                             if !m.genStage.contains(second) {
+                                 m.sendToGenStage(second)
+                             }
+                         }))
+            let compareOff: @MainActor () -> Void = {
+                if m.genCompare { m.toggleGenCompare() }
+            }
+            var compare = TourStep(
+                id: "gen.compare", target: "gen.title.compare",
+                text: String(localized: "Compare: two pictures alone on the stage, laid over each other. Click Compare."),
+                action: .until { m.genCompare }, requires: ["gen.screen"])
+            // The two on the stage, the step before skipped or not.
+            compare.enter = {
+                if m.genMarkupCopy != nil { m.endGenMarkup() }
+                if !m.genStage.contains(second) { m.sendToGenStage(second) }
+            }
+            add(compare)
+            add(TourStep(id: "gen.compare.tools", target: "gen.compare.bar",
+                         text: String(localized: "The compare's modes: A or B alone, side by side, one over the other, a wipe to drag across -- either way, its line shown or hidden -- and the difference. A and B swap places too."),
+                         action: .demonstrate, requires: ["gen.compare"]))
+            add(TourStep(id: "gen.compare.off", target: "gen.title.compare",
+                         text: String(localized: "Click Compare again to turn it off: the two pictures side by side again."),
+                         action: .until { !m.genCompare },
+                         requires: ["gen.compare"], wrapUp: compareOff))
+            add(TourStep(id: "gen.stage.clear", target: "gen.title.clear",
+                         text: String(localized: "Clear Stage takes everything off the stage. Nothing is deleted: the tray keeps it."),
+                         action: .until { m.genStage.isEmpty },
+                         requires: ["gen.screen"],
+                         wrapUp: {
+                             markupOff()
+                             compareOff()
+                             m.clearGenStage()
+                         }))
+        }
 
         // C. EDIT: the project itself -- the same prompt and settings,
         // what is made going into it.

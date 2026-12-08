@@ -18,7 +18,8 @@ namespace valtz::models {
 
 namespace {
 
-enum class Kind { Bool, Int, Real, List, Choice };
+// Sigmas: a schedule AS RUN, written "1,0.9,...,0" -- "" for none.
+enum class Kind { Bool, Int, Real, List, Choice, Sigmas };
 
 // The most GPU cores a Mac without matrix cores has for Fast and Med to
 // lend the Neural Engine a share: past it, the GPU alone keeps up.
@@ -72,6 +73,7 @@ kind_name(Kind k)
   case Kind::Real: return "real";
   case Kind::List: return "list";
   case Kind::Choice: return "choice";
+  case Kind::Sigmas: return "sigmas";
   }
   return "bool";
 }
@@ -418,7 +420,8 @@ declared_offers(const Json& vp, const TuningContext& ctx,
     "i8_gemm_tier", "vae_i8_gemm",
     "vae_i8_gemm_tier", "ane_ffn", "ane_qkv", "ane_int8", "ane_int8_tier",
     "motion_cache", "video_shift", "audio_shift", "shift", "turbo",
-    "fast_decoder", "refine_start", "preview"};
+    "fast_decoder", "refine_start", "preview", "sampler", "sigmas",
+    "video_sigmas", "audio_sigmas"};
   for (const auto& d : jget(vp, "options", Json::array())) {
     const auto key = jget<std::string>(d, "key", "");
     const auto type = jget<std::string>(d, "type", "bool");
@@ -1154,6 +1157,58 @@ offers(const ModelEntry& m, const TuningContext& ctx,
                          : jget(sched, "shift", 1.15);
     out.push_back(std::move(s));
   }
+  // The schedule AS RUN -- ComfyUI's SIGMAS: the noise level at each step,
+  // falling to 0 -- in place of the grid the steps and the shift make,
+  // where vpipe takes one (catalog `engine.vpipe.sigmas`): "scheduler", a
+  // picture's on scheduler-select (Krea 2, FLUX.2 klein, Qwen-Image 2.1,
+  // Z-Image), its shift then unused; "config", MiniMax H3's on its model
+  // config -- the video's and, apart, the audio's, each in place of its
+  // shift's grid (the audio given none follows the video's through the
+  // two shifts). Its count less one is the step count. "" for none.
+  if (const auto where = jget<std::string>(vp, "sigmas", "");
+      !sound && !upscale && (where == "scheduler" || where == "config")) {
+    const bool h3 = where == "config";
+    for (const char* key : h3 ? std::vector<const char*>{"video_sigmas",
+                                                         "audio_sigmas"}
+                              : std::vector<const char*>{"sigmas"}) {
+      Offer o{key, Kind::Sigmas, 0.0, 1.0, 0.0};
+      o.preset = "";
+      out.push_back(std::move(o));
+    }
+  }
+  // The SAMPLER -- the integrator that turns each step's prediction into
+  // the next latent -- where vpipe's generating stage runs more than one
+  // for the family (catalog `engine.vpipe.samplers`, the methods
+  // `diffusion-sampler-select` names): Auto first, the model's own
+  // (Euler; Pika H3 Flex's re-noising contract), no stage in the graph.
+  // MiniMax H3 steps by its own scheduler -- Euler, re-noising (`dmd`),
+  // res_multistep -- and a flow-map adapter there (HyperFlow, HyperFlow
+  // H3 Flash) jumps by its map, Euler alone; pi-H3's contract and
+  // TaoMate's method run their own steps: what they would ignore is
+  // withheld.
+  if (const Json listed = jget(vp, "samplers", Json::array());
+      !sound && !upscale && listed.is_array() && !listed.empty()) {
+    Offer o{"sampler", Kind::Choice};
+    o.choices = Json::array({"auto"});
+    for (const auto& c : listed) {
+      if (c.is_string() && snake(c.get<std::string>()) && c != "auto") {
+        o.choices.push_back(c);
+      }
+    }
+    o.preset = "auto";
+    if (jget<std::string>(vp, "config_stage", "") ==
+        "minimax-h3-model-config") {
+      Json all = o.choices;
+      all.erase(all.begin());
+      Json jumps = Json::array();
+      for (const auto& c : all) {
+        if (c != "euler") { jumps.push_back(c); }
+      }
+      o.withheld = {{"hyperflow", jumps}, {"hyperflow_flash", jumps},
+                    {"pi_h3", all}, {"taomate", all}};
+    }
+    out.push_back(std::move(o));
+  }
   // A refiner's FAST DECODER (Open-H3-Regenerate-2K's StreamRender-H3
   // decoder, DESIGN §4q; lossy): offered once its download is here.
   if (upscale && jget(vp, "regenerate", Json()).is_object()) {
@@ -1317,6 +1372,88 @@ schedule_of(const Offer& o, const std::string& text)
 }
 
 // `v` as `o` takes it, held to its range; null when it is not one.
+// A schedule AS RUN as the panel or a recipe gives it -- a string of
+// numbers between commas, spaces or [ ] (ComfyUI's SIGMAS pasted), or an
+// array -- written back "1,0.9,0.5,0"; "" (none) for an empty one. Null
+// when it is not a schedule: not numbers, not strictly falling, no step,
+// not starting at exactly 1 or not ending at exactly 0. As vpipe reads
+// one (sigmas-as-run/1): a list that stops above 0 is a partial denoise
+// in ComfyUI, and one that starts below 1 needs a latent to start from;
+// every picture and clip here starts from noise, so neither is
+// completed -- both refused.
+Json
+sigmas_of(const Json& v)
+{
+  std::vector<double> s;
+  if (v.is_string()) {
+    std::string t = v.get<std::string>();
+    for (char& c : t) {
+      if (c == '[' || c == ']' || c == ',' || c == ';' || c == '\t' ||
+          c == '\n') {
+        c = ' ';
+      }
+    }
+    std::size_t at = 0;
+    while (at < t.size()) {
+      while (at < t.size() && t[at] == ' ') { ++at; }
+      if (at >= t.size()) { break; }
+      std::size_t end = t.find(' ', at);
+      if (end == std::string::npos) { end = t.size(); }
+      const std::string tok = t.substr(at, end - at);
+      char* rest = nullptr;
+      const double d = std::strtod(tok.c_str(), &rest);
+      if (!rest || *rest != '\0' || !std::isfinite(d)) {
+        return Json();
+      }
+      s.push_back(d);
+      at = end;
+    }
+  } else if (v.is_array()) {
+    for (const auto& e : v) {
+      if (!e.is_number()) {
+        return Json();
+      }
+      s.push_back(e.get<double>());
+    }
+  } else {
+    return Json();
+  }
+  if (s.empty()) {
+    return "";
+  }
+  if (s.size() < 2 || s.front() != 1.0 || s.back() != 0.0) {
+    return Json();
+  }
+  for (std::size_t i = 1; i < s.size(); ++i) {
+    if (!(s[i] < s[i - 1]) || s[i] < 0.0) {
+      return Json();
+    }
+  }
+  std::string out;
+  for (const double d : s) {
+    char buf[32];
+    std::snprintf(buf, sizeof buf, "%.6g", d);
+    out += (out.empty() ? "" : ",") + std::string(buf);
+  }
+  return out;
+}
+
+// The schedules as run, in the order the step count is read off them.
+constexpr const char* kSigmaKeys[] = {"video_sigmas", "audio_sigmas",
+                                      "sigmas"};
+
+// How many steps a settled schedule as run makes: its sigmas less one;
+// 0 for none.
+int
+sigma_steps(const Json& v)
+{
+  if (!v.is_string() || v.get<std::string>().empty()) {
+    return 0;
+  }
+  const auto& s = v.get_ref<const std::string&>();
+  return static_cast<int>(std::count(s.begin(), s.end(), ','));
+}
+
 Json
 coerce(const Offer& o, const Json& v)
 {
@@ -1355,6 +1492,8 @@ coerce(const Offer& o, const Json& v)
       }
     }
     return Json();
+  case Kind::Sigmas:
+    return sigmas_of(v);
   }
   return Json();
 }
@@ -1581,6 +1720,24 @@ settle(const std::vector<Offer>& offered, const Json& overrides)
       values[o.key] = *v;
     }
   }
+  // A schedule AS RUN: TaoMate's method runs its own grid (vpipe reads no
+  // sigmas beside it), so it takes none; else its count sets the steps --
+  // the video's, else the audio's, else a picture's -- over any switch
+  // that fixed them (vpipe's sigmas win over a flow map's grid too).
+  if (jget(values, "taomate", false) && !jget(values, "taomate_lora", false)) {
+    for (const char* k : {"video_sigmas", "audio_sigmas"}) {
+      if (values.contains(k)) {
+        values[k] = "";
+      }
+    }
+  }
+  for (const char* k : kSigmaKeys) {
+    if (const int n = sigma_steps(jget(values, k, Json()));
+        n > 0 && values.contains("steps")) {
+      values["steps"] = n;
+      break;
+    }
+  }
   return values;
 }
 
@@ -1593,6 +1750,21 @@ set_by(const std::vector<Offer>& offered, const Json& values)
   for (const auto& o : offered) {
     if (followed(o, offered, values) != nullptr) {
       out[o.key] = o.follows;
+    }
+  }
+  // A schedule as run sets its shift's place -- the shift unused -- and
+  // the step count.
+  for (const auto& [sig, shift] :
+       {std::pair{"sigmas", "shift"}, std::pair{"video_sigmas", "video_shift"},
+        std::pair{"audio_sigmas", "audio_shift"}}) {
+    if (sigma_steps(jget(values, sig, Json())) > 0 && values.contains(shift)) {
+      out[shift] = sig;
+    }
+  }
+  for (const char* k : kSigmaKeys) {
+    if (sigma_steps(jget(values, k, Json())) > 0 && values.contains("steps")) {
+      out["steps"] = k;
+      break;
     }
   }
   return out;
@@ -1711,7 +1883,13 @@ missing_loras(const ModelEntry& m, const TuningContext& ctx,
   const bool flash = overrides.is_object() &&
                      jget(overrides, "hyperflow_flash", false) &&
                      ctx.flash_installed;
-  if (taomate || pika || flash) {
+  // HyperFlow's adapter, Custom's: in the Turbo LoRA's slot, which it
+  // turns off (settle_loras) -- nothing of the preset's to download.
+  const bool hyperflow = overrides.is_object() &&
+                         jget(overrides, "hyperflow", false) &&
+                         jget(vp, "hyperflow", Json()).is_object() &&
+                         ctx.hyperflow_installed;
+  if (taomate || pika || flash || hyperflow) {
     return Json::array();
   }
   return pick_turbo(m, ctx, preference).missing;

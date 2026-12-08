@@ -161,13 +161,18 @@ struct SimpleView: View {
                                     model: model,
                                     targeted: $genMarkTargeted))
                     if model.genMode {
-                        Text("Drag pictures, clips and sounds here from the Scratch Tray or the Asset Library — or double-click one")
+                        Text("Drag pictures, clips and sounds here from the Scratch Tray, the Asset Library or the Finder — or double-click one")
                             .font(.callout)
                             .foregroundStyle(genMarkTargeted
                                              ? Color.accentColor
                                              : Color.secondary)
                             .multilineTextAlignment(.center)
                             .frame(maxWidth: 320)
+                            .contentShape(Rectangle())
+                            .onDrop(of: DroppedMedia.dropTypes,
+                                    delegate: GenStageDrop(
+                                        model: model,
+                                        targeted: $genMarkTargeted))
                             .padding(.bottom, 20)
                             .transition(.opacity)
                     }
@@ -1211,13 +1216,32 @@ private struct ClipBar: View {
         .transition(.opacity.combined(with: .scale(scale: 0.95)))
     }
 
-    /// The guide's lengths: what was asked, and under it what the model
-    /// takes ("2.3 s · 56 frames"). A clip that kept its latents: first
-    /// what they carry -- through its end (FL2VA), its last seconds
-    /// (Ref2VA) -- then its last seconds read as a reference.
+    /// Continue's menu (ContinueMenu), under the button.
     private func openMenu() {
         let o = options()
         guard !o.isEmpty else { return }
+        let menu = ContinueMenu.make(o, referenceModel: referenceModel,
+                                     continueClip: continueClip)
+        ClipBarMenu.opened = menu
+        if let v = anchor.view, v.window != nil {
+            menu.popUp(positioning: nil,
+                       at: NSPoint(x: 0, y: v.isFlipped ? v.bounds.maxY + 6
+                                                        : -6),
+                       in: v)
+        }
+    }
+}
+
+/// Continue's menu (DESIGN §4e), as the editor's row under a clip and
+/// Gen's tool row open it: the guide's lengths -- what was asked, and
+/// under it what the model takes ("2.3 s · 56 frames"); a clip that kept
+/// its latents first what they carry -- through its end (FL2VA), its
+/// last seconds (Ref2VA) -- then its last seconds read as a reference.
+@MainActor
+enum ContinueMenu {
+    static func make(_ o: AppModel.ContinueOptions, referenceModel: String,
+                     continueClip: @escaping (Int, AppModel.ContinueMethod)
+                         -> Void) -> NSMenu {
         let menu = NSMenu()
         func head(_ title: String) {
             let item = NSMenuItem(title: title, action: nil,
@@ -1255,15 +1279,18 @@ private struct ClipBar: View {
                 item.subtitle = String(localized: "\(n) frames redone · \(t.model)")
                 menu.addItem(item)
                 // ...its guide cleaned: each redone frame restored by an
-                // image edit, a chain's noise fading out over them.
-                let clean = MenuAction.item(
-                    String(localized: "Through Its End, Cleaned"),
-                    symbol: "sparkles") { [continueClip] in
-                    continueClip(0, .cleaned)
+                // image edit, a chain's noise fading out over them --
+                // where the model's guide can be (FL2VA's).
+                if t.cleans {
+                    let clean = MenuAction.item(
+                        String(localized: "Through Its End, Cleaned"),
+                        symbol: "sparkles") { [continueClip] in
+                        continueClip(0, .cleaned)
+                    }
+                    clean.subtitle = String(localized: "\(n) frames restored, the noise fading out · slower")
+                    clean.toolTip = String(localized: "Each of the frames redone is restored by an image edit, its own tones kept, and they are shown in place of the clip's last frames, the noise built up over continuations fading out. Its sound carries on as before.")
+                    menu.addItem(clean)
                 }
-                clean.subtitle = String(localized: "\(n) frames restored, the noise fading out · slower")
-                clean.toolTip = String(localized: "Each of the frames redone is restored by an image edit, its own tones kept, and they are shown in place of the clip's last frames, the noise built up over continuations fading out. Its sound carries on as before.")
-                menu.addItem(clean)
             }
             lengths(o.latentGuides, .latents, named: true)
         }
@@ -1277,13 +1304,7 @@ private struct ClipBar: View {
                 lengths(o.guides, .reference, named: false)
             }
         }
-        ClipBarMenu.opened = menu
-        if let v = anchor.view, v.window != nil {
-            menu.popUp(positioning: nil,
-                       at: NSPoint(x: 0, y: v.isFlipped ? v.bounds.maxY + 6
-                                                        : -6),
-                       in: v)
-        }
+        return menu
     }
 }
 
@@ -1354,18 +1375,24 @@ struct TransportButtons: View {
     let muted: Bool
     let sound: Bool
     let events: Bool
+    /// Five alone -- |< ◁| ▶ |▷ >| -- no mute (the sound as it was left)
+    /// and no fast wind: Gen's crop row beside it.
+    var compact = false
     let act: Actions
 
     var body: some View {
         HStack(spacing: 10) {
             // The player's sound, off or on: what plays heard or not, its
             // layers' own volumes as they are.
-            TitleBarButton(
-                symbol: muted ? "speaker.slash.fill" : "speaker.wave.2.fill",
-                title: muted ? "Unmute" : "Mute",
-                help: muted ? "Turn the sound on" : "Turn the sound off",
-                on: muted, action: act.mute)
-                .titleBarCapsule()
+            if !compact {
+                TitleBarButton(
+                    symbol: muted ? "speaker.slash.fill"
+                                  : "speaker.wave.2.fill",
+                    title: muted ? "Unmute" : "Mute",
+                    help: muted ? "Turn the sound on" : "Turn the sound off",
+                    on: muted, action: act.mute)
+                    .titleBarCapsule()
+            }
             buttons.titleBarCapsule()
         }
     }
@@ -1380,9 +1407,11 @@ struct TransportButtons: View {
                     : "Go to the start",
                 action: act.previous)
                 .shortcutHint("⌘←")
-            TitleBarButton(symbol: "backward.fill", title: "Fast Rewind",
-                           help: "Fast rewind", on: r < -1,
-                           action: act.rewind)
+            if !compact {
+                TitleBarButton(symbol: "backward.fill", title: "Fast Rewind",
+                               help: "Fast rewind", on: r < -1,
+                               action: act.rewind)
+            }
             TitleBarButton(
                 symbol: "backward.frame.fill", title: "Step Back",
                 help: sound ? "Back 10 ms (with ⌥, 1 ms)" : "Back one frame",
@@ -1399,9 +1428,11 @@ struct TransportButtons: View {
                 help: sound ? "On 10 ms (with ⌥, 1 ms)" : "On one frame",
                 action: act.stepForward)
                 .shortcutHint("→")
-            TitleBarButton(symbol: "forward.fill", title: "Fast Forward",
-                           help: "Fast forward", on: r > 1,
-                           action: act.forward)
+            if !compact {
+                TitleBarButton(symbol: "forward.fill", title: "Fast Forward",
+                               help: "Fast forward", on: r > 1,
+                               action: act.forward)
+            }
             TitleBarButton(
                 symbol: "forward.end.fill", title: "Next Event",
                 help: events

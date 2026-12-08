@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <regex>
 #include <cstdio>
 #include <format>
 #include <map>
@@ -126,8 +127,141 @@ intent_from_str(std::string_view s)
   return Intent::Unknown;
 }
 
+namespace {
+
+// A reply's JSON as a helper breaks it, mended where the break is plain
+// (2026-12-08, reported: Qwen4 35B-A3B thinking at "low" wrote one H3
+// clip in five so, and the Enhance failed):
+//  - a KEY FOLDED INTO THE VALUE before it -- `"...the end.\n\n
+//    non_diegetic_music": "Sustained..."`: the guide's text form written
+//    inside the JSON -- a string followed by `:` where an object wants
+//    `,` or `}`; split at the string's last line break, its words after
+//    it the key;
+//  - a key left BARE after a value -- `"...the camera.\n\n"title":
+//    "Fox at Dawn"`: its opening quote taken as the value's end, no
+//    comma -- a value followed by a word, then `":`;
+//  - a quote INSIDE a string unescaped -- `title: "Fox at Dawn""` --
+//    one no `,` `}` `]` or `:` follows: escaped;
+//  - a raw line break or tab inside a string: escaped.
+// Nothing else is guessed at.
+std::string
+mended_json(std::string_view s)
+{
+  std::string out;
+  out.reserve(s.size() + 16);
+  bool in_str = false, esc = false;
+  std::size_t str_at = 0;  // where the open string's text starts in out
+  for (std::size_t i = 0; i < s.size(); ++i) {
+    const char c = s[i];
+    if (in_str) {
+      if (esc) {
+        esc = false;
+        out += c;
+      } else if (c == '\\') {
+        esc = true;
+        out += c;
+      } else if (c == '"') {
+        in_str = false;
+        // What follows: a `:` after a string that is no key -- a key
+        // folded into a value -- where the text before it in its object
+        // ends in a value, not `{` or `,`.
+        std::size_t k = i + 1;
+        while (k < s.size() && std::isspace(static_cast<unsigned char>(
+                                   s[k]))) {
+          ++k;
+        }
+        std::size_t b = str_at > 0 ? str_at - 1 : 0;  // the opening quote
+        std::size_t p = b;
+        while (p > 0 && std::isspace(static_cast<unsigned char>(
+                            out[p - 1]))) {
+          --p;
+        }
+        const bool value = p > 0 && out[p - 1] == ':';
+        if (k < s.size() && s[k] == ':' && value) {
+          const std::string text = out.substr(str_at);
+          // Its last line break, escaped ("\n") or not.
+          std::size_t cut = text.rfind("\\n");
+          std::size_t skip = 2;
+          if (const auto raw = text.rfind('\n');
+              raw != std::string::npos &&
+              (cut == std::string::npos || raw > cut)) {
+            cut = raw;
+            skip = 1;
+          }
+          if (cut != std::string::npos) {
+            std::string key = text.substr(cut + skip);
+            std::string body = text.substr(0, cut);
+            // The run of breaks before it, all of it.
+            while (body.ends_with("\\n") || body.ends_with('\n')) {
+              body.resize(body.size() - (body.ends_with('\n') ? 1 : 2));
+            }
+            const auto kt = key.find_first_not_of(" \t");
+            key = kt == std::string::npos ? std::string() : key.substr(kt);
+            if (!key.empty() &&
+                key.find_first_of("\"\\") == std::string::npos) {
+              out.resize(str_at);
+              out += body + "\", \"" + key + "\"";
+              continue;
+            }
+          }
+        }
+        // A bare key after it: `title": ...` -- the value's trailing
+        // breaks dropped, a comma and its opening quote put in.
+        if (value && k < s.size() &&
+            (std::isalpha(static_cast<unsigned char>(s[k])) ||
+             s[k] == '_')) {
+          std::size_t e = k;
+          while (e < s.size() &&
+                 (std::isalnum(static_cast<unsigned char>(s[e])) ||
+                  s[e] == '_')) {
+            ++e;
+          }
+          std::size_t q = e < s.size() && s[e] == '"' ? e + 1 : 0;
+          while (q > 0 && q < s.size() &&
+                 std::isspace(static_cast<unsigned char>(s[q]))) {
+            ++q;
+          }
+          if (q > 0 && q < s.size() && s[q] == ':') {
+            while (out.ends_with("\\n")) {
+              out.resize(out.size() - 2);
+            }
+            out += "\", \"";
+            in_str = true;
+            str_at = out.size();
+            i = k - 1;
+            continue;
+          }
+        }
+        // A quote inside it: what follows is no structure.
+        if (k < s.size() && s[k] != ',' && s[k] != '}' && s[k] != ']' &&
+            s[k] != ':') {
+          out += "\\\"";
+          in_str = true;
+          continue;
+        }
+        out += c;
+      } else if (c == '\n') {
+        out += "\\n";
+      } else if (c == '\r') {
+        out += "\\r";
+      } else if (c == '\t') {
+        out += "\\t";
+      } else {
+        out += c;
+      }
+      continue;
+    }
+    out += c;
+    if (c == '"') {
+      in_str = true;
+      str_at = out.size();
+    }
+  }
+  return out;
+}
+
 Result<Json>
-extract_json_object(std::string_view s)
+first_json_object(std::string_view s)
 {
   for (std::size_t start = s.find('{'); start != std::string_view::npos;
        start = s.find('{', start + 1)) {
@@ -161,6 +295,29 @@ extract_json_object(std::string_view s)
     }
   }
   return make_error(Code::Corrupt, "reply contained no JSON object");
+}
+
+}
+
+Result<Json>
+extract_json_object(std::string_view s)
+{
+  if (auto j = first_json_object(s); j.ok()) {
+    return j;
+  }
+  // As written it reads as none: mended, where the break is plain.
+  if (auto j = first_json_object(mended_json(s)); j.ok()) {
+    return j;
+  }
+  // A key's QUOTES ESCAPED as if inside the value before it --
+  // `the end.\n\n\"title\": \"Fox at Dawn\"}` (one in thirty, the same
+  // helper): the value never closes. After its line breaks, a key so
+  // written made one again, and the object's closing quote too.
+  static const std::regex key(R"(((?:\\n)+)\\"([A-Za-z_]+)\\":\s*\\")");
+  static const std::regex end(R"(\\"\s*\}\s*$)");
+  std::string t = std::regex_replace(std::string(s), key, "\", \"$2\": \"");
+  t = std::regex_replace(t, end, "\"}");
+  return first_json_object(mended_json(t));
 }
 
 std::string
@@ -1351,6 +1508,13 @@ split_sections(std::string_view text, std::string& head)
         break;
       }
     }
+    // The reply's title written among them ("title: ..."): no
+    // section's words, it ends the one open.
+    if (!opened && t.starts_with("title") &&
+        trimmed(t.substr(5)).starts_with(':')) {
+      into = &found["title"];
+      continue;
+    }
     if (!opened) {
       if (!into->empty()) {
         *into += '\n';
@@ -2167,6 +2331,53 @@ skip_value(std::string_view s, std::size_t& i)
 
 }  // namespace
 
+ReplyRoom
+reply_room(int answer, int reasoning, std::int64_t context,
+           std::int64_t prompt)
+{
+  // The template's own tokens, a K/V page's rounding and the estimate's
+  // slack.
+  constexpr std::int64_t kMargin = 512;
+  answer = std::max(0, answer);
+  reasoning = std::max(0, reasoning);
+  ReplyRoom r{answer, reasoning, true};
+  if (context <= 0) {
+    return r;
+  }
+  const std::int64_t room = context - std::max<std::int64_t>(0, prompt) -
+                            kMargin;
+  if (static_cast<std::int64_t>(answer) + reasoning <= room) {
+    return r;
+  }
+  const int least = std::min(answer, std::max(256, answer / 2));
+  if (room < least) {
+    r.answer = static_cast<int>(std::max<std::int64_t>(0, room));
+    r.reasoning = 0;
+    r.fits = false;
+    return r;
+  }
+  const auto a = static_cast<std::int64_t>(
+      static_cast<double>(room) * answer / (answer + reasoning));
+  r.answer = static_cast<int>(std::max<std::int64_t>(least, a));
+  r.reasoning = static_cast<int>(room - r.answer);
+  return r;
+}
+
+std::int64_t
+prompt_tokens(std::string_view text, int pictures)
+{
+  std::int64_t ascii = 0, other = 0;
+  for (const char ch : text) {
+    const auto b = static_cast<unsigned char>(ch);
+    if (b < 0x80) {
+      ++ascii;
+    } else if ((b & 0xC0) != 0x80) {
+      ++other;  // a character's lead byte
+    }
+  }
+  return (ascii + 3) / 4 + other + 1600LL * pictures + 64;
+}
+
 std::string
 outside_thinking(std::string_view r)
 {
@@ -2190,6 +2401,17 @@ outside_thinking(std::string_view r)
     i = e + kThinkEnd.size();
   }
   return out;
+}
+
+std::string
+open_thinking(std::string_view r)
+{
+  const std::size_t s = r.rfind(kThinkStart);
+  if (s == std::string_view::npos ||
+      r.find(kThinkEnd, s) != std::string_view::npos) {
+    return {};
+  }
+  return std::string(r.substr(s + kThinkStart.size()));
 }
 
 std::string

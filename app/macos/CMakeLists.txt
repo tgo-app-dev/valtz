@@ -160,7 +160,10 @@ set(VALTZ_APP_SOURCES
   Sources/Viewer/GPUPicture.swift
   Sources/Viewer/StackCompositor.swift
   Sources/Viewer/AudioWaveform.swift
+  Sources/Viewer/GenCrop.swift
   Sources/Viewer/GenStage.swift
+  Sources/Viewer/GenTrim.swift
+  Sources/Viewer/GenContinue.swift
   Sources/Viewer/MotionViews.swift
   Sources/Viewer/ClipZoom.swift
   Sources/Viewer/ClipMarkup.swift

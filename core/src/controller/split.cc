@@ -563,6 +563,22 @@ Controller::split_plan_(const project::Recipe& r, const engine::ModelRef& ref,
   if (pi && std::ranges::find(families, "h3-pi") == families.end()) {
     return no(msg::kSplitPiH3);
   }
+  // Custom's Sigmas (a picture's scheduler-select `sigmas`, H3's video
+  // and audio sigmas, the 2K refine's own tuning too): a vpipe without
+  // sigmas-as-run/1 takes the keys as no error and runs another grid --
+  // another count puts the ranks' exchanges out of step, the same count
+  // runs other timesteps, failing nowhere. Both Macs read them, or the
+  // clip is made whole (the member's checked below).
+  bool sigmas = false;
+  for (const Json* tt : {&t, &rt}) {
+    for (const char* k : {"sigmas", "video_sigmas", "audio_sigmas"}) {
+      sigmas = sigmas || !jget<std::string>(*tt, k, "").empty();
+    }
+  }
+  if (sigmas &&
+      std::ranges::find(families, "sigmas-as-run") == families.end()) {
+    return no(msg::kSplitSigmas);
+  }
   const bool taomate_streams =
       jget(t, "taomate", false) && !jget(t, "taomate_lora", false);
   if (jget(t, "vdn", false) || taomate_streams || !ref.branch.empty() ||
@@ -623,6 +639,10 @@ Controller::split_plan_(const project::Recipe& r, const engine::ModelRef& ref,
   }
   if (flash && !in_list(jget(self, "split_families", Json()), "h3-flash")) {
     return no(msg::kSplitFlash);
+  }
+  if (sigmas &&
+      !in_list(jget(self, "split_families", Json()), "sigmas-as-run")) {
+    return no(msg::kSplitSigmas);
   }
   // (a member before compressed_in_use says nothing: its own vpipe
   // refuses the rank instead -- and lists no packs family)
@@ -1126,6 +1146,9 @@ Controller::serve_train_rank_(const fleet::Offer& o, const std::string& from,
   spec.model.id = m->id;
   fit_parts_(*m);
   spec.model.dir = info.path();
+  if (auto st = parts_apart_(*m, info, spec.model); !st.ok()) {
+    return st;
+  }
   spec.output_dir = state;
   spec.params = {{"train_follower", true},
                  {"shape", jget<std::string>(o.params, "shape", "")},

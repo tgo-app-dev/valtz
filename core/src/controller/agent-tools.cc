@@ -4450,12 +4450,27 @@ Controller::AgentHost::tools()
                                           "be guided by them; on by "
                                           "default on a timeline")},
                  {"first", str("a picture's id the shot opens on, its "
-                               "first frame (not with continues or "
-                               "references)")},
+                               "first frame (not with continues). Beside "
+                               "picture `references` (FL2VA) it keeps its "
+                               "subject but may lose its scene: to open "
+                               "on it exactly WITH references, make a "
+                               "shot from `first` alone, then one that "
+                               "`continues` it with the `references`")},
                  {"last", str("a picture's id the shot ENDS on, its "
                               "last frame: after first, or alone -- the "
-                              "shot leads up to it (not with continues "
-                              "or references)")},
+                              "shot leads up to it. Beside picture "
+                              "`references`, and in a shot that "
+                              "`continues` (FL2VA), it holds too")},
+                 {"audio_guide", str("a sound's id the shot is MADE TO: "
+                                     "its picture follows it -- lip sync "
+                                     "for a voice, motion to music -- and "
+                                     "it is the shot's own sound (MiniMax "
+                                     "H3 FL2VA). Give who speaks as "
+                                     "`first` (a portrait to open on) or "
+                                     "as picture `references`; describe "
+                                     "them speaking or singing; no "
+                                     "soundscape of other voices. Not "
+                                     "with continues")},
                  {"references", picture_ids},
                  {"start", num("where it lands, timeline seconds; omitted "
                                "(best): after the shots before it. A shot "
@@ -6379,7 +6394,8 @@ Controller::AgentHost::t_get_project(Session& s, Step&, const Json&,
   watch = watch && _c.engine_runs_(models::Capability::VideoSummary);
   // Shots (generate_video): a clip from words or a picture, and one
   // carried on from another.
-  bool video = false, carry = false, ends = false;
+  bool video = false, carry = false, ends = false, beside = false,
+       to_sound = false;
   for (const auto& pick : _c.auto_models()) {
     if (pick.modality != "video" || pick.chosen.empty()) {
       continue;
@@ -6390,6 +6406,15 @@ Controller::AgentHost::t_get_project(Session& s, Step&, const Json&,
     video = video || makes;
     ends = ends || (makes && jget(jget(m->engine, "vpipe", Json::object()),
                                   "last_frame", false));
+    // FL2VA: pictures read beside its frames and guide (where vpipe lays
+    // them so), and a shot made to a sound.
+    const Json mvp = jget(m->engine, "vpipe", Json::object());
+    beside = beside ||
+             (makes &&
+              jget(jget(mvp, "references", Json::object()), "with_keyframes",
+                   false) &&
+              _c._engine && _c._engine->keyframes_with_references());
+    to_sound = to_sound || (makes && jget(mvp, "audio_guide", false));
     carry = carry || (pick.op == "edit" && m &&
                       _c.runs_soon(*m, "video", "edit"));
   }
@@ -6429,6 +6454,8 @@ Controller::AgentHost::t_get_project(Session& s, Step&, const Json&,
                                   ready["upscale/video"]},
               {"can_make_shots", video},
               {"can_end_shots_on_pictures", ends},
+              {"can_draw_on_pictures_beside_frames", beside},
+              {"can_make_shots_to_a_sound", to_sound},
               {"can_continue_shots", carry},
               {"can_make_high_res_shots", high},
               {"can_perform_scripts", scripts},
@@ -13294,7 +13321,9 @@ Controller::AgentHost::t_generate_video(Session& s, Step& step,
     if (a.kind != kind) {
       return make_error(Code::InvalidArgument, std::format(
           "\"{}\" is not a {}", a.name,
-          kind == AssetKind::Image ? "picture" : "clip"));
+          kind == AssetKind::Image   ? "picture"
+          : kind == AssetKind::Audio ? "sound"
+                                     : "clip"));
     }
     return *id;
   };
@@ -13319,6 +13348,12 @@ Controller::AgentHost::t_generate_video(Session& s, Step& step,
   // to it alone (L2VA).
   if (const auto f = text_arg(args, "last"); !f.empty()) {
     VALTZ_ASSIGN(last, asset_arg(f, AssetKind::Image));
+  }
+  // A SOUND it is MADE TO (FL2VA's audio guide): its picture follows it
+  // -- lips with a voice -- and it is the shot's own sound.
+  std::optional<AssetId> voice;
+  if (const auto f = text_arg(args, "audio_guide"); !f.empty()) {
+    VALTZ_ASSIGN(voice, asset_arg(f, AssetKind::Audio));
   }
   // REFERENCES of every kind Ref2VA reads: pictures (a face, a place),
   // clips (a motion, a camera move), sounds (a voice, a song), RefMods.
@@ -13415,14 +13450,71 @@ Controller::AgentHost::t_generate_video(Session& s, Step& step,
   }
   const bool continues = flag(args, "continues");
   const std::string from_text = text_arg(args, "continue_from");
-  if ((first || last) &&
-      (continues || !from_text.empty() || !pictures.empty())) {
+  const bool continuing = continues || !from_text.empty();
+  // FL2VA reads PICTURES as references beside a picture it ends on, a
+  // clip it continues through its end and a sound it is made to (its
+  // Ref2VA-like reading, where vpipe lays them beside references): the
+  // model named, if it does, else Auto's clip model, if it does.
+  const auto beside_ok = [&](const models::ModelEntry* e) {
+    return e != nullptr &&
+           jget(jget(jget(e->engine, "vpipe", Json::object()),
+                     "references", Json::object()),
+                "with_keyframes", false) &&
+           _c._engine && _c._engine->keyframes_with_references() &&
+           _c.runs_soon(*e, "video", "generate");
+  };
+  const models::ModelEntry* beside_m = nullptr;
+  {
+    const std::string named_model = text_arg(args, "model");
+    if (!named_model.empty()) {
+      if (auto r = model_for_("shot", named_model);
+          r.ok() && *r && beside_ok(*r)) {
+        beside_m = *r;
+      }
+    } else {
+      for (const auto& a : _c.auto_models()) {
+        if (a.modality == "video" && a.op == "generate" &&
+            !a.chosen.empty()) {
+          const auto* g = _c._catalog.find(a.chosen);
+          if (beside_ok(g)) {
+            beside_m = g;
+          }
+          break;
+        }
+      }
+    }
+  }
+  const bool all_pictures =
+      !soundtrack && std::ranges::all_of(pictures, [&](AssetId x) {
+        auto xa = p->asset(x);
+        return xa.ok() && xa->kind == AssetKind::Image;
+      });
+  // Pictures drawn on BESIDE its keyframes, a sound or a guide: FL2VA's.
+  const bool beside = beside_m && all_pictures && !pictures.empty() &&
+                      (first || last || voice || continuing);
+  if ((first || last) && (continuing || !pictures.empty()) && !beside) {
     return make_error(Code::InvalidArgument,
                       "a shot opens or ends on a picture (first, last), or "
-                      "draws on references and carries on from a clip -- "
-                      "not both");
+                      "draws on clips, sounds or RefMods and carries on from "
+                      "a clip -- not both (pictures alone are drawn on "
+                      "beside its last frame where MiniMax H3 FL2VA runs)");
   }
-  const bool continuing = continues || !from_text.empty();
+  if (first && continuing) {
+    return make_error(Code::InvalidArgument,
+                      "a shot carried on through a clip's end opens on that "
+                      "clip: no `first` (`last` it may end on)");
+  }
+  if (voice && (continuing || soundtrack || sounds_in > 0)) {
+    return make_error(Code::InvalidArgument,
+                      "a shot is made to one sound (audio_guide): not with "
+                      "a soundtrack, a sound drawn on, or carrying on from a "
+                      "clip (which keeps that clip's sound)");
+  }
+  if (voice && !pictures.empty() && !beside) {
+    return make_error(Code::InvalidArgument,
+                      "a shot made to a sound draws on pictures alone, and "
+                      "only where MiniMax H3 FL2VA keeps them beside it");
+  }
   // How it carries on (DESIGN §4e): LATENT-GUIDED -- through the clip's
   // end on a model that takes a guide (FL2VA: the tail's latents pinned
   // over its first frames, which redo them), or with pictures beside it
@@ -13446,7 +13538,12 @@ Controller::AgentHost::t_generate_video(Session& s, Step& step,
   const std::string want = text_arg(args, "model");
   const models::ModelEntry* m = nullptr;
   bool named = false, guided = false;
-  if (continuing && !by_reference && pictures.empty()) {
+  if (continuing && !by_reference && beside) {
+    // Through the clip's end, the pictures read beside it (FL2VA).
+    m = beside_m;
+    named = !want.empty();
+    guided = true;
+  } else if (continuing && !by_reference && pictures.empty()) {
     if (!want.empty()) {
       // A model named that guides (FL2VA); another (Ref2VA) carries.
       if (auto r = model_for_("shot", want);
@@ -13468,7 +13565,32 @@ Controller::AgentHost::t_generate_video(Session& s, Step& step,
       }
     }
   }
-  const bool refs = !guided && (continuing || !pictures.empty());
+  const bool refs = !guided && !beside && (continuing || !pictures.empty());
+  // Its keyframes or its sound beside pictures: FL2VA, reading them.
+  if (!m && beside) {
+    m = beside_m;
+    named = !want.empty();
+  }
+  // Made to a sound: a model that is (FL2VA), the one named or Auto's.
+  if (!m && voice) {
+    if (!want.empty()) {
+      VALTZ_ASSIGN(m, model_for_("shot", want));
+      named = m != nullptr;
+    } else {
+      for (const auto& a : _c.auto_models()) {
+        if (!m && a.modality == "video" && a.op == "generate" &&
+            !a.chosen.empty()) {
+          m = _c._catalog.find(a.chosen);
+        }
+      }
+    }
+    if (m && !jget(jget(m->engine, "vpipe", Json::object()), "audio_guide",
+                   false)) {
+      return make_error(Code::Unsupported, std::format(
+          "{} does not make a shot to a sound: leave `model` out (MiniMax "
+          "H3 FL2VA does)", m->name));
+    }
+  }
   // The model the person named -- one that draws on references, for a
   // shot that does -- else Auto's: FL2VA from words or a picture, Ref2VA
   // carrying on or drawing on references.
@@ -13490,6 +13612,15 @@ Controller::AgentHost::t_generate_video(Session& s, Step& step,
                       refs ? "no video model that carries a clip on or "
                              "draws on references runs here"
                            : "no video model runs here");
+  }
+  // Carried on with clips, sounds or RefMods drawn on: THROUGH the clip's
+  // end on Ref2VA, where it has a guide and vpipe keeps one beside
+  // references -- the tail's last frames redone, not read again as a
+  // reference (measured: no seam jump, and none of the reference's
+  // height stretch; DESIGN §4e).
+  if (refs && continuing && !by_reference && guide_frames(*m) > 0 &&
+      _c._engine && _c._engine->keyframes_with_references()) {
+    guided = true;
   }
   // Ref2VA from the prompt alone has no keyframe to open on.
   if (named && first && !m->has(models::Capability::ImageToVideo)) {
@@ -13684,6 +13815,7 @@ Controller::AgentHost::t_generate_video(Session& s, Step& step,
   req.first = first;
   req.last = last;
   req.references = pictures;
+  req.audio_guide = voice;
   if (soundtrack) {
     req.reference_sound = true;
   }
@@ -13734,6 +13866,12 @@ Controller::AgentHost::t_generate_video(Session& s, Step& step,
   // From the latents the clip kept (none, or not covering its end: made
   // without, submit_shot_); its own kept, for the shot after it.
   req.continue_latents = continuing && !by_reference;
+  // A guide asked for (Ref2VA's): said so.
+  req.continue_through =
+      guided && jget(jget(jget(jget(m->engine, "vpipe", Json::object()),
+                                "continuation", Json::object()),
+                          "guide", Json::object()),
+                     "asked", false);
   if (cleaned && !guided) {
     return make_error(Code::InvalidArgument,
                       std::format("continue_by cleaned needs a model "
@@ -13772,7 +13910,7 @@ Controller::AgentHost::t_generate_video(Session& s, Step& step,
   // How the model reads each reference -- a RefMod by its first picture
   // or clip, where it falls among the rest (a clip carried on from is
   // <Video 1> before them: then said by the prompt as made).
-  if (!pictures.empty() && !continuing) {
+  if (!pictures.empty() && (!continuing || beside)) {
     if (auto tags = _c.video_reference_tags(s.project, m->id, pictures,
                                             std::nullopt, req.latents_only);
         tags.ok() && tags->is_object() && !tags->empty()) {
@@ -13782,6 +13920,22 @@ Controller::AgentHost::t_generate_video(Session& s, Step& step,
                                "say who it is in words)";
       }
     }
+  }
+  // Opening on a picture beside references (FL2VA's Ref2VA-like
+  // reading): zero-shot, its subject kept but not always its scene.
+  if (beside && first) {
+    r["first_beside_references"] =
+        "The first frame may not hold beside references: the subject "
+        "stays, the scene may change. To open on it exactly, make this "
+        "shot from `first` alone (no references, keep_latents), then a "
+        "shot that `continues` it with the `references`: its first frames "
+        "are the end of the first one, redone, and the references walk "
+        "in.";
+  }
+  if (voice) {
+    r["made_to_sound"] =
+        "Its picture follows the sound -- lips with a voice -- and the "
+        "sound itself is its soundtrack.";
   }
   if (!moved_first.empty()) {
     r["first_drawn_on"] = std::format(
@@ -14136,15 +14290,32 @@ Controller::AgentHost::submit_shot_(Session& s, const std::string& title,
     }
     return t;
   };
-  // Guided through the clip's end (FL2VA): no reference, its words alone.
-  const bool guided = req.continue_from && req.references.empty() &&
-                      guide_frames(*m) > 0;
-  if (guided) {
+  // Guided through the clip's end (FL2VA): no reference, its words alone
+  // -- or the pictures read beside it (its Ref2VA-like reading), named as
+  // references.
+  const bool beside =
+      !req.references.empty() &&
+      jget(jget(jget(m->engine, "vpipe", Json::object()), "references",
+                Json::object()),
+           "with_keyframes", false);
+  // A guide asked for (Ref2VA's) only where the request asks.
+  const bool asked =
+      jget(jget(jget(jget(m->engine, "vpipe", Json::object()),
+                     "continuation", Json::object()),
+                "guide", Json::object()),
+           "asked", false);
+  const bool guided = req.continue_from && guide_frames(*m) > 0 &&
+                      (!asked || req.continue_through) &&
+                      (req.references.empty() || beside);
+  const bool through = guided;
+  if (through && req.references.empty()) {
     guided_words(text);
   } else if (req.continue_from || !req.references.empty()) {
+    const std::optional<AssetId> named_from =
+        through ? std::nullopt : req.continue_from;
     VALTZ_ASSIGN(Json tags,
                  _c.video_reference_tags(s.project, req.model,
-                                         req.references, req.continue_from,
+                                         req.references, named_from,
                                          req.latents_only));
     text.pictures.clear();
     text.clips.clear();
@@ -14172,7 +14343,7 @@ Controller::AgentHost::submit_shot_(Session& s, const std::string& title,
       }
     }
     text.sound_reused = req.reference_sound && !text.sounds.empty();
-    if (req.continue_from) {
+    if (req.continue_from && !through) {
       text.continued =
           jget<std::string>(tags, req.continue_from->str().c_str(), "");
       VALTZ_ASSIGN(project::Asset c, p->asset(*req.continue_from));

@@ -33,6 +33,9 @@ struct ScrubberRow: View {
     let frame: Int
     let length: Int
     let units: FrameRate
+    /// A trim's marks, in the same frames: drawn on the track, what lies
+    /// between them lit.
+    var marks: (in: Int?, out: Int?) = (nil, nil)
     let seek: (Int) -> Void
     /// Let go at a frame, playing on at the rate the press found.
     let letGo: (Int, Float) -> Void
@@ -44,7 +47,7 @@ struct ScrubberRow: View {
         HStack(spacing: 8) {
             Text(verbatim: units.timecode(at))
             ScrubberBar(frame: at, length: length,
-                        value: units.timecode(at),
+                        value: units.timecode(at), marks: marks,
                         seek: seek, letGo: letGo, rate: rate, step: step)
             Text(verbatim: units.timecode(length))
                 .foregroundStyle(.secondary)
@@ -63,6 +66,7 @@ private struct ScrubberBar: NSViewRepresentable {
     let length: Int
     /// Where it is, for accessibility.
     let value: String
+    var marks: (in: Int?, out: Int?) = (nil, nil)
     let seek: (Int) -> Void
     /// Let go at a frame, playing on at the rate the press found.
     let letGo: (Int, Float) -> Void
@@ -88,6 +92,8 @@ private struct ScrubberBar: NSViewRepresentable {
         v.enabled = context.environment.isEnabled
         v.setAccessibilityValue(value)
         v.show(CGFloat(frame) / CGFloat(last))
+        v.showMarks(marks.in.map { CGFloat($0) / CGFloat(last) },
+                    marks.out.map { CGFloat($0) / CGFloat(last) })
         v.onStep = step
         v.onScrub = { phase, f in
             let n = Int((f * CGFloat(last)).rounded())
@@ -142,6 +148,17 @@ final class ScrubberNSView: NSView {
         if window != nil { Self.shown = self }
     }
 
+    /// A trim's marks, 0...1 along the track; nil none.
+    private var markIn: CGFloat?
+    private var markOut: CGFloat?
+
+    func showMarks(_ i: CGFloat?, _ o: CGFloat?) {
+        guard i != markIn || o != markOut else { return }
+        markIn = i
+        markOut = o
+        needsDisplay = true
+    }
+
     /// Where the player is, unless a press holds the knob.
     func show(_ f: CGFloat) {
         let f = min(1, max(0, f.isFinite ? f : 0))
@@ -183,6 +200,27 @@ final class ScrubberNSView: NSView {
         NSBezierPath(roundedRect: NSRect(x: x0, y: mid - track / 2,
                                          width: x - x0, height: track),
                      xRadius: track / 2, yRadius: track / 2).fill()
+        // A trim: what is kept lit in the accent, each mark a bracket.
+        if enabled, markIn != nil || markOut != nil {
+            let xi = x0 + (x1 - x0) * (markIn ?? 0)
+            let xo = x0 + (x1 - x0) * (markOut ?? 1)
+            NSColor.controlAccentColor.withAlphaComponent(0.85).setFill()
+            NSRect(x: xi, y: mid - track / 2 - 1, width: max(1, xo - xi),
+                   height: track + 2).fill()
+            let h: CGFloat = 13, w: CGFloat = 4
+            for (on, at, inward) in [(markIn != nil, xi, CGFloat(1)),
+                                     (markOut != nil, xo, CGFloat(-1))]
+                where on {
+                let p = NSBezierPath()
+                p.move(to: NSPoint(x: at + inward * w, y: mid - h / 2))
+                p.line(to: NSPoint(x: at, y: mid - h / 2))
+                p.line(to: NSPoint(x: at, y: mid + h / 2))
+                p.line(to: NSPoint(x: at + inward * w, y: mid + h / 2))
+                p.lineWidth = 2
+                NSColor.controlAccentColor.setStroke()
+                p.stroke()
+            }
+        }
         guard enabled else { return }
         let r = (pressed ? knob + 2 : knob) / 2
         NSColor.labelColor.setFill()

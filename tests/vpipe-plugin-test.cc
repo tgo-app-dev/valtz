@@ -1236,8 +1236,11 @@ TEST(vpipe_plugin, a_refused_download_fails_in_words)
                         [&] { return end.has_value(); }));
   }
   CHECK(end->kind == JobEventKind::Failed);
-  // FL2VA, Ref2VA and (vpipe 9a0cc5b0) the text encoder alone.
-  CHECK(end->text.find("publishes 6 models") != std::string::npos);
+  // Its several models (the partitions, their pieces, the text encoder,
+  // the tokenizer alone: a count that grows with vpipe's catalogue).
+  CHECK(end->text.find("publishes ") != std::string::npos);
+  CHECK(end->text.find(" models and model_path cannot say which") !=
+        std::string::npos);
   CHECK(end->text.find('\n') == std::string::npos);
   CHECK(!fs::exists(dir / "models" / "MiniMaxAI"));
   e->shutdown();

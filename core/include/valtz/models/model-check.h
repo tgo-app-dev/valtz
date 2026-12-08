@@ -26,6 +26,18 @@
 // PyTorch archive ends as a zip does. Hashes are not computed: a 60 GB
 // model would take minutes, and the headers catch what goes wrong.
 //
+// A COMFYUI LAYOUT -- a Comfy-Org repack, or ComfyUI's own models
+// folder: one .safetensors a component under `diffusion_models/`,
+// `text_encoders/`, `vae/`, its config in its header -- is checked as
+// the PARTS of a model whose catalog `check.comfy` names them ({part:
+// {"in": its folder, "meta": its header's key, "says": a word that key's
+// value holds, "named" / "not_named": words of its file's name, "shape":
+// "qwen3_vl" a text encoder told by its tensors}): each part the file
+// named so, the plain packing first. A partition's DiT is told by its
+// file's name (the two are one architecture). A repack root that is the
+// model whole for the engine -- every part there, its tokenizer, no
+// other partition's DiT beside it -- is the folder, as before.
+//
 // A DRAW THINGS CHECKPOINT (a `.ckpt` that is an SQLite store) is checked
 // as a PART of the model -- its DiT, text encoder or VAE -- for a model
 // whose catalog `check.drawthings` names what vpipe reads from one, by
@@ -43,6 +55,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <map>
 #include <string>
 #include <vector>
@@ -69,6 +82,10 @@ struct ModelCheck {
   // beside the model, whose own files bring the rest (its configs, its
   // tokenizer). Empty: the model.
   std::map<std::string, std::filesystem::path> parts;
+  // Where the parts are from: "drawthings", "comfyui" ("dit",
+  // "text_encoder", "video_vae", "audio_vae": whole components, config
+  // and all).
+  std::string           parts_from;
   std::uint64_t         bytes = 0;
   int                   weight_files = 0;
   std::uint64_t         tensors = 0;
@@ -82,12 +99,28 @@ struct ModelCheck {
   Json error() const;
 };
 
+// Where a folder of another model `e` reads (catalog `shares`) is found
+// for `e` checked at `dir` -- elsewhere than in `dir` (Controller::
+// find_part_: the part's own download, a folder beside it); empty when
+// it is not.
+using PartFinder = std::function<std::filesystem::path(
+    const ModelEntry::Share&, const std::filesystem::path& dir)>;
+
 // `target` (a file or folder that exists) as `e`. `cat`, when given,
 // names the other partitions of `e`'s repo (MiniMax H3's FL2VA is not
-// its Ref2VA).
+// its Ref2VA). `find`, when given: a component its pipeline lists that is
+// a part it shares, found elsewhere, is said where -- not missing.
 ModelCheck check_model(const ModelEntry& e,
                        const std::filesystem::path& target,
-                       const Catalog* cat = nullptr);
+                       const Catalog* cat = nullptr,
+                       const PartFinder& find = {});
+
+// Whether `dir` is `part`'s folder `at` (a path in that model's own
+// folder; "" the folder): its catalog `check.is` and `check.files` under
+// that path, and weights there. A text encoder or VAE beside a
+// partition, before it is used from there.
+bool part_folder_is(const ModelEntry& part, const std::string& at,
+                    const std::filesystem::path& dir);
 
 // What `dir` -- a download of a model with `compress` parts -- takes once
 // they are quantized to `bits`: the copy's bytes, and of them the NEW

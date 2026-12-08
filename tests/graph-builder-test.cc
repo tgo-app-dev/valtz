@@ -1152,6 +1152,20 @@ TEST(graph_builder, a_video_summary_reads_sparse)
     REQUIRE_OK(cg);
     CHECK(jget(config_of(find_stage(cg->spec, "text-chat")),
                "memory_limit_mb", 0) == 131072);
+    // Each picture held to a bound where the job names one (vpipe's
+    // max_picture_tokens, DESIGN §15 0zzzzy): a chat's and a turn's alike.
+    CHECK(!config_of(find_stage(cg->spec, "text-chat"))
+               .contains("max_picture_tokens"));
+    chat.params["max_picture_tokens"] = 4096;
+    turn.params["max_picture_tokens"] = 4096;
+    cg = vp::build_chat(chat);
+    tg = vp::build_agent_turn(turn);
+    REQUIRE_OK(cg);
+    REQUIRE_OK(tg);
+    CHECK(jget(config_of(find_stage(cg->spec, "text-chat")),
+               "max_picture_tokens", 0) == 4096);
+    CHECK(jget(config_of(find_stage(tg->spec, "text-chat")),
+               "max_picture_tokens", 0) == 4096);
     JobSpec held = job;
     held.params["memory_limit_mb"] = 196608;
     auto hg = vp::build_summarize_video(held, {544, 320});
@@ -1979,6 +1993,88 @@ TEST(graph_builder, an_adjusted_still_exports_through_a_source)
 // The int8 GEMMs' tier goes on the generating stage -- generate-image,
 // generate-video -- only with int8 GEMM on and only when it is not the
 // accurate one vpipe runs anyway: an Accurate job's graph is as it was.
+// Custom's SAMPLER reaches the generating stage's sampler port (3) by a
+// diffusion-sampler-select of its method -- a picture's re-noise seed the
+// job's, a clip's left to its own -- and Auto wires nothing.
+TEST(graph_builder, a_sampler_is_wired_to_the_generating_stage)
+{
+  auto image = [](const Json& tuning) {
+    JobSpec j = job_for("krea2-turbo", kOpGenerateImage);
+    j.params["seed"] = 11;
+    j.params["tuning"] = tuning;
+    auto g = vp::build_text_to_image(j);
+    CHECK(g.ok());
+    return g.ok() ? g->spec : Json::object();
+  };
+  Json spec = image({{"sampler", "dpmpp_sde"}});
+  const Json* sel = find_stage(spec, "sampler-select");
+  REQUIRE(sel);
+  CHECK((*sel)["type"] == "diffusion-sampler-select");
+  CHECK(config_of(sel)["method"] == "dpmpp_sde");
+  CHECK(jget(config_of(sel), "seed", 0) == 11);
+  const Json* gen = find_stage(spec, "generate-image");
+  REQUIRE(gen);
+  CHECK(src_of(gen, 3) == "sampler-select");
+  for (const Json& t : {Json({{"sampler", "auto"}}), Json::object()}) {
+    spec = image(t);
+    CHECK(find_stage(spec, "sampler-select") == nullptr);
+  }
+
+  JobSpec v = job_for("minimax-h3-fl2va", kOpGenerateVideo);
+  v.params = {{"prompt", "a fox in snow"}, {"width", 832}, {"height", 480},
+              {"frames", 39}, {"fps", 24.0}, {"steps", 8}, {"seed", 7},
+              {"tuning", {{"sampler", "res_multistep"}}}};
+  auto g = vp::build_video(v, std::nullopt);
+  REQUIRE_OK(g);
+  sel = find_stage(g->spec, "sampler-select");
+  REQUIRE(sel);
+  CHECK(config_of(sel)["method"] == "res_multistep");
+  CHECK(!config_of(sel).contains("seed"));
+  gen = find_stage(g->spec, "generate-video");
+  REQUIRE(gen);
+  CHECK(src_of(gen, 3) == "sampler-select");
+}
+
+// A schedule AS RUN reaches vpipe: a picture's on scheduler-select's
+// `sigmas` -- one made for it where the family has none (FLUX.2 klein) --
+// its count the steps; MiniMax H3's two on its model config, the draft's.
+TEST(graph_builder, a_schedule_as_run_reaches_its_stage)
+{
+  auto image = [](const char* model, const Json& tuning) {
+    JobSpec j = job_for(model, kOpGenerateImage);
+    j.params["tuning"] = tuning;
+    auto g = vp::build_text_to_image(j);
+    CHECK(g.ok());
+    return g.ok() ? g->spec : Json::object();
+  };
+  for (const char* m : {"krea2-turbo", "flux2-klein-9b"}) {
+    const Json spec = image(m, {{"sigmas", "1,0.75,0.5,0.25,0"}});
+    const Json* sch = find_stage(spec, "scheduler-select");
+    REQUIRE(sch);
+    CHECK(config_of(sch)["sigmas"] == "1,0.75,0.5,0.25,0");
+    CHECK(config_of(sch)["steps"] == 4);
+    const Json* gen = find_stage(spec, "generate-image");
+    REQUIRE(gen);
+    CHECK(src_of(gen, 4) == "scheduler-select");
+    CHECK(config_of(gen)["steps"] == 4);
+  }
+  // None: FLUX.2 klein's graph as it was, no scheduler.
+  CHECK(find_stage(image("flux2-klein-9b", Json::object()),
+                   "scheduler-select") == nullptr);
+
+  JobSpec v = job_for("minimax-h3-fl2va", kOpGenerateVideo);
+  v.params = {{"prompt", "a fox in snow"}, {"width", 832}, {"height", 480},
+              {"frames", 39}, {"fps", 24.0}, {"steps", 3}, {"seed", 7},
+              {"tuning", {{"video_sigmas", "1,0.8,0.4,0"},
+                          {"audio_sigmas", "1,0.6,0.2,0"}}}};
+  auto g = vp::build_video(v, std::nullopt);
+  REQUIRE_OK(g);
+  const Json* cfg = find_stage(g->spec, "minimax-h3-model-config");
+  REQUIRE(cfg);
+  CHECK(config_of(cfg)["sigmas"] == "1,0.8,0.4,0");
+  CHECK(config_of(cfg)["audio_sigmas"] == "1,0.6,0.2,0");
+}
+
 TEST(graph_builder, the_int8_tier_goes_on_its_generating_stage)
 {
   auto image = [](const Json& tuning) {
@@ -2774,9 +2870,111 @@ TEST(graph_builder, minimax_h3_ref2va_references)
   CHECK(!own->audio_is_source);
   CHECK(!vp::build_video(j, vp::RefImage{"/p/first.png", {832, 480}},
                          refs).ok());
-  // FL2VA reads no references.
-  JobSpec f = job_for("minimax-h3-fl2va", kOpGenerateVideo);
-  CHECK(!vp::build_video(f, std::nullopt, refs).ok());
+}
+
+// FL2VA READS PICTURES AS REFERENCES (Ref2VA-like, zero-shot: catalog
+// `references` on it), at upstream's 768 short edge -- and, asked
+// (param "keyframes_with_references", vpipe's generate-video key of the
+// same name), keeps the picture it ends on and a guide beside them.
+TEST(graph_builder, fl2va_reads_references_beside_its_keyframes)
+{
+  JobSpec j = job_for("minimax-h3-fl2va", kOpGenerateVideo);
+  j.params = {{"prompt", "<Subject 1> is the dog in <Picture 1>."},
+              {"width", 832}, {"height", 480}, {"frames", 73},
+              {"fps", 24.0}, {"steps", 4}, {"seed", 7}};
+  std::vector<vp::RefMedia> refs(2);
+  refs[0].path = "/p/dog.png";
+  refs[0].kind = "image";
+  refs[1].path = "/p/cat.png";
+  refs[1].kind = "image";
+  auto g = vp::build_video(j, std::nullopt, refs);
+  REQUIRE_OK(g);
+  CHECK(!find_stage(g->spec, "diffusion-conditioner"));
+  const Json ec = config_of(find_stage(g->spec, "video-ref-encoder"));
+  CHECK((ec["references"] == Json::array({"/p/dog.png", "/p/cat.png"})));
+  CHECK(jget(ec, "reference_image_short_edge", 0) == 768);
+  const Json* gen = find_stage(g->spec, "generate-video");
+  CHECK(src_of(gen, 7) == "video-ref-encoder");
+  CHECK(!config_of(gen).contains("keyframes_with_references"));
+  // A last frame beside them: refused unless asked to keep it so.
+  const vp::RefImage last{"/p/end.png", {832, 480}, false, true};
+  CHECK(!vp::build_video(j, std::nullopt, refs, last).ok());
+  j.params["keyframes_with_references"] = true;
+  auto l = vp::build_video(j, std::nullopt, refs, last);
+  REQUIRE_OK(l);
+  const Json* lg = find_stage(l->spec, "generate-video");
+  CHECK(src_of(lg, 6) == "last-latent" && src_of(lg, 5).empty());
+  CHECK(src_of(lg, 7) == "video-ref-encoder");
+  CHECK(jget(config_of(lg), "keyframes_with_references", false));
+  // A first frame too (warned of by the app: its scene may drift).
+  const vp::RefImage first{"/p/open.png", {832, 480}, false, true};
+  auto fl = vp::build_video(j, first, refs, last);
+  REQUIRE_OK(fl);
+  CHECK(src_of(find_stage(fl->spec, "generate-video"), 5) ==
+        "first-latent");
+  // A clip continued through its end from its kept latents, the
+  // references read beside it, ending on a picture.
+  j.params["continue_guide"] = {{"frames", 22}, {"latents", 7}};
+  vp::GuideMedia kept;
+  kept.latent = {"/tmp/out/j-continue_latent.vpt", 30, 7, {}};
+  kept.audio_latent = {"/tmp/out/j-continue_audio_latent.vpt", 170, 37, {}};
+  auto c = vp::build_video(j, std::nullopt, refs, last, nullptr, &kept);
+  REQUIRE_OK(c);
+  const Json* cg = find_stage(c->spec, "generate-video");
+  CHECK(src_of(cg, 12) == "guide-latent" && src_of(cg, 13) == "guide-audio");
+  CHECK(src_of(cg, 7) == "video-ref-encoder" && src_of(cg, 6) == "last-latent");
+  CHECK(jget(config_of(cg), "keyframes_with_references", false));
+  // ...never opening on a picture beside a guide.
+  CHECK(!vp::build_video(j, first, refs, last, nullptr, &kept).ok());
+  // Not asked: no guide beside references.
+  j.params.erase("keyframes_with_references");
+  CHECK(!vp::build_video(j, std::nullopt, refs, {}, nullptr, &kept).ok());
+}
+
+// A clip MADE TO A SOUND (param "audio_guide", FL2VA): the sound alone a
+// guide -- through the audio VAE onto generate-video's guide soundtrack
+// port, no picture guide -- beside the keyframe it opens on, and the
+// sound itself the clip's soundtrack.
+TEST(graph_builder, a_clip_is_made_to_a_sound)
+{
+  JobSpec j = job_for("minimax-h3-fl2va", kOpGenerateVideo);
+  j.params = {{"prompt", "she speaks to the camera"}, {"width", 640},
+              {"height", 352}, {"frames", 124}, {"fps", 24.0},
+              {"steps", 4}, {"seed", 7}, {"audio_guide", true}};
+  vp::GuideMedia voice;
+  voice.sound_only = true;
+  voice.audio = true;
+  voice.clip = "/p/voice.wav";
+  voice.duration_s = 124 / 24.0;
+  const vp::RefImage first{"/p/face.png", {640, 352}, false, true};
+  auto g = vp::build_video(j, first, {}, {}, nullptr, &voice);
+  REQUIRE_OK(g);
+  const Json* gen = find_stage(g->spec, "generate-video");
+  REQUIRE(gen);
+  CHECK(src_of(gen, 5) == "first-latent");
+  CHECK(src_of(gen, 12).empty() && src_of(gen, 13) == "guide-audio");
+  CHECK(!find_stage(g->spec, "guide-read") &&
+        !find_stage(g->spec, "guide-latent"));
+  CHECK(jget<std::string>(*find_stage(g->spec, "guide-audio"), "type",
+                          "") == "audio-vae-encode");
+  const Json rd = config_of(find_stage(g->spec, "guide-sound"));
+  CHECK(jget<std::string>(rd, "input_url", "") == "/p/voice.wav");
+  CHECK(std::abs(jget(rd, "duration_s", 0.0) - 124 / 24.0) < 1e-9);
+  // The voice itself the soundtrack: none decoded.
+  CHECK(!find_stage(g->spec, "audio-vae-decode"));
+  CHECK(g->audio_part == "/p/voice.wav" && g->audio_is_source);
+  CHECK(std::abs(g->audio_duration - 124 / 24.0) < 1e-9);
+  // Beside references: only where vpipe lays a guide beside them.
+  std::vector<vp::RefMedia> refs(1);
+  refs[0].path = "/p/face.png";
+  refs[0].kind = "image";
+  CHECK(!vp::build_video(j, std::nullopt, refs, {}, nullptr, &voice).ok());
+  j.params["keyframes_with_references"] = true;
+  auto r = vp::build_video(j, std::nullopt, refs, {}, nullptr, &voice);
+  REQUIRE_OK(r);
+  const Json* rg = find_stage(r->spec, "generate-video");
+  CHECK(src_of(rg, 7) == "video-ref-encoder" && src_of(rg, 13) == "guide-audio");
+  CHECK(jget(config_of(rg), "keyframes_with_references", false));
 }
 
 // Ref2VA from the prompt alone (catalog `references.prompt_only`):
@@ -5990,4 +6188,70 @@ TEST(graph_builder, a_batch_of_pictures_is_made_together)
   CHECK(!config_of(find_stage(one->spec, "generate-image"))
              .contains("batch_size"));
   CHECK(one->batch_files.empty() && one->command_stage.empty());
+}
+
+// A MiniMax H3 partition's PARTS outside its folder (ModelRef::parts):
+// each stage reading the model -- by its own `hf_dir`, or wired to its
+// model-select -- given `<part>_dir`; another model's stages (a fast
+// decoder, a picture's) and the stages that read none, not. A job whose
+// parts are its folder's: the graph as it was.
+TEST(graph_builder, an_h3_partitions_parts_apart_reach_its_stages)
+{
+  const auto stage_ = [](const char* id, const char* type, Json iports,
+                         Json config) {
+    return Json{{"id", id}, {"type", type}, {"iports", std::move(iports)},
+                {"config", std::move(config)}};
+  };
+  const auto port_ = [](const char* src) {
+    return Json{{"src", src}, {"oport", 0}};
+  };
+  const Json graph = {
+      {"stages",
+       Json::array(
+           {stage_("model-select", "model-select", Json::array(),
+                   {{"hf_dir", "/m/Ref2VA"}}),
+            stage_("text-prompt", "text-prompt", Json::array(),
+                   {{"text", "a fox"}}),
+            stage_("cond", "video-ref-encoder",
+                   Json::array({port_("text-prompt"),
+                                port_("model-select")}),
+                   Json::object()),
+            stage_("gen", "generate-video",
+                   Json::array({port_("cond"), Json(), port_("model-select")}),
+                   Json::object()),
+            stage_("audio", "audio-vae-decode", Json::array({port_("gen")}),
+                   {{"hf_dir", "/m/Ref2VA/"}}),
+            stage_("fast", "vae-decode", Json::array({port_("gen")}),
+                   {{"hf_dir", "/m/fast-vae"}})})}};
+  engine::JobSpec job;
+  job.model.dir = "/m/Ref2VA";
+  Json same = graph;
+  vp::lay_parts_apart(job, same);
+  CHECK(same == graph);
+
+  job.model.parts = {{"text_encoder", "/v/text_encoder"},
+                     {"video_vae", "/x/FL2VA/video_vae"},
+                     {"audio_vae", "/c/vae/audio.safetensors"}};
+  job.model.parts_for = {"/m/Ref2VA"};
+  Json g = graph;
+  vp::lay_parts_apart(job, g);
+  const auto cfg = [&](const char* id) {
+    for (const auto& st : g["stages"]) {
+      if (st["id"] == id) {
+        return st["config"];
+      }
+    }
+    return Json();
+  };
+  for (const char* id : {"cond", "gen", "audio"}) {
+    CHECK(jget<std::string>(cfg(id), "text_encoder_dir", "") ==
+          "/v/text_encoder");
+    CHECK(jget<std::string>(cfg(id), "video_vae_dir", "") ==
+          "/x/FL2VA/video_vae");
+    CHECK(jget<std::string>(cfg(id), "audio_vae_dir", "") ==
+          "/c/vae/audio.safetensors");
+  }
+  for (const char* id : {"fast", "text-prompt", "model-select"}) {
+    CHECK(!cfg(id).contains("text_encoder_dir"));
+  }
 }

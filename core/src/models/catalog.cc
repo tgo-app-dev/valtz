@@ -175,7 +175,8 @@ read_entry(const Json& m, const Contributor& who, ModelEntry& e,
         !jget<std::string>(sh, "model", "").empty()) {
       e.shares.push_back({jget<std::string>(sh, "path", ""),
                           jget<std::string>(sh, "model", ""),
-                          jget<std::string>(sh, "at", "")});
+                          jget<std::string>(sh, "at", ""),
+                          jget(sh, "also", std::vector<std::string>{})});
     }
   }
   e.frame = jget(m, "frame", Json::object());
@@ -210,6 +211,9 @@ read_entry(const Json& m, const Contributor& who, ModelEntry& e,
   e.experts_gb = std::max(0.0, jget(m, "experts_gb", 0.0));
   e.expert_cache_floor_gb =
       std::max(0.0, jget(m, "expert_cache_floor_gb", 0.0));
+  e.expert_cache_gpu_share =
+      std::clamp(jget(m, "expert_cache_gpu_share", 0.0), 0.0, 1.0);
+  e.stream_working_gb = std::max(0.0, jget(m, "stream_working_gb", 0.0));
   e.ngram_gb = std::max(0.0, jget(m, "ngram_gb", 0.0));
   e.by_name = jget(m, "by_name", false);
   e.rank = jget(m, "rank", 0);
@@ -769,6 +773,21 @@ max_edge(const ModelEntry& e)
                           "max_edge", 0));
 }
 
+int
+reasoning_room(const ModelEntry& e, std::string_view level)
+{
+  const Json vp = jget(e.engine, "vpipe", Json::object());
+  const int floor = std::max(0, jget(vp, "reasoning_tokens", 0));
+  const std::string lv = level == "xhigh" ? "high" : std::string(level);
+  if (lv.empty() || lv == "off") {
+    return floor;
+  }
+  const int dflt = lv == "low" ? 4096 : lv == "high" ? 16384 : 8192;
+  const Json own = jget(jget(vp, "thinking", Json::object()), "room",
+                        Json::object());
+  return std::max(floor, std::max(0, jget(own, lv.c_str(), dflt)));
+}
+
 std::vector<std::filesystem::path>
 places_in(const ModelEntry& e, const std::filesystem::path& root)
 {
@@ -844,6 +863,15 @@ to_json(Json& j, const ModelEntry& e)
     // A clip model that ends on a picture too (FL2VA's last keyframe).
     {"last_frame",
      jget(jget(e.engine, "vpipe", Json::object()), "last_frame", false)},
+    // A clip model that reads pictures as references beside its
+    // keyframes (FL2VA's Ref2VA-like `references.with_keyframes`), and
+    // one made to a sound (`audio_guide`).
+    {"references_beside",
+     jget(jget(jget(e.engine, "vpipe", Json::object()), "references",
+               Json::object()),
+          "with_keyframes", false)},
+    {"audio_guide",
+     jget(jget(e.engine, "vpipe", Json::object()), "audio_guide", false)},
   };
   // How many references the prompt's row may hold for it: an edit's
   // pictures (`edit.max_references`, the base among them), a clip's
@@ -883,6 +911,19 @@ to_json(Json& j, const ModelEntry& e)
                           "guide", Json());
       g.is_object()) {
     j["continues_through"] = jget(g, "frames", 22);
+    // ...only where asked (Ref2VA: its continuations read the clip as a
+    // reference unless the request says through).
+    if (jget(g, "asked", false)) {
+      j["continues_through_asked"] = true;
+    }
+    // ...its guide CLEANED where it can be (catalog `continuation.clean`:
+    // FL2VA's).
+    if (jget(jget(jget(e.engine, "vpipe", Json::object()), "continuation",
+                  Json::object()),
+             "clean", Json())
+            .is_object()) {
+      j["cleans_guide"] = true;
+    }
   }
   // It KEEPS its clip's latents when asked (DESIGN §4e): the generation
   // card's Latents row, a continuation from them.

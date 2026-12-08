@@ -59,6 +59,13 @@ struct InstallInfo {
   // configs laid by Valtz, its weights not here -- it runs only with
   // them given apart (a DiT of Custom's).
   bool                  frame = false;
+  // ...laid there, whatever is given apart: a frame whose DiT is linked
+  // apart (`parts`) is whole -- `frame` false -- and still this folder.
+  bool                  frame_laid = false;
+  // Its own paths there hold files and no weights, and nothing partly
+  // downloaded: a frame may be laid over them (MiniMax H3's tokenizer,
+  // downloaded alone, sits in FL2VA's own folder).
+  bool                  configs_only = false;
   // Its OTHER weights, kept beside these (a compress that kept the
   // original): while a compressed copy is in use, the original it was
   // made from (`other_bits` 0); while the original is -- the copy set

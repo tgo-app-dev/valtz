@@ -745,17 +745,19 @@ struct AgentSettingsSection: View {
     }
 
     /// The sizes offered: above vpipe's least (two layers' experts:
-    /// 14.4 GB of DeepSeek's) and less than all of them, within what the
-    /// memory leaves beside the rest of the model and its working memory.
+    /// 14.4 GB of DeepSeek's) and less than all of them. 4 to 16 GB
+    /// always -- a small MoE on a small Mac, where Auto may be a few GB --
+    /// each said in the note if this Mac gives it less; past 16, those the
+    /// GPU's working set holds beside the rest of the model.
     private static func cacheSizes(_ p: AgentMemoryPlan) -> [Int] {
-        let room = (p.memoryGb ?? 0) - (p.restGb ?? p.residentGb)
-            - (p.workingGb ?? 7)
+        let most = p.cacheMostGb ?? p.cacheAutoGb ?? 0
         let experts = p.expertsGb ?? 0
         let floor = p.floorGb ?? 0
-        return [16, 24, 32, 48, 64, 96, 128, 192, 256, 384].filter {
-            Double($0) > floor && Double($0) < experts
-                && Double($0) <= room
-        }
+        return [4, 8, 12, 16, 24, 32, 48, 64, 96, 128, 192, 256, 384]
+            .filter {
+                Double($0) > floor && Double($0) < experts
+                    && ($0 <= 16 || Double($0) <= most)
+            }
     }
 
     /// "Auto (about 44 GB here)" -- what vpipe would size it at, alone on
@@ -781,8 +783,16 @@ struct AgentSettingsSection: View {
         let table = p.ngram == "held"
             ? " " + String(localized: "With them, its \(Self.gb(p.ngramGb ?? 0)) n-gram table, held in memory (N-gram Table in Memory, below).")
             : ""
+        // A size past what this Mac gives: said, with what it gets.
+        let short: String
+        if let asked = p.cacheAskedGb, let got = p.cacheGb,
+           asked > got + 0.5 {
+            short = " " + String(localized: "\(Self.gb(asked)) is asked for; this Mac gives it about \(Self.gb(got)), the most its GPU keeps in memory beside the rest of the model.")
+        } else {
+            short = ""
+        }
         let trade = String(localized: "Auto gives the cache what the conversation leaves. A size holds the cache to it: smaller leaves room for a longer conversation (Agentic Helper › Context: up to \(p.context.fits ?? p.context.auto) tokens with this cache) and for pictures and clips beside it, so it stays loaded through them; larger reads fewer experts from the SSD, so it reads prompts and writes replies faster. For the model's next load.")
-        return held + table + " " + trade
+        return held + table + short + " " + trade
     }
 
     /// "44 GB", "3.9 GB": a size as the person reads it (decimal).

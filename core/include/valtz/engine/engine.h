@@ -27,6 +27,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <map>
 #include <functional>
 #include <memory>
 #include <span>
@@ -310,6 +311,14 @@ struct ModelRef {
   std::filesystem::path regenerate_base_dit;
   std::filesystem::path regenerate_base_encoder;
   Json                  regenerate_base_engine = Json::object();
+  // The PARTS a model reads from outside its folder (catalog `shares`:
+  // MiniMax H3's text encoder and VAEs, downloads of their own, in
+  // another folder, or ComfyUI files), by the share's path --
+  // "text_encoder", "video_vae", "audio_vae" -- each its folder or file;
+  // and the model folders whose stages are given them (this one's, the
+  // refine's base). Empty: every part in the model's own folder.
+  std::map<std::string, std::filesystem::path> parts;
+  std::vector<std::filesystem::path>           parts_for;
   Json                  engine = Json::object();  // catalog engine block
 };
 
@@ -465,6 +474,17 @@ public:
   // (vpipe's tensor-parallel-flux3/1), "qwen-image-21"
   // (tensor-parallel-qwen-image-21/1).
   virtual std::vector<std::string> split_families() const { return {}; }
+  // A MiniMax H3 partition's text encoder and VAEs read from folders of
+  // their own (ModelRef::parts: vpipe's minimax-h3-parts/1, each stage's
+  // `text_encoder_dir`, `video_vae_dir`, `audio_vae_dir`). Without it a
+  // partition runs only with them in its folder.
+  virtual bool reads_parts_apart() const { return false; }
+  // MiniMax H3's first / last keyframes and a guide BESIDE references
+  // (vpipe's minimax-h3-keyframes-with-references/1, generate-video's
+  // `keyframes_with_references`): FL2VA reading references (Ref2VA-like)
+  // still ends on a picture and continues through a tail. Without it a
+  // request with references drops them.
+  virtual bool keyframes_with_references() const { return false; }
   // FAR MEMORY MEASURED (valtzctl far-bench; DESIGN §11e): valtz-far
   // opened with `params` -- the lender's links, as a chat's far_memory
   // names them -- `sizes` written, then read back `rounds` times by

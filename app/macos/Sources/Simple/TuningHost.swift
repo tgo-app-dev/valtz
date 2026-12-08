@@ -69,7 +69,10 @@ extension TuningHost {
             t.numbers[key] = nil
         }
         let o = info.options.first { $0.key == key }
-        settleTuning(t, stepsFollow: o?.fixedSteps != nil)
+        // A schedule as run sets the steps while it is there; cleared,
+        // they go back to the preset's.
+        settleTuning(t, stepsFollow: o?.fixedSteps != nil
+                                     || o?.type == "sigmas")
     }
 
     // Tunes: Custom's values saved in the project, loaded back.

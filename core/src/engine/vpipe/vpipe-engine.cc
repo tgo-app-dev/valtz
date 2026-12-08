@@ -272,6 +272,18 @@ public:
     _relays = has_stage_("relayvsr-upscale");
     // Kandinsky ImageSR 2.0 (DESIGN §4f, §15 0zzzzu): kandinsky-image-sr.
     _kandinsky_sr = has_stage_("kandinsky-image-sr");
+    // A MiniMax H3 partition's text encoder and VAEs read from folders of
+    // their own (vpipe's minimax-h3-parts/1): without it, from its folder
+    // alone.
+#ifdef VPIPE_FEATURE_MINIMAX_H3_PARTS
+    _parts_apart = vpipe::host_has_feature(VPIPE_FEATURE_MINIMAX_H3_PARTS);
+#endif
+    // Its keyframes and guide beside references (vpipe's
+    // minimax-h3-keyframes-with-references/1).
+#ifdef VPIPE_FEATURE_MINIMAX_H3_KEYFRAMES_WITH_REFERENCES
+    _kf_with_refs = vpipe::host_has_feature(
+        VPIPE_FEATURE_MINIMAX_H3_KEYFRAMES_WITH_REFERENCES);
+#endif
     // A DiT split with another Mac (DESIGN §11c, §15 0zzzm): vpipe's
     // tensor-parallel/1 (weakly imported: an older libvpipe has none) and
     // the plugin's transport registered in it.
@@ -411,6 +423,14 @@ public:
     if (_splits_dit &&
         vpipe::host_has_feature(VPIPE_FEATURE_TENSOR_PARALLEL_FLASH)) {
       _split_families.emplace_back("h3-flash");
+    }
+#endif
+    // ...and a rank that reads a schedule as run -- scheduler-select's
+    // `sigmas`, H3's `audio_sigmas` (vpipe's sigmas-as-run/1): without it
+    // a rank ignores Custom's Sigmas and runs another grid.
+#ifdef VPIPE_FEATURE_SIGMAS_AS_RUN
+    if (_splits_dit && vpipe::host_has_feature(VPIPE_FEATURE_SIGMAS_AS_RUN)) {
+      _split_families.emplace_back("sigmas-as-run");
     }
 #endif
     // ...and a MiniMax H3 LoRA TRAINED split (train-lora's
@@ -688,6 +708,18 @@ public:
   splits_decode() const override
   {
     return _splits_decode;
+  }
+
+  bool
+  reads_parts_apart() const override
+  {
+    return _parts_apart;
+  }
+
+  bool
+  keyframes_with_references() const override
+  {
+    return _kf_with_refs;
   }
 
   std::vector<std::string>
@@ -2059,6 +2091,8 @@ private:
     vp::BuiltGraph& g = *built;
     // Settings' Reproducibility: the model stages told not to tune.
     vp::untune_stages(spec, g.spec);
+    // A MiniMax H3 partition's text encoder and VAEs outside its folder.
+    vp::lay_parts_apart(spec, g.spec);
     if (!spec.output_dir.empty()) {
       fs::create_directories(spec.output_dir, ec);
     }
@@ -3254,6 +3288,31 @@ private:
   static Result<std::optional<vp::GuideMedia>>
   guide_media_(const JobSpec& spec)
   {
+    // A SOUND guiding the whole clip (param "audio_guide", input
+    // "audio_guide": a sound, or a clip's sound), read from its start
+    // for the clip's length.
+    if (jget(spec.params, "audio_guide", false)) {
+      for (const auto& in : spec.inputs) {
+        if (in.role != "audio_guide") {
+          continue;
+        }
+        if (!in.info.has_audio) {
+          return make_error(Code::InvalidArgument,
+                            "a clip is made to a sound: this has none");
+        }
+        vp::GuideMedia m;
+        m.sound_only = true;
+        m.audio = true;
+        m.clip = in.path;
+        m.hash = in.hash;
+        const double fps = jget(spec.params, "fps", 24.0);
+        const int frames = jget(spec.params, "frames", 124);
+        m.duration_s = fps > 0 ? frames / fps : 0.0;
+        return std::optional<vp::GuideMedia>(std::move(m));
+      }
+      return make_error(Code::InvalidArgument,
+                        "a clip made to a sound names no sound");
+    }
     const Json g = jget(spec.params, "continue_guide", Json());
     if (!g.is_object()) {
       return std::optional<vp::GuideMedia>();
@@ -3829,6 +3888,8 @@ private:
   std::once_flag                        _traffic_once;
   valtz::exchange::TpTrafficFn          _traffic = nullptr;
   bool                                  _splits_decode = false;
+  bool                                  _parts_apart = false;
+  bool                                  _kf_with_refs = false;
   std::vector<std::string>              _split_families;
   std::uint64_t                         _flops_scanned = 0;
   // The wired limit (set_wired_limit_mb), under _mu: the one asked (0

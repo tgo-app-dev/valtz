@@ -1829,7 +1829,20 @@ Controller::capability_tree() const
         {"model", e->id}, {"label", mem.label}, {"name", e->name},
         {"role", e->role}, {"hf_path", e->hf_path},
         {"url", "https://huggingface.co/" + e->hf_path},
-        {"state", models::to_str(info.state)}, {"bytes", info.bytes},
+        {"state", models::to_str(info.state)},
+        // (A frame's parts linked apart -- ComfyUI's files, what it runs
+        // -- counted with it.)
+        {"bytes", [&] {
+           std::uint64_t b = info.bytes;
+           for (const auto& [part, l] : info.frame_laid
+                                            ? info.parts
+                                            : decltype(info.parts){}) {
+             std::error_code pec;
+             const auto n = l.present ? fs::file_size(l.file, pec) : 0;
+             b += pec ? 0 : n;
+           }
+           return b;
+         }()},
         {"disk_gb", e->disk_gb}, {"fits", e->min_ram_gb <= _hw.ram_gb()},
         {"min_ram_gb", e->min_ram_gb},
         {"path", installed ? info.path().string() : std::string()},
@@ -1838,6 +1851,8 @@ Controller::capability_tree() const
         // Its configuration alone (catalog `frame`): ready with a DiT
         // given apart; its Download brings the weights.
         {"frame", info.frame},
+        // Registered from ComfyUI files (catalog `check.comfy`).
+        {"comfy", e->check.contains("comfy")},
         {"origin", e->origin},
         // The parts that can run from Draw Things checkpoints (catalog
         // `check.drawthings`), and the ones linked.
@@ -1854,6 +1869,10 @@ Controller::capability_tree() const
       for (const auto& [part, l] : info.parts) {
         members.back()["parts"][part] = {{"path", l.file.string()},
                                          {"present", l.present}};
+        // Where they are from: Draw Things' .ckpt stores, else ComfyUI
+        // files (.safetensors, whole components).
+        members.back()["parts_from"] =
+            l.file.extension() == ".ckpt" ? "drawthings" : "comfyui";
       }
       if (versions.is_object()) {
         members.back()["line"] = mem.model;
@@ -1928,7 +1947,7 @@ Controller::capability_tree() const
       // installed, compressed already, a link's or vpipe's files).
       if (!e->compress.empty()) {
         const std::string why =
-            !installed || info.frame  ? "missing"
+            !installed || info.frame_laid ? "missing"
             : info.compressed_bits > 0 || info.other_bits > 0
                 ? "compressed"
             : info.linked              ? "link"
@@ -2250,8 +2269,11 @@ Controller::link_model(const std::string& id, const fs::path& target)
   }
   // Checked before it is linked: a wrong folder is said now, not at the
   // first generation.
-  const models::ModelCheck check = models::check_model(*e, target,
-                                                       &_catalog);
+  const models::ModelCheck check = models::check_model(
+      *e, target, &_catalog,
+      [this, e](const models::ModelEntry::Share& sh, const fs::path& dir) {
+        return find_part_(*e, dir, nullptr, sh);
+      });
   Json out = check.to_json();
   out["linked"] = false;
   if (!check.usable) {
@@ -2260,16 +2282,29 @@ Controller::link_model(const std::string& id, const fs::path& target)
                    jget<std::string>(check.error(), "message", ""));
     return out;
   }
-  // Its parts (Draw Things checkpoints): the model brings the rest, and
-  // says so while it is not here.
+  // Its parts (Draw Things checkpoints, ComfyUI files): the model
+  // brings the rest -- a ComfyUI layout's, its frame, laid now (its
+  // configs, the tokenizer) -- and says so while it is not here.
   if (!check.parts.empty()) {
     for (const auto& [part, file] : check.parts) {
       VALTZ_TRY(_store->link_part(*e, part, file));
     }
     out["linked"] = true;
+    fit_frame_(*e);
+    fit_parts_(*e);
+    _store->rescan();
     if (_store->info(*e).state != models::InstallState::Installed) {
-      Json n = message_fields(msg::kCheckDrawThingsNeedsModel,
-                              {{"model", e->name}});
+      const models::ModelEntry* tok = nullptr;
+      for (const auto& id :
+           jget(e->frame, "or_from", std::vector<std::string>{})) {
+        tok = tok ? tok : _catalog.find(id);
+      }
+      Json n = check.parts_from == "comfyui"
+          ? message_fields(msg::kModelNeedsTokenizer,
+                           {{"model", e->name},
+                            {"tokenizer", tok ? tok->name : "tokenizer"}})
+          : message_fields(msg::kCheckDrawThingsNeedsModel,
+                           {{"model", e->name}});
       n["level"] = "warning";
       out["notes"].insert(out["notes"].begin(), std::move(n));
     }
@@ -2312,7 +2347,12 @@ Controller::check_model(const std::string& id, const fs::path& target) const
     return make_error(Code::NotFound,
                       std::format("{} is not there", at.string()));
   }
-  Json out = models::check_model(*e, at, &_catalog).to_json();
+  const auto info = _store->info(*e);
+  Json out = models::check_model(
+      *e, at, &_catalog,
+      [&](const models::ModelEntry::Share& sh, const fs::path& dir) {
+        return find_part_(*e, dir, target.empty() ? &info : nullptr, sh);
+      }).to_json();
   out["installed"] = target.empty();
   return out;
 }
@@ -3832,9 +3872,31 @@ namespace {
 // The working memory vpipe books beside a streamed model's context --
 // a long prompt's piece, its picture encoder's scratch: DeepSeek's, ~7
 // GB, read off its loads on the M5 Ultra (its run less its context at
-// 131,072 and 1,048,576 tokens). A figure to size by, vpipe deciding at
-// the load.
+// 131,072 and 1,048,576 tokens); Qwen4 35B-A3B's alike, ~7.8 GB on a 24
+// GB M6 (2.1 of a prompt's piece, 5.3 its tower's encode of the largest
+// picture, booked whether a picture comes or not). A figure to size by,
+// vpipe deciding at the load.
 constexpr std::uint64_t kStreamedWorking = 7'000'000'000;
+
+// ...where its catalog says otherwise (`stream_working_gb`): Qwen4
+// 35B-A3B's 3.6 GB with its pictures held to kChatPictureTokens -- 2.2 of
+// a prompt's piece, 1.3 its tower's encode at ~4 MP, against 5.3 at the
+// checkpoint's 16.7 MP.
+std::uint64_t
+working_of(const models::ModelEntry& m)
+{
+  return m.stream_working_gb > 0
+             ? static_cast<std::uint64_t>(m.stream_working_gb * 1e9)
+             : kStreamedWorking;
+}
+
+// Each picture a helper's chat reads, at most (vpipe's text-chat
+// max_picture_tokens): ~4 MP on a Qwen tower, past every picture Valtz
+// shows one (768 a side attached, 640 a thumbnail), so nothing seen is
+// changed -- and the tower's encode is booked at 1.3 GB, not the 5.3 its
+// checkpoint's 16.7 MP would take, the room going to a Mixture of
+// Experts' cache: 4.3 -> ~8 GB on a 24 GB Mac (DESIGN §15 0zzzzy).
+constexpr int kChatPictureTokens = 4096;
 
 // A model's routed experts, GB: the catalog's, else what it has on disk
 // past its resident part and its table.
@@ -3881,7 +3943,7 @@ Controller::agent_ngram_held_(const models::ModelEntry& m) const
       static_cast<std::uint64_t>(held * 1e9) +
       static_cast<std::uint64_t>(std::max<std::int64_t>(0, n)) *
           lc.kv_bytes +
-      kStreamedWorking;
+      working_of(m);
   return need <= streamed_budget_(m);
 }
 
@@ -3945,7 +4007,7 @@ Controller::agent_memory_plan_() const
   // plan holds then, and never under its floor (two layers' experts).
   const double mem = static_cast<double>(streamed_budget_(*m)) / 1e9;
   const double run =
-      context_gb + static_cast<double>(kStreamedWorking) / 1e9;
+      context_gb + static_cast<double>(working_of(*m)) / 1e9;
   // What it reads from the SSD (its experts, and DeepSeek's n-gram rows,
   // which are never cached) and its experts alone, where the catalog says;
   // what it holds beside them.
@@ -3955,21 +4017,32 @@ Controller::agent_memory_plan_() const
   const double rest = m->held_beside_cache_gb();
   const double auto_cache =
       std::min(experts, std::max(floor, mem - run - rest));
+  // The most a size asked for gets: the GPU's working set beside the run
+  // and the rest, past the headroom Auto keeps (asked_budget_) -- on a
+  // 24 GB M6, Qwen4 35B-A3B's Q4_K_M: Auto ~4.5 GB, asked ~6.
+  const double most = std::min(
+      experts,
+      std::max(auto_cache,
+               static_cast<double>(asked_budget_(*m)) / 1e9 - run - rest));
   const double asked =
       static_cast<double>(agent_expert_cache_(*m)) / 1e9;
   // Its table held: every expert resident beside it (vpipe takes it only
   // so), the table in what it holds.
   const double cache =
       table ? experts
-      : asked > 0 ? std::max(floor, std::min(asked, auto_cache))
+      : asked > 0 ? std::max(floor, std::min(asked, most))
                   : auto_cache;
   p["ssd_gb"] = ssd;
   p["rest_gb"] = rest;
-  p["working_gb"] = static_cast<double>(kStreamedWorking) / 1e9;
+  p["working_gb"] = static_cast<double>(working_of(*m)) / 1e9;
   p["experts_gb"] = experts;
   p["floor_gb"] = floor;
   p["memory_gb"] = std::max(0.0, mem);
   p["cache_auto_gb"] = auto_cache;
+  p["cache_most_gb"] = std::max(floor, most);
+  if (asked > 0) {
+    p["cache_asked_gb"] = asked;
+  }
   p["cache_gb"] = cache;
   p["all_resident"] = cache >= experts;
   p["holds_gb"] = rest + cache + run + (table ? m->ngram_gb : 0.0);
@@ -4002,6 +4075,11 @@ Controller::resolve_model_(const models::ModelEntry& e,
   ref.id = e.id;
   ref.family = e.family;
   ref.dir = inst.dir;
+  // The parts it reads (catalog `shares`: MiniMax H3's partitions' text
+  // encoder and VAEs): in its folder, else where they are -- or the
+  // model is not whole yet: its own files land before the text encoder
+  // and VAE they come with (find_part_, parts_apart_).
+  VALTZ_TRY(parts_apart_(e, inst, ref));
   // A GGUF of a repo of several (orcarouter's quantizations side by
   // side): its file -- a split one's first shard, which opens the rest --
   // as vpipe's catalogue registers it; its folder would name them all.
@@ -5376,6 +5454,103 @@ Controller::fit_parts_(const models::ModelEntry& e) const
   }
 }
 
+fs::path
+Controller::find_part_(const models::ModelEntry& e, const fs::path& dir,
+                       const models::InstallInfo* inst,
+                       const models::ModelEntry::Share& sh) const
+{
+  std::error_code ec;
+  // (0) A file of it linked apart: the person's choice (ComfyUI's).
+  if (inst != nullptr) {
+    if (const fs::path f = inst->part(sh.path); !f.empty()) {
+      return f;
+    }
+  }
+  // (1) In the model's folder: a whole download's, or a link laid there
+  // -- or as the engine reads it from another layout of it there.
+  if (!dir.empty()) {
+    if (fs::exists(dir / sh.path, ec)) {
+      return dir / sh.path;
+    }
+    for (const auto& a : sh.also) {
+      if (fs::exists(dir / a, ec)) {
+        return dir / a;
+      }
+    }
+  }
+  const models::ModelEntry* m = _catalog.find(sh.model);
+  if (m == nullptr) {
+    return {};
+  }
+  // (2) Where the part's own download is.
+  const auto mi = _store->info(*m);
+  if (mi.state == models::InstallState::Installed &&
+      mi.compressed_bits == 0 && !mi.dir.empty()) {
+    const fs::path to = sh.at.empty() ? mi.dir : mi.dir / sh.at;
+    if (fs::is_directory(to, ec)) {
+      return to;
+    }
+  }
+  // (3) None: beside the model's folder -- its repo's folder, a
+  // partition next to it (MiniMax-H3/FL2VA/video_vae for its Ref2VA) --
+  // where the part's own check finds it.
+  if (dir.empty() || !dir.has_parent_path()) {
+    return {};
+  }
+  const fs::path up = dir.parent_path();
+  if (models::part_folder_is(*m, sh.at, up / sh.path)) {
+    return up / sh.path;
+  }
+  std::vector<fs::path> beside;
+  for (const auto& d : fs::directory_iterator(up, ec)) {
+    if (d.is_directory(ec) && d.path() != dir &&
+        !d.path().filename().string().starts_with(".")) {
+      beside.push_back(d.path());
+    }
+  }
+  std::ranges::sort(beside);
+  for (const auto& b : beside) {
+    if (models::part_folder_is(*m, sh.at, b / sh.path)) {
+      return b / sh.path;
+    }
+  }
+  return {};
+}
+
+Status
+Controller::parts_apart_(const models::ModelEntry& e,
+                         const models::InstallInfo& inst,
+                         engine::ModelRef& ref) const
+{
+  // A compressed copy's layout is the quantizer's, whole.
+  if (e.shares.empty() || inst.compressed_bits > 0) {
+    return ok_status();
+  }
+  for (const auto& sh : e.shares) {
+    const fs::path at = find_part_(e, inst.dir, &inst, sh);
+    const models::ModelEntry* part = _catalog.find(sh.model);
+    const std::string name = part ? part->name : sh.model;
+    if (at.empty()) {
+      return make_error(Code::NotFound, msg::kModelPartMissing,
+                        {{"model", e.name}, {"part", name}});
+    }
+    // In its folder: the engine finds it there itself.
+    if (path_within(at, inst.dir)) {
+      continue;
+    }
+    if (!_engine->reads_parts_apart()) {
+      return make_error(Code::Unsupported, msg::kModelPartsNeedEngine,
+                        {{"model", e.name}, {"part", name},
+                         {"path", at.string()}});
+    }
+    ref.parts.emplace(sh.path, at);
+  }
+  if (!ref.parts.empty()) {
+    ref.parts_for.push_back(ref.dir);
+  }
+  return ok_status();
+}
+
 void
 Controller::fit_frame_(const models::ModelEntry& e) const
 {
@@ -5383,40 +5558,106 @@ Controller::fit_frame_(const models::ModelEntry& e) const
     return;
   }
   const auto info = _store->info(e);
-  if (info.state != models::InstallState::Missing) {
+  // Downloaded over a frame laid before: whole now, its marker stale.
+  if (info.state == models::InstallState::Installed && !info.frame_laid &&
+      !info.dir.empty()) {
+    std::error_code ec;
+    if (fs::remove(info.dir / models::ModelStore::kFrameMarker, ec)) {
+      VALTZ_LOG_INFO("models", "{}: downloaded over its frame in {}",
+                     e.id, info.dir.string());
+    }
     return;
   }
-  const models::ModelEntry* from =
-      _catalog.find(jget<std::string>(e.frame, "from", ""));
-  if (from == nullptr) {
+  // Missing -- or its own folder holding only files of no weight (its
+  // tokenizer, downloaded alone into it).
+  if (info.linked || (info.state != models::InstallState::Missing &&
+                       !(info.state == models::InstallState::Partial &&
+                         info.configs_only))) {
     return;
   }
-  const auto fi = _store->info(*from);
-  if (fi.state != models::InstallState::Installed ||
-      fi.compressed_bits > 0 || fi.dir.empty()) {
+  // Its own download queued or under way: it brings the real files, and
+  // a frame laid first would be fetched over, its marker left behind.
+  if (downloading(e.id)) {
     return;
   }
-  // Beside it, in a folder of Valtz's own -- where a download of it
-  // lands; its parts then laid relative -- else (it is linked from
-  // elsewhere) the models folder.
-  fs::path own = _store->own_root_of(fi.dir);
-  if (own.empty()) {
-    own = _store->download_root();
+  std::error_code ec;
+  for (const auto& r : _store->owned_roots()) {
+    if (fs::exists(models::ModelStore::download_mark(r, e), ec)) {
+      return;
+    }
   }
   if (e.hf_path.empty()) {
     return;
   }
-  std::error_code ec;
-  // All of it or none: a frame missing its tokenizer would be refused
-  // by the engine at a job's launch.
+  // Where its tokenizer and processor come from: the model it is laid
+  // from (catalog `from`: MiniMax H3's text encoder, its files at its
+  // top) -- else, its parts linked apart (ComfyUI files), a model that
+  // carries them in folders (`or_from`: the tokenizer downloaded alone)
+  // or the ComfyUI folder's own `tokenizer/` (vpipe's fetch of Comfy-
+  // Org's repo lays one).
   const Json copy = jget(e.frame, "copy", Json::object());
-  for (const auto& [folder, files] : copy.items()) {
-    for (const auto& name : files) {
-      if (name.is_string() &&
-          !fs::is_regular_file(fi.dir / name.get<std::string>(), ec)) {
-        return;
+  struct Source {
+    fs::path dir;
+    bool     nested = false;  // <dir>/<folder>/<file>, else <dir>/<file>
+  };
+  std::optional<Source> src;
+  fs::path own;
+  if (const models::ModelEntry* from =
+          _catalog.find(jget<std::string>(e.frame, "from", ""))) {
+    const auto fi = _store->info(*from);
+    // All of it or none: a frame missing its tokenizer would be refused
+    // by the engine at a job's launch.
+    bool all = fi.state == models::InstallState::Installed &&
+               fi.compressed_bits == 0 && !fi.dir.empty();
+    for (const auto& [folder, files] : copy.items()) {
+      for (const auto& name : files) {
+        all = all && (!name.is_string() ||
+                      fs::is_regular_file(fi.dir / name.get<std::string>(),
+                                          ec));
       }
     }
+    if (all) {
+      src = Source{fi.dir, false};
+      // Beside it, in a folder of Valtz's own -- where a download of it
+      // lands; its parts then laid relative.
+      own = _store->own_root_of(fi.dir);
+    }
+  }
+  if (!src && !info.parts.empty()) {
+    const auto tokenized = [&](const fs::path& d) {
+      return fs::is_regular_file(d / "tokenizer" / "tokenizer.json", ec);
+    };
+    for (const auto& id :
+         jget(e.frame, "or_from", std::vector<std::string>{})) {
+      const models::ModelEntry* m = _catalog.find(id);
+      const auto mi = m ? _store->info(*m) : models::InstallInfo{};
+      if (mi.state == models::InstallState::Installed &&
+          tokenized(mi.dir)) {
+        src = Source{mi.dir, true};
+        break;
+      }
+    }
+    // The ComfyUI folder: the one its DiT's role folder is in.
+    for (const auto& [part, l] : info.parts) {
+      for (fs::path d = l.file.parent_path(); !src && d.has_parent_path() &&
+                                              d != d.parent_path();
+           d = d.parent_path()) {
+        if (d.filename() == "diffusion_models" ||
+            d.filename() == "text_encoders" || d.filename() == "vae") {
+          if (tokenized(d.parent_path())) {
+            src = Source{d.parent_path(), true};
+          }
+          break;
+        }
+      }
+    }
+  }
+  if (!src) {
+    return;
+  }
+  // (Else -- it is linked from elsewhere -- the models folder.)
+  if (own.empty()) {
+    own = _store->download_root();
   }
   const fs::path dir = own / e.hf_path / e.subdir;
   fs::create_directories(dir, ec);
@@ -5429,19 +5670,26 @@ Controller::fit_frame_(const models::ModelEntry& e) const
     out << to_text(content, 2);
   }
   // COPIED, not linked: a download over the frame writes these places,
-  // which must not lead into the model they came from.
-  for (const auto& [folder, files] : copy.items()) {
+  // which must not lead into the model they came from. A folder's
+  // source: what it holds of them (vpipe reads tokenizer.json alone).
+  for (const auto& [folder, names] : copy.items()) {
     fs::create_directories(dir / folder, ec);
-    for (const auto& name : files) {
+    for (const auto& name : names) {
       if (!name.is_string()) {
         continue;
       }
-      const fs::path src = fi.dir / name.get<std::string>();
-      const fs::path dst = dir / folder / name.get<std::string>();
-      fs::copy_file(src, dst, fs::copy_options::overwrite_existing, ec);
+      const fs::path from = src->nested
+          ? src->dir / folder / name.get<std::string>()
+          : src->dir / name.get<std::string>();
+      const fs::path to = dir / folder / name.get<std::string>();
+      if (!fs::is_regular_file(from, ec) ||
+          (fs::exists(to, ec) && fs::equivalent(from, to, ec))) {
+        continue;
+      }
+      fs::copy_file(from, to, fs::copy_options::overwrite_existing, ec);
       if (ec) {
         VALTZ_LOG_ERROR("models", "{}'s frame: {} not copied: {}", e.id,
-                        src.string(), ec.message());
+                        from.string(), ec.message());
       }
     }
   }
@@ -6854,10 +7102,14 @@ Controller::thinking_params_(const models::ModelEntry& m,
     params["reasoning_effort"] = level == "high" ? "xhigh" : level;
   }
   // Room for the reasoning, past each reply's own budget (the graph
-  // adds it): the catalog's where it states one (a model that always
-  // reasons), else, thinking on, 8,192 tokens.
-  if (level != "off" && jget(params, "reasoning_tokens", 0) <= 0) {
-    params["reasoning_tokens"] = 8192;
+  // adds it): by how hard it thinks and the model (models::
+  // reasoning_room), never below what a model that always reasons
+  // writes. The reply's room in the context is fitted after
+  // (chat_spec_, the agent's compaction reserve).
+  if (const int room = models::reasoning_room(m, level); room > 0) {
+    params["reasoning_tokens"] = room;
+  } else {
+    params.erase("reasoning_tokens");
   }
   // Thinking, the sampler its makers give for it where it differs
   // (engine.vpipe.sampling_thinking: Qwen4's temperature 1.0, top-p
@@ -7579,13 +7831,57 @@ Controller::chat_spec_(JobId id, std::string text,
   thinking_params_(*m, spec.params);
   spec.params["max_new_tokens"] = max_new_tokens;
   // Its makers' way: their system message, their sampler, their
-  // thinking.
+  // thinking -- and room for that thinking past the reply: their
+  // request's max_tokens counts the reasoning in it on their server, and
+  // at its effort (MiniMax-H3-Image-PE's xhigh) the reasoning alone may
+  // run past it.
   if (own) {
     if (!own->system.empty()) { spec.params["system"] = own->system; }
     spec.params["sampling"] = own->sampling;
     spec.params["disable_thinking"] = !own->thinking;
     if (!own->reasoning_effort.empty()) {
       spec.params["reasoning_effort"] = own->reasoning_effort;
+    }
+    const int room = models::reasoning_room(
+        *m, !own->thinking                  ? std::string_view("off")
+            : own->reasoning_effort.empty() ? std::string_view("on")
+                                            : std::string_view(
+                                                  own->reasoning_effort));
+    if (room > 0) {
+      spec.params["reasoning_tokens"] = room;
+    } else {
+      spec.params.erase("reasoning_tokens");
+    }
+  }
+  // The reply fitted in the helper's context beside the prompt (assist::
+  // reply_room): vpipe stops a reply at the context's end, mid-JSON --
+  // read as "could not be read". Refused here when not even half its
+  // answer's budget is left. The context as the graph gives it (its
+  // default where the model's files say none).
+  {
+    const std::int64_t ctx = jget<std::int64_t>(spec.params,
+                                                "context_tokens", 65536);
+    const std::int64_t prompt = assist::prompt_tokens(
+        jget<std::string>(spec.params, "text", "") +
+            jget<std::string>(spec.params, "system", ""),
+        static_cast<int>(images.size()));
+    const int reasoning = jget(spec.params, "reasoning_tokens", 0);
+    const assist::ReplyRoom rr =
+        assist::reply_room(max_new_tokens, reasoning, ctx, prompt);
+    if (!rr.fits) {
+      return make_error(Code::OutOfMemory, msg::kHelperPromptTooLong,
+                        {{"tokens", std::to_string(prompt)},
+                         {"context", std::to_string(ctx)}});
+    }
+    if (rr.answer != max_new_tokens || rr.reasoning != reasoning) {
+      VALTZ_LOG_INFO("assist", "reply fitted to the context of {}: ~{} "
+                     "read, answer {} (asked {}), reasoning {} (asked {})",
+                     ctx, prompt, rr.answer, max_new_tokens, rr.reasoning,
+                     reasoning);
+      spec.params["max_new_tokens"] = rr.answer;
+      if (reasoning > 0) {
+        spec.params["reasoning_tokens"] = rr.reasoning;
+      }
     }
   }
   spec.inputs = std::move(images);
@@ -7668,7 +7964,8 @@ Controller::helper_params_(const models::ModelEntry& m) const
   const Json vp = jget(m.engine, "vpipe", Json::object());
   Json p = {{"mtp", assistant_mtp(m)},
             {"sampling", jget(vp, "sampling", Json::object())},
-            {"keep_loaded", _assistant_keep}};
+            {"keep_loaded", _assistant_keep},
+            {"max_picture_tokens", kChatPictureTokens}};
   // A long prompt's GEMMs in int8 where the catalog asks (engine.vpipe.
   // i8_prefill: Flash-Next's) -- or, the agent's model, as the Agent's
   // Int8 Prefill says: a prefill of 1,024 rows or more, lossy as a
@@ -7766,8 +8063,28 @@ Controller::streamed_budget_(const models::ModelEntry& m) const
   constexpr std::uint64_t kHeldBack = std::uint64_t{8} << 30;
   std::uint64_t b = _hw.ram_bytes > kHeldBack ? _hw.ram_bytes - kHeldBack
                                               : 0;
-  if (_hw.gpu_working_set_bytes > 0) {
-    b = std::min(b, _hw.gpu_working_set_bytes / 100 * 85);
+  // DeepSeek's: within its share of the GPU's working set too (a Qwen
+  // MoE's Auto is the memory's alone -- vpipe's two executors differ).
+  if (_hw.gpu_working_set_bytes > 0 && m.expert_cache_gpu_share > 0) {
+    b = std::min(b, static_cast<std::uint64_t>(
+                        static_cast<double>(_hw.gpu_working_set_bytes) *
+                        m.expert_cache_gpu_share));
+  }
+  if (const auto lim = agent_memory_limit_(m); lim > 0) {
+    b = std::min(b, lim);
+  }
+  return b;
+}
+
+std::uint64_t
+Controller::asked_budget_(const models::ModelEntry& m) const
+{
+  std::uint64_t b = streamed_budget_(m);
+  // A Qwen MoE's: the larger of Auto's and the GPU's whole working set
+  // (from 64 GB Auto's is the larger). DeepSeek keeps its share -- past
+  // it, a cache paged per command buffer (46 s a token, measured).
+  if (_hw.gpu_working_set_bytes > 0 && m.expert_cache_gpu_share <= 0) {
+    b = std::max(b, _hw.gpu_working_set_bytes);
   }
   if (const auto lim = agent_memory_limit_(m); lim > 0) {
     b = std::min(b, lim);
@@ -7812,9 +8129,10 @@ Controller::helper_context_fits_(const models::ModelEntry& m,
     if (lc.tokens <= 0) {
       return 0;
     }
-    const std::uint64_t budget = streamed_budget_(m);
+    const std::uint64_t budget =
+        asked > 0 ? asked_budget_(m) : streamed_budget_(m);
     const std::uint64_t used =
-        rest + std::max(floor, asked) + kStreamedWorking;
+        rest + std::max(floor, asked) + working_of(m);
     const std::uint64_t left = budget > used ? budget - used : 0;
     const std::uint64_t n = left / lc.kv_bytes / kPage * kPage;
     return static_cast<int>(std::min<std::uint64_t>(
@@ -7838,8 +8156,8 @@ Controller::helper_context_fits_(const models::ModelEntry& m,
       static_cast<std::uint64_t>(std::max(0.0, m.disk_gb) * 1e9);
   held = held > table_bytes ? held - table_bytes : 0;
   if (m.resident_gb > 0 && asked > 0) {
-    ram = streamed_budget_(m);
-    const std::uint64_t used = rest + kStreamedWorking;
+    ram = asked_budget_(m);
+    const std::uint64_t used = rest + working_of(m);
     const std::uint64_t room = ram > used ? ram - used : 0;
     held = rest + std::max(floor, std::min(asked, room)) +
            static_cast<std::uint64_t>(held_table ? m.ngram_gb * 1e9 : 0.0);
@@ -7884,6 +8202,57 @@ Controller::plain_caption_(std::string_view text)
   }
   return std::string(text.substr(a, b - a));
 }
+
+namespace {
+
+// A chat's reply cut off, asked again -- or not (none). Thinking on (the
+// helper's own, not a model's makers' way): off, the helper's plain
+// sampler back, its reasoning's room given to the answer -- a model that
+// always reasons keeps its least. Thinking off and cut at its budget:
+// twice the budget, as far as the context leaves (assist::reply_room).
+// Cut at the context's end with nothing to give back: none -- it would
+// be cut the same way.
+std::optional<engine::JobSpec>
+retry_cut_reply(engine::JobSpec spec, bool by_context, int floor,
+                const Json& plain_sampling, bool own)
+{
+  Json& p = spec.params;
+  const int answer = jget(p, "max_new_tokens", 0);
+  const int reasoning = jget(p, "reasoning_tokens", 0);
+  const auto ctx = jget<std::int64_t>(p, "context_tokens", 65536);
+  const std::int64_t prompt = assist::prompt_tokens(
+      jget<std::string>(p, "text", "") + jget<std::string>(p, "system", ""),
+      static_cast<int>(spec.inputs.size()));
+  assist::ReplyRoom rr;
+  if (!own && !jget(p, "disable_thinking", true)) {
+    p["disable_thinking"] = true;
+    p.erase("reasoning_effort");
+    if (plain_sampling.is_object() && !plain_sampling.empty()) {
+      p["sampling"] = plain_sampling;
+    }
+    const int keep = std::min(floor, reasoning);
+    rr = assist::reply_room(answer + reasoning - keep, keep, ctx, prompt);
+  } else if (by_context) {
+    return std::nullopt;
+  } else {
+    rr = assist::reply_room(answer * 2, reasoning * 2, ctx, prompt);
+    if (rr.answer + rr.reasoning <= answer + reasoning) {
+      return std::nullopt;
+    }
+  }
+  if (!rr.fits) {
+    return std::nullopt;
+  }
+  p["max_new_tokens"] = rr.answer;
+  if (rr.reasoning > 0) {
+    p["reasoning_tokens"] = rr.reasoning;
+  } else {
+    p.erase("reasoning_tokens");
+  }
+  return spec;
+}
+
+}  // namespace
 
 Result<JobId>
 Controller::submit_chat_(JobId id, std::string purpose, std::string text,
@@ -7932,6 +8301,14 @@ Controller::submit_chat_(JobId id, std::string purpose, std::string text,
   // it each time it grows (assist.partial): the person watches it come
   // rather than waiting for the whole reply. And its speed, as an agent's
   // turn's (agent::turn_stats): from the request, its first words.
+  //
+  // A reply CUT OFF -- vpipe's "length" at its budget or the context's
+  // end, "error" where its pages ran out -- that does not read is asked
+  // ONCE more where it ran here: thinking off, its room the answer's;
+  // or, thinking off already, twice the budget the context leaves
+  // (retry_cut_reply). Else it fails saying where it was cut
+  // (on_chat_event_), not "could not be read" -- the same request
+  // tried again would be cut the same way.
   struct Written {
     std::mutex mu;
     std::string text;
@@ -7939,16 +8316,121 @@ Controller::submit_chat_(JobId id, std::string purpose, std::string text,
     std::chrono::steady_clock::time_point asked =
         std::chrono::steady_clock::now();
     double first_ms = -1;
+    std::optional<engine::JobSpec> run;  // as it ran here
+    engine::JobSink self;                // for the retry
+    std::optional<engine::JobSpec> again;
+    bool retried = false;
+    bool held = false;
+    Json plain_sampling;
+    int reasoning_floor = 0;
   };
   auto written = std::make_shared<Written>();
+  if (spec.ok()) {
+    const auto* used = own && own->model ? own->model
+                       : micro           ? micro
+                                         : assistant_model();
+    if (used) {
+      written->plain_sampling = jget(helper_params_(*used), "sampling",
+                                     Json::object());
+      written->reasoning_floor = models::reasoning_room(*used, "off");
+    }
+  }
   engine::JobSink sink = [this, purpose, song = std::move(song),
-                          form = std::move(form),
+                          form = std::move(form), own = own.has_value(),
                           written](const engine::JobEvent& ev) {
     const auto ms = [&] {
       return std::chrono::duration<double, std::milli>(
                  std::chrono::steady_clock::now() - written->asked)
           .count();
     };
+    // Its ends: the retry's sink let go (it holds this one's state).
+    const auto let_go = [&] {
+      engine::JobSink gone;
+      std::lock_guard lk(written->mu);
+      gone = std::move(written->self);
+    };
+    if (ev.kind == engine::JobEventKind::Output && purpose == "enhance") {
+      const auto finish = jget<std::string>(ev.data, "finish", "");
+      if ((finish == "length" || finish == "error") &&
+          !read_enhance_reply_(ev.text, song, form).ok()) {
+        engine::JobEvent cut = ev;
+        bool held = false;
+        {
+          std::lock_guard lk(written->mu);
+          const Json& p = written->run ? written->run->params : Json();
+          const auto cap = jget<std::int64_t>(p, "context_tokens", 65536);
+          const auto pos = jget<std::int64_t>(ev.data, "ctx_pos", 0);
+          const bool by_context =
+              finish == "error" || (pos > 0 && pos + 16 >= cap);
+          cut.data["cut_by_context"] = by_context;
+          cut.data["context_tokens"] = cap;
+          cut.data["budget"] = jget(p, "max_new_tokens", 0) +
+                               jget(p, "reasoning_tokens", 0);
+          if (written->run && !written->retried && written->self) {
+            written->again = retry_cut_reply(
+                *written->run, by_context, written->reasoning_floor,
+                written->plain_sampling, own);
+          }
+          if (written->again) {
+            written->retried = true;
+            written->held = true;
+            held = true;
+          }
+          VALTZ_LOG_WARN("assist", "the reply was cut off ({}, ctx_pos {} "
+                         "of {}, {} decoded){}", finish, pos, cap,
+                         jget(ev.data, "decoded", 0),
+                         held ? "; asked again" : "");
+        }
+        if (held) {
+          return;  // asked again as this one finishes
+        }
+        let_go();
+        on_chat_event_(cut, purpose, song, form, Json::object());
+        return;
+      }
+    }
+    if (ev.kind == engine::JobEventKind::Finished) {
+      std::optional<engine::JobSpec> again;
+      engine::JobSink next;
+      {
+        std::lock_guard lk(written->mu);
+        if (written->held) {
+          written->held = false;
+          again = std::move(written->again);
+          written->again.reset();
+          next = written->self;
+          written->run = again;
+          written->text.clear();
+          written->shown.clear();
+          written->first_ms = -1;
+          written->asked = std::chrono::steady_clock::now();
+        }
+      }
+      if (again) {
+        const bool thinking_off =
+            jget(again->params, "disable_thinking", true);
+        post_("assist.retrying", ev.job,
+              {{"thinking_off", thinking_off},
+               {"max_new_tokens", jget(again->params, "max_new_tokens", 0)}});
+        auto st = _engine->submit(std::move(*again), std::move(next));
+        if (st.ok()) {
+          return;
+        }
+        engine::JobEvent failed;
+        failed.job = ev.job;
+        failed.kind = engine::JobEventKind::Failed;
+        failed.error = st.error().code;
+        failed.text = st.error().message;
+        let_go();
+        on_chat_event_(failed, purpose, song, form, Json::object());
+        return;
+      }
+    }
+    if (ev.kind == engine::JobEventKind::Finished ||
+        ev.kind == engine::JobEventKind::Failed ||
+        ev.kind == engine::JobEventKind::Cancelled) {
+      let_go();
+    }
     if (ev.kind == engine::JobEventKind::Text) {
       std::lock_guard lk(written->mu);
       if (written->first_ms < 0) {
@@ -7990,7 +8472,17 @@ Controller::submit_chat_(JobId id, std::string purpose, std::string text,
     on_chat_event_(ev, purpose, song, form, stats);
   };
   if (members.empty()) {
-    VALTZ_TRY(_engine->submit(std::move(*spec), std::move(sink)));
+    {
+      std::lock_guard lk(written->mu);
+      written->run = *spec;
+      written->self = sink;
+    }
+    if (auto st = _engine->submit(std::move(*spec), std::move(sink));
+        !st.ok()) {
+      std::lock_guard lk(written->mu);
+      written->self = nullptr;
+      return st.error();
+    }
     return id;
   }
   fleet::Offer offer{id, std::string(engine::kOpChat), "", rec.title,
@@ -8017,6 +8509,16 @@ Controller::read_enhance_reply_(std::string_view raw, const std::string& song,
 {
   const std::string after = assist::outside_thinking(raw);
   auto r = assist::parse_enhance_reply(after);
+  // Nothing read outside its thinking, and the block never closed: the
+  // answer written inside it.
+  if (!r.ok()) {
+    if (const std::string open = assist::open_thinking(raw);
+        !open.empty()) {
+      if (auto in = assist::parse_enhance_reply(open); in.ok()) {
+        r = std::move(in);
+      }
+    }
+  }
   if ((!r.ok() || r->prompt.empty()) && form.plain_caption &&
       !plain_caption_(after).empty()) {
     assist::EnhanceResult e;
@@ -8090,11 +8592,39 @@ Controller::on_chat_event_(const engine::JobEvent& ev,
         }
         post_("assist.enhanced", ev.job, std::move(d));
       } else {
-        // The detail (why the reply did not parse) is for the log.
-        VALTZ_LOG_WARN("assist", "unreadable reply: {}", r.error().message);
+        // The detail (why the reply did not parse) is for the log. A
+        // reply cut off (submit_chat_) says where it was cut: at its
+        // budget, or at the context's end.
+        // What it wrote, for the log: past its thinking, its start --
+        // a reply that did not parse is triaged from it.
+        {
+          const std::string after = assist::outside_thinking(ev.text);
+          VALTZ_LOG_WARN("assist",
+                         "unreadable reply: {} ({} bytes, {} past its "
+                         "thinking): {}",
+                         r.error().message, ev.text.size(), after.size(),
+                         utf8_prefix(after.empty() ? ev.text : after,
+                                     4000));
+        }
         enhance_node_failed_(ev.job);
-        Json d = message_fields(msg::kEnhanceUnreadable);
-        d["code"] = "corrupt";
+        const auto finish = jget<std::string>(ev.data, "finish", "");
+        Json d;
+        if (finish == "length" || finish == "error") {
+          const bool ctx = jget(ev.data, "cut_by_context", false);
+          const auto n = ctx ? jget<std::int64_t>(ev.data, "context_tokens",
+                                                  0)
+                             : jget<std::int64_t>(
+                                   ev.data, "budget",
+                                   jget<std::int64_t>(ev.data, "decoded",
+                                                      0));
+          d = message_fields(ctx ? msg::kEnhanceCutAtContext
+                                 : msg::kEnhanceCutAtBudget,
+                             {{"tokens", std::to_string(n)}});
+          d["code"] = "cut_off";
+        } else {
+          d = message_fields(msg::kEnhanceUnreadable);
+          d["code"] = "corrupt";
+        }
         d["raw"] = ev.text;
         post_("job.failed", ev.job, d);
       }
@@ -8493,11 +9023,15 @@ Controller::enhance_chat_(EnhancePromptRequest req)
   }
   // Its instructions ask for a long description, reasoned toward first
   // (a full-reference clip's runs to 500 words and more); a song's, for
-  // its lyrics.
+  // its lyrics. A picture with no skill of its own (Krea 2, FLUX.2
+  // klein, P-H3-Image) 1,024: its JSON and a long caption -- P-H3-Image
+  // reads long ones, and Chinese takes more tokens a word -- where 512
+  // left ~180 written of a 512 budget for English alone. Fitted to the
+  // helper's context as it is sent (chat_spec_).
   const int tokens = clip_skill || form.canvas.first > 0 ? 4096
                      : !er.system.empty()   ? 2048
                      : er.target == "audio" ? 1536
-                                            : 512;
+                                            : 1024;
   // A song's own lyrics are the person's words: kept as written,
   // whatever the reply did with them.
   EnhanceChat c;
@@ -8565,6 +9099,66 @@ Controller::clip_request_(
     }
     images.push_back({"image", *path, {}, {}});
     return true;
+  };
+  // A CONTINUED clip is shown where it ends, not its thumbnail (a frame
+  // ~10% in -- a timeline's first): the frame where the part read
+  // starts, then its LAST, so the assistant writes on from there and not
+  // from what the clip showed before (reported, 2026-12-07). `tail`: the
+  // part read, in seconds. Images of 512 at most, as a thumbnail's.
+  auto show_end = [&](AssetId id, double tail) -> std::pair<int, int> {
+    std::pair<int, int> shown{0, 0};
+    if (!p) {
+      return shown;
+    }
+    auto a = p->asset(id);
+    if (!a.ok()) {
+      return shown;
+    }
+    auto n = clip_frames_(*p, *a);
+    auto key = render_key_(*p, id, 0, 0);
+    if (!n.ok() || n->first <= 0 || !key.ok()) {
+      return shown;
+    }
+    const double rate = n->second.num > 0 ? n->second.to_double() : 24.0;
+    const std::int64_t last = n->first - 1;
+    const std::int64_t from = std::clamp<std::int64_t>(
+        last + 1 - std::llround(tail * rate), 0, last);
+    auto frame = [&](std::int64_t f) -> int {
+      auto out = cached_(
+          *req.project,
+          cache::CacheStore::key_for(
+              *key, std::format("enhance-frame-{}-512.jpg", f)),
+          [&](const fs::path& o) -> Status {
+            VALTZ_ASSIGN(fs::path png,
+                         rendered_frame_(*req.project, id, 0, f, 0));
+            return media::write_thumbnail(png, media::MediaType::Image,
+                                          512, o);
+          });
+      if (!out.ok()) {
+        return 0;
+      }
+      images.push_back({"image", *out, {}, {}});
+      return static_cast<int>(images.size());
+    };
+    // A second at least between the two, else the last alone.
+    if (last - from >= std::llround(rate)) {
+      shown.first = frame(from);
+    }
+    shown.second = frame(last);
+    return shown;
+  };
+  auto said_end = [](std::pair<int, int> shown) -> std::string {
+    if (!shown.second) {
+      return {};
+    }
+    std::string s = " (";
+    if (shown.first) {
+      s += std::format("where the part read starts: image {}; ",
+                       shown.first);
+    }
+    return s + std::format("its LAST frame, where the target video "
+                           "begins: image {}, shown above)",
+                           shown.second);
   };
   auto is_picture = [&](AssetId id) {
     auto a = p->asset(id);
@@ -8657,16 +9251,23 @@ Controller::clip_request_(
         if (const double s = seconds_of(*id); s > 0) {
           line += std::format(", {:.1f} s", s);
         }
-        if (show(*id)) {
+        const bool cont = jget<std::string>(e, "role", "") == "continue";
+        if (cont) {
+          const int tf = jget(e, "tail_frames", 0);
+          const double tail = (tf > 0 ? tf : 22) / fps;
+          line += said_end(show_end(*id, tail));
+        } else if (show(*id)) {
           line += std::format(" (a frame of it: image {} shown above)",
                               images.size());
         }
-        if (jget<std::string>(e, "role", "") == "continue") {
+        if (cont) {
           continues = heard = true;
           const double tail = jget(e, "tail_frames", 0) / fps;
           line += std::format(
               " -- the clip the target video continues from: it picks up "
-              "where it ends (its last {:.2f} seconds are read)", tail);
+              "where it ends, after its LAST frame (its last {:.2f} "
+              "seconds are read); what the clip already showed is not "
+              "to be written again", tail);
         } else {
           guided = true;
           line += " -- its subjects, motion or camera to follow, each "
@@ -8718,10 +9319,10 @@ Controller::clip_request_(
         "sound carried on -- write what happens next, not what the clip "
         "already showed",
         c.ok() ? c->name : std::string());
-    if (show(*req.continue_from)) {
-      line += std::format(" (a frame of it: image {} shown above)",
-                          images.size());
-    }
+    const int guide = jget(jget(jget(vp, "continuation", Json::object()),
+                                "guide", Json::object()),
+                           "frames", 22);
+    line += said_end(show_end(*req.continue_from, guide / fps));
     er.references.push_back(std::move(line));
   } else if (p && req.base && req.last &&
              m.has(models::Capability::ImageToVideo) &&
@@ -9751,11 +10352,11 @@ Controller::generate_video(GenerateVideoRequest req)
     return make_error(Code::InvalidArgument, msg::kPromptEmpty);
   }
   bool refs = !req.references.empty() || req.continue_from;
-  if (refs && (req.first || req.last)) {
-    return make_error(Code::InvalidArgument, msg::kVideoFirstOrReferences);
-  }
-  // With references, Auto's video `edit` pick (Ref2VA); else its generate.
-  const char* op = refs ? "edit" : "generate";
+  // With references, Auto's video `edit` pick (Ref2VA); else its
+  // generate -- and with keyframes or a sound beside them too: a model
+  // that keeps those beside references (FL2VA, below).
+  const bool kept_beside = req.first || req.last || req.audio_guide;
+  const char* op = refs && !kept_beside ? "edit" : "generate";
   const models::ModelEntry* m = nullptr;
   const auto auto_pick = [&](std::string_view o) {
     for (const auto& a : auto_models()) {
@@ -9787,8 +10388,30 @@ Controller::generate_video(GenerateVideoRequest req)
   };
   Json guide;
   const bool chosen = !req.model.empty() && req.model != "auto";
-  if (req.continue_from && req.references.empty()) {
-    if (chosen && guide_of(m).is_object()) {
+  // A model that reads references as Ref2VA does without being Ref2VA
+  // (catalog `references` on FL2VA: Ref2VA-like, zero-shot), and one
+  // that keeps keyframes and a guide beside them (`with_keyframes`).
+  const auto refs_of = [](const models::ModelEntry* e) {
+    return e ? jget(jget(e->engine, "vpipe", Json::object()), "references",
+                    Json())
+             : Json();
+  };
+  const auto beside = [&](const models::ModelEntry* e) {
+    return jget(refs_of(e), "with_keyframes", false);
+  };
+  // A guide ASKED for (Ref2VA's): only where the request says through.
+  const auto asked_for = [](const Json& g) {
+    return jget(g, "asked", false);
+  };
+  if (req.continue_through &&
+      !(req.continue_from && chosen && guide_of(m).is_object())) {
+    return make_error(Code::Unsupported, msg::kContinueThroughNotForModel,
+                      {{"model", m ? m->name : req.model}});
+  }
+  if (req.continue_from &&
+      (req.references.empty() || (chosen && beside(m)))) {
+    if (chosen && guide_of(m).is_object() &&
+        (!asked_for(guide_of(m)) || req.continue_through)) {
       guide = guide_of(m);
     } else if (!chosen && (!m || !runs_soon(*m, "video", "edit"))) {
       if (const auto* g = auto_pick("generate"); guide_of(g).is_object()) {
@@ -9797,11 +10420,29 @@ Controller::generate_video(GenerateVideoRequest req)
       }
     }
   }
+  // Guided through the clip's tail, it is no reference: the references
+  // asked for are read beside it.
   if (guide.is_object()) {
-    refs = false;
+    refs = !req.references.empty();
   }
-  if (refs && (!m || !runs_soon(*m, "video", "edit"))) {
+  if (refs && (!m || !(runs_soon(*m, "video", "edit") ||
+                       (refs_of(m).is_object() &&
+                        runs_soon(*m, "video", "generate"))))) {
     return make_error(Code::NotFound, msg::kNoReferenceModel);
+  }
+  // Keyframes, a guide or a sound BESIDE references: where the model
+  // keeps them so and vpipe lays them beside references (generate-
+  // video's `keyframes_with_references`).
+  const bool beside_refs =
+      refs && (req.first || req.last || req.audio_guide ||
+               guide.is_object());
+  if (beside_refs && !beside(m)) {
+    return make_error(Code::InvalidArgument, msg::kVideoFirstOrReferences);
+  }
+  if (beside_refs &&
+      !(_engine && _engine->keyframes_with_references())) {
+    return make_error(Code::Unsupported, msg::kKeyframesBesideReferences,
+                      {{"model", m->name}});
   }
   if (!refs && (!m || !runs_soon(*m, "video", "generate"))) {
     return make_error(Code::NotFound, msg::kNoVideoModel);
@@ -9820,6 +10461,22 @@ Controller::generate_video(GenerateVideoRequest req)
     if (la.kind != project::AssetKind::Image ||
         !jget(vp, "last_frame", false)) {
       return make_error(Code::Unsupported, msg::kVideoEndsOnPicture);
+    }
+  }
+  // Made to a sound (catalog `audio_guide`): not with a clip continued
+  // through its end, which keeps that clip's.
+  if (req.audio_guide) {
+    if (!jget(vp, "audio_guide", false)) {
+      return make_error(Code::Unsupported, msg::kAudioGuideNotForModel,
+                        {{"model", m->name}});
+    }
+    if (guide.is_object()) {
+      return make_error(Code::InvalidArgument, msg::kAudioGuideWithContinue);
+    }
+    VALTZ_ASSIGN(project::Asset ga, p->asset(*req.audio_guide));
+    if (!sounds_(*p, ga, 0)) {
+      return make_error(Code::InvalidArgument, msg::kAudioGuideNeedsSound,
+                        {{"name", ga.name}});
     }
   }
 
@@ -9936,7 +10593,8 @@ Controller::generate_video(GenerateVideoRequest req)
   // picture takes the preset's Turbo LoRA instead -- unless its adapter
   // runs as a plain LoRA, which an ordinary denoise opens on a picture
   // with.
-  if (req.first && !jget(overrides, "taomate_lora", false)) {
+  if ((req.first || req.last || refs || req.audio_guide) &&
+      !jget(overrides, "taomate_lora", false)) {
     overrides["taomate"] = false;
   }
   // A clip CONTINUED is settled as one (TuningContext::continuation): the
@@ -10064,9 +10722,26 @@ Controller::generate_video(GenerateVideoRequest req)
     r.params["continue_guide"] = {{"frames", overlap},
                                   {"latents", jget(guide, "latents", 7)}};
     r.inputs.push_back({"continue", *req.continue_from, 0});
+    // ...asked for (Ref2VA's): recorded, so a rebuild is made alike.
+    if (req.continue_through) {
+      r.params["continue_through"] = true;
+    }
+  }
+  // Made to a sound: pinned from its first frame, kept as its sound.
+  if (req.audio_guide) {
+    r.params["audio_guide"] = true;
+    r.inputs.push_back({"audio_guide", *req.audio_guide, 0});
+  }
+  if (beside_refs) {
+    r.params["keyframes_with_references"] = true;
   }
   if (refs) {
-    VALTZ_ASSIGN(Json media, video_references_(*p, req, *m, fps));
+    // Guided, the clip continued is the guide, not a reference.
+    GenerateVideoRequest read = req;
+    if (guide.is_object()) {
+      read.continue_from.reset();
+    }
+    VALTZ_ASSIGN(Json media, video_references_(*p, read, *m, fps));
     r.params["reference_media"] = media["list"];
     // The order the model reads them in: the recipe's inputs.
     for (const auto& e : media["list"]) {
@@ -10116,7 +10791,8 @@ Controller::generate_video(GenerateVideoRequest req)
   std::optional<JobId> rewrite;
   if (refiner) {
     const auto [refine, from] = refine_words_(
-        *m, *refiner, segs, jget<std::string>(r.params, "prompt", ""));
+        *m, *refiner, segs, jget<std::string>(r.params, "prompt", ""),
+        refs);
     if (!refine.empty()) {
       r.params["regenerate_prompt"] = refine;
       r.params["regenerate_prompt_from"] = from;
@@ -10171,8 +10847,14 @@ Controller::generate_video(GenerateVideoRequest req)
       if (!req.first) {
         x["keyframes"] = "last";
       }
+      if (!req.references.empty()) {
+        x["references"] = id_list(req.references);
+      }
     } else {
       refs = req.references;
+    }
+    if (req.audio_guide) {
+      x["audio_guide"] = req.audio_guide->str();
     }
     if (row != refs) {
       x["row"] = id_list(row);
@@ -10185,6 +10867,9 @@ Controller::generate_video(GenerateVideoRequest req)
     }
     if (req.continue_latents) {
       x["continue_latents"] = true;
+    }
+    if (req.continue_through) {
+      x["continue_through"] = true;
     }
     if (req.keep_latents) {
       x["keep_latents"] = true;
@@ -10911,9 +11596,17 @@ Controller::ready_(const models::ModelEntry& e) const
   // What it needs, with its weights: a FRAME (catalog `frame`: configs,
   // no DiT) is ready itself -- a DiT of Custom's runs it -- but serves
   // no model that needs it (a refiner, P-H3-Image read its DiT).
+  // A part it reads (catalog `shares`) counts where it is found for it:
+  // a ComfyUI file of it, a folder beside it (find_part_).
+  const auto ei = _store->info(e);
   const auto whole = [&](const models::ModelEntry& x) {
     const auto i = _store->info(x);
-    return i.state == models::InstallState::Installed && !i.frame;
+    if (i.state == models::InstallState::Installed && !i.frame) {
+      return true;
+    }
+    return std::ranges::any_of(e.shares, [&](const auto& sh) {
+      return sh.model == x.id && !find_part_(e, ei.dir, &ei, sh).empty();
+    });
   };
   return installed(e) && models::needs_met(_catalog, e, whole);
 }
@@ -10922,7 +11615,7 @@ std::pair<std::string, std::string>
 Controller::refine_words_(const models::ModelEntry& m,
                           const models::ModelEntry& refiner,
                           const assist::PromptSegments& segs,
-                          const std::string& prompt) const
+                          const std::string& prompt, bool referenced) const
 {
   // The words a clip's regenerate pass reads (DESIGN §4q), in ONE place:
   //  1. the prompt's own "regenerate_prompt:" segment -- the person's, or
@@ -10951,7 +11644,10 @@ Controller::refine_words_(const models::ModelEntry& m,
   // In context (Open-H3-Regenerate-2K-IC) the refine reads words always
   // -- the scene after the release's task -- and only the draft as a
   // reference: <Picture 1> and the rest named in words.
-  if ((base.empty() || base == m.id) && !jget(spec, "in_context", false)) {
+  // A draft that read references (Ref2VA-like on FL2VA) is no
+  // conditioning its refine can read: words of its own, as Ref2VA's.
+  if ((base.empty() || base == m.id) && !jget(spec, "in_context", false) &&
+      !referenced) {
     return {};
   }
   std::string made = assist::refine_prompt(prompt);
@@ -13069,6 +13765,28 @@ Controller::submit_build_(
       needs.push_back(id);
     }
   }
+  // ...and what those need beside them that is on its way: a download of
+  // MiniMax H3's partition brings its text encoder and VAE after its own
+  // files (catalog `comes_with`), and a job waiting for it alone would
+  // be released with its folder not whole. Only those downloading: one
+  // not here and not coming is resolve_build_'s to refuse, as before.
+  for (std::size_t i = 0; i < needs.size(); ++i) {
+    const auto* ne = _catalog.find(needs[i]);
+    if (ne == nullptr) {
+      continue;
+    }
+    std::vector<std::string> more = ne->requires_models;
+    more.insert(more.end(), ne->requires_one_of.begin(),
+                ne->requires_one_of.end());
+    for (const auto& sh : ne->shares) {
+      more.push_back(sh.model);
+    }
+    for (const auto& id : more) {
+      if (downloading(id) && std::ranges::find(needs, id) == needs.end()) {
+        needs.push_back(id);
+      }
+    }
+  }
   // Where Start's menu said it runs (GenerateImageRequest::run_on): ""
   // the offload policy; "here"; "member:<id>"; "split".
   const std::string run_on = take_run_on_(aid);
@@ -13554,6 +14272,14 @@ Controller::resolve_build_(const std::string& model, const Json& params,
       }
       VALTZ_ASSIGN(engine::ModelRef base, resolve_model_(*be, false));
       ref.regenerate_base = base.dir;
+      // Its parts apart too: the same files (one text encoder and VAE
+      // for both partitions), given to its stages as to the draft's.
+      for (const auto& [k, f] : base.parts) {
+        ref.parts.emplace(k, f);
+      }
+      if (!base.parts.empty()) {
+        ref.parts_for.push_back(base.dir);
+      }
       ref.regenerate_base_engine = base.engine;
       const auto bi = _store->info(*be);
       ref.regenerate_base_dit = bi.part("dit");
@@ -13635,6 +14361,17 @@ Controller::resolve_build_(const std::string& model, const Json& params,
                         {{"model", ee->name}});
     }
     ref.encoder = ei.path();
+    // A partition whose text encoder is a part of its own (catalog
+    // `shares`): that part, where it is -- MiniMax-H3-Image conditions on
+    // it whether or not it lies in the partition's folder.
+    for (const auto& sh : ee->shares) {
+      if (sh.path == "text_encoder") {
+        if (const fs::path at = find_part_(*ee, ei.dir, &ei, sh);
+            !at.empty()) {
+          ref.encoder = at;
+        }
+      }
+    }
   }
   // A listener's helpers (DESIGN §4h): the voice detector and the
   // tagger, CoreML packages unpacked beside their archives (catalog
@@ -14981,7 +15718,8 @@ Controller::fleet_self_() const
     // Its own files to hand over: its original where it is here, and
     // its compressed copy (DESIGN §8b) -- in use or set aside -- apart;
     // not a quantized variant (made here from its source).
-    if (m.quantize_from.empty() &&
+    // (Nor a frame whose parts are files elsewhere: no copy of it whole.)
+    if (m.quantize_from.empty() && !info.frame_laid &&
         (info.compressed_bits == 0 ||
          (!info.other_dir.empty() && info.other_bits == 0))) {
       shares.push_back(m.id);

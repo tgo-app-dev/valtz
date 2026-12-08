@@ -367,7 +367,17 @@ Controller::train_lora(const Json& req)
          jget(vp, "encoder_from", std::vector<std::string>{})) {
       const auto* ee = _catalog.find(id);
       if (ee && _store->info(*ee).state == models::InstallState::Installed) {
-        encoder = _store->info(*ee).path();
+        const auto ei = _store->info(*ee);
+        encoder = ei.path();
+        // A partition's own text encoder part, where it is.
+        for (const auto& sh : ee->shares) {
+          if (sh.path == "text_encoder") {
+            if (const auto at = find_part_(*ee, ei.dir, &ei, sh);
+                !at.empty()) {
+              encoder = at;
+            }
+          }
+        }
         break;
       }
     }
@@ -498,6 +508,8 @@ Controller::train_lora(const Json& req)
   spec.model.id = m->id;
   fit_parts_(*m);
   spec.model.dir = info.path();
+  // Its text encoder and VAEs where they are (catalog `shares`).
+  VALTZ_TRY(parts_apart_(*m, info, spec.model));
   // Its previews named by when it began: a resumed run's follow the
   // run's before them, in order.
   spec.params = {{"dataset", ds}, {"optimizer", opt}, {"train", tr},

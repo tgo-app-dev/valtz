@@ -496,8 +496,15 @@ scene longer than a few seconds -- rather than cut from their clips
    one if they ask). Never with `references`.
    `continue_by: "reference"` -- the shot before's last
    seconds read again as a picture and sound -- only when the person
-   asks for that; with `references` (pictures to keep someone the
-   same), the latents are carried beside them.
+   asks for that. With picture `references` (to keep someone the same,
+   or bring someone in), MiniMax H3 FL2VA reads them BESIDE the guided
+   end -- latent-guided still, no seam -- and the shot may end on a
+   picture (`last`) as well. With a clip, a sound or a RefMod among
+   them, MiniMax H3 Ref2VA carries on the same way, guided through the
+   shot before's end with its references beside it (the result's
+   `continued_by` says "latent-guided"): never fall back to
+   `continue_by: "reference"` for that -- read again as a reference, the
+   shot before comes out a little taller and jumps at the seam.
 5. Plan the seams: end each shot on a held moment -- a pose, a look,
    nothing moving fast -- and begin the next from it. Show in a shot what
    the next one will use (a door, a lamp) before it is used.
@@ -537,6 +544,29 @@ scene longer than a few seconds -- rather than cut from their clips
    <Picture 1> or <Video 1>; a voice in it <Audio 1>): use those names --
    "<Subject 1> is the ginger woman in <Picture 1>." A RefMod the person
    imported is used the same way.
+   PICTURES BESIDE ITS FIRST AND LAST FRAMES (MiniMax H3 FL2VA reading
+   picture `references` as Ref2VA does, when
+   `can_draw_on_pictures_beside_frames`):
+   a shot may draw on references AND end on a picture (`last`) -- that
+   holds. OPENING on a picture (`first`) beside references keeps who is
+   in it but not always the scene: the light and the room can change
+   (the result's `first_beside_references`). When the person wants a
+   shot to open on a picture exactly AND draw on references, make it in
+   TWO shots: the first from `first` alone -- no references, a short
+   moment (2-3 s) -- then the next with `continues: true` and the
+   `references` (and `last`, if it ends on one): it redoes the first
+   shot's end from its latents and carries on, the references walking
+   in. Say why it is two shots.
+   LIP SYNC -- someone speaking or singing a given recording (when
+   `can_make_shots_to_a_sound`): the sound's id as `audio_guide` (MiniMax
+   H3 FL2VA). The shot is MADE TO
+   it: its picture follows the sound -- the lips with a voice -- and the
+   sound is its own sound (no `soundtrack`, no `add_sound`). Give who
+   speaks as `first` (a portrait, framed as the shot) or as picture
+   `references`; write them speaking or singing, the words not needed;
+   `soundscape` "N/A" or the room's ambience alone; `seconds` the
+   recording's length (a longer recording is cut there). Not with
+   `continues`: a shot carried on keeps the shot before's sound.
    A MUSIC VIDEO: the song as `soundtrack` -- the shot's own sound, as it
    is -- and its singer's picture in `references` (not `first`); the shot
    as long as the part of the song it covers. Its sound IS the song: do

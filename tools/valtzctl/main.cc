@@ -342,8 +342,9 @@ usage()
       "        [--first <file|asset-id>] [--last <file|asset-id>]\n"
       "        [--tune k=v,...]\n"
       "        [--ref <file|asset-id> [--whole|--latents-only]]...\n"
-      "        [--continue <clip>]\n"
-      "        [--tail-seconds s] [--latents | --clean] [--song-sound]\n"
+      "        [--continue <clip>] [--audio-guide <sound>]\n"
+      "        [--tail-seconds s] [--latents | --clean] [--through]\n"
+      "        [--song-sound]\n"
       "        [--keep-latents] [--regenerate | --no-regenerate]\n"
       "        [--no-preview]\n"
       "        (a clip with its soundtrack, MiniMax H3; the length goes\n"
@@ -6644,7 +6645,7 @@ main(int argc, char** argv)
                  a == "--vae" || a == "--dial") {
         lora_arg(req.tuning, a, next());
       } else if (a == "--first" || a == "--last" || a == "--ref" ||
-                 a == "--continue") {
+                 a == "--continue" || a == "--audio-guide") {
         auto r = reference_asset(c, *pid, next());
         if (!r.ok()) {
           return fail(r.error());
@@ -6655,6 +6656,9 @@ main(int argc, char** argv)
           req.last = *r;
         } else if (a == "--ref") {
           req.references.push_back(*r);
+        } else if (a == "--audio-guide") {
+          // The sound the clip is made to (FL2VA): lips follow a voice.
+          req.audio_guide = *r;
         } else {
           req.continue_from = *r;
         }
@@ -6674,6 +6678,10 @@ main(int argc, char** argv)
         req.tail_seconds = std::atof(next().c_str());
       } else if (a == "--latents") {
         req.continue_latents = true;
+      } else if (a == "--through") {
+        // Through its end on Ref2VA: its last 22 frames redone, the
+        // references read beside them (FL2VA, chosen, always is).
+        req.continue_through = true;
       } else if (a == "--clean") {
         // Through its end from its kept latents, the guide cleaned.
         req.continue_latents = true;

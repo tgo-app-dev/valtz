@@ -314,9 +314,12 @@ public:
   //  in order], "whole"?: [those clips and sounds kept whole, not cut
   //  to the clip's length], "latents_only"?: [those RefMods given to the
   //  video model alone, unseen by the prompt encoder],
-  //  "continue"?: a clip to carry on from (its tail),
+  //  "continue"?: a clip to carry on from (its tail), "audio_guide"?: a
+  //  sound (or a clip's) the clip is made to -- FL2VA: lips follow it,
   //  "tail_seconds"?, "continue_latents"?: bool (from the latents it
-  //  kept), "keep_latents"?: bool (this clip's kept with it),
+  //  kept), "continue_through"?: bool (through its end, on a model
+  //  whose guide is asked for -- Ref2VA), "keep_latents"?: bool (this
+  //  clip's kept with it),
   //  "reference_sound"?: bool (the first sound's own as
   //  the soundtrack), "inline"?: [asset ids mentioned in the prompt]}:
   // a clip with its soundtrack (Controller::generate_video). Its

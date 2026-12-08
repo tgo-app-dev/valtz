@@ -1354,6 +1354,12 @@ public:
   bool available() const override { return true; }
   // What an older vpipe lacks (kOpRegenerateInContext, ...): none here.
   std::set<std::string, std::less<>> lacks;
+  // vpipe's minimax-h3-parts/1: a partition's parts read where they are.
+  bool parts_apart = false;
+  bool reads_parts_apart() const override { return parts_apart; }
+  // vpipe's minimax-h3-keyframes-with-references/1.
+  bool kf_with_refs = false;
+  bool keyframes_with_references() const override { return kf_with_refs; }
   bool
   supports(std::string_view op) const override
   {
@@ -3806,11 +3812,40 @@ TEST(controller, minimax_h3_parts_are_laid_into_each_partition)
   engine->end(*dl);
   // Its parts not here yet: not ready, nothing laid.
   CHECK(!fs::exists(fs::symlink_status(repo / "Ref2VA" / "text_encoder")));
+  // A clip asked for now WAITS for them: released with its own files
+  // alone, vpipe's video-ref-encoder, conditioner and audio decoder would
+  // find no text_encoder, video_vae or audio_vae in its folder.
+  auto pid = ctl.create_project(root / "P.valtz", "parts");
+  REQUIRE_OK(pid);
+  GenerateVideoRequest req;
+  req.project = *pid;
+  req.model = "minimax-h3-ref2va";
+  req.prompt = "A fox trotting through snow at dawn.";
+  req.width = 832;
+  req.height = 480;
+  req.frames = 39;
+  req.preference = "quality";
+  REQUIRE_OK(ctl.generate_video(req));
   write("text_encoder/model-00001-of-00014.safetensors");
   engine->end(te);
+  // The encoder here, the VAE not: still waiting -- and the encoder laid
+  // in already, with nothing laid for the VAE.
+  CHECK(engine->held_of(engine::kOpGenerateVideo).empty());
+  CHECK(fs::is_symlink(repo / "Ref2VA" / "text_encoder"));
+  CHECK(!fs::exists(fs::symlink_status(repo / "Ref2VA" / "video_vae")));
   write("FL2VA/video_vae/source/model.safetensors");
   write("FL2VA/audio_vae/model.safetensors");
   engine->end(va);
+  REQUIRE(eventually(
+      [&] { return !engine->held_of(engine::kOpGenerateVideo).empty(); },
+      10));
+  const auto* run =
+      engine->spec(engine->held_of(engine::kOpGenerateVideo).front());
+  REQUIRE(run != nullptr);
+  CHECK(run->model.dir == repo / "Ref2VA");
+  CHECK(fs::exists(run->model.dir / "video_vae" / "source" /
+                   "model.safetensors"));
+  CHECK(fs::exists(run->model.dir / "audio_vae" / "model.safetensors"));
   CHECK(info("minimax-h3-ref2va").state == models::InstallState::Installed);
   CHECK(info("minimax-h3-vae").dir == repo / "FL2VA");
   // Laid whole: each part a link, relative.
@@ -3861,6 +3896,324 @@ TEST(controller, minimax_h3_parts_are_laid_into_each_partition)
   CHECK(fs::exists(repo / "FL2VA" / "video_vae" / "source" /
                    "model.safetensors"));
   CHECK(info("minimax-h3-fl2va").state == models::InstallState::Installed);
+
+  // Ref2VA's download queued with the encoder here: no FRAME laid in its
+  // folder meanwhile (it would be fetched over, its marker left).
+  auto queued = ctl.download_model("minimax-h3-ref2va");
+  REQUIRE_OK(queued);
+  // (The encoder's tokenizer and processor files, which a frame copies:
+  // with them, a Ref2VA not coming would be framed here.)
+  for (const char* f : {"tokenizer_config.json", "tokenizer.json",
+                        "merges.txt", "vocab.json", "chat_template.json",
+                        "preprocessor_config.json",
+                        "video_preprocessor_config.json"}) {
+    write(fs::path("text_encoder") / f);
+  }
+  ctl.rescan_models();
+  CHECK(!fs::exists(repo / "Ref2VA" / models::ModelStore::kFrameMarker));
+  CHECK(!fs::exists(repo / "Ref2VA" / "model_index.json"));
+  engine->start(*queued);
+  write("Ref2VA/model_index.json");
+  write("Ref2VA/transformer/model-00001-of-00013.safetensors");
+  engine->end(*queued);
+  CHECK(info("minimax-h3-ref2va").state == models::InstallState::Installed);
+  CHECK(fs::is_symlink(repo / "Ref2VA" / "video_vae"));
+
+  // Its VAE gone (deleted by hand): FL2VA's folder no longer whole, so a
+  // clip on it is refused naming the part, not handed to vpipe without it.
+  fs::remove_all(repo / "FL2VA" / "audio_vae");
+  ctl.rescan_models();
+  req.model = "minimax-h3-ref2va";
+  const auto gone = ctl.generate_video(req);
+  REQUIRE(!gone.ok());
+  CHECK(gone.error().key == msg::kModelPartMissing.key);
+}
+
+namespace {
+
+// A .safetensors of one tiny tensor, its header's `__metadata__` `meta`:
+// what a check reads of a model's file.
+void
+tiny_safetensors(const fs::path& f, const Json& meta = Json::object())
+{
+  Json h = {{"t", {{"dtype", "BF16"}, {"shape", {1}},
+                   {"data_offsets", {0, 2}}}}};
+  if (!meta.empty()) {
+    h["__metadata__"] = meta;
+  }
+  std::string text = h.dump();
+  text.append((8 - text.size() % 8) % 8, ' ');
+  fs::create_directories(f.parent_path());
+  std::ofstream out(f, std::ios::binary);
+  const std::uint64_t len = text.size();
+  for (int i = 0; i < 8; ++i) {
+    out.put(static_cast<char>((len >> (8 * i)) & 0xff));
+  }
+  out << text << std::string(2, '\0');
+}
+
+void
+put_text(const fs::path& f, const std::string& text)
+{
+  fs::create_directories(f.parent_path());
+  std::ofstream(f) << text;
+}
+
+}
+
+// A partition's PARTS where they are (catalog `shares`): reported from a
+// person's Mac -- Ref2VA and FL2VA downloaded by vpipe's own fetch into
+// a folder Valtz does not scan, linked into it; the text encoder in
+// Valtz's models folder; the VAEs in FL2VA's folder, its DiT never
+// fetched. Nothing is written into the folders linked: Ref2VA is
+// checked with its encoder said to be Valtz's and its VAEs FL2VA's
+// beside it (not missing), FL2VA's folder of VAEs alone is not FL2VA,
+// and a clip runs on Ref2VA with each part given where it is -- refused
+// by an engine that reads parts only from a model's folder. A folder
+// beside it is looked in only where the part's own download is not.
+TEST(controller, an_h3_partitions_parts_are_found_where_they_are)
+{
+  auto root = test::temp_dir("ctl-h3-apart");
+  const fs::path models = root / "models";
+  const fs::path own = models / "MiniMaxAI" / "MiniMax-H3";
+  const fs::path ext = root / "elsewhere" / "local" / "MiniMaxAI" /
+                       "MiniMax-H3";
+  auto cat = models::Catalog::builtin();
+  REQUIRE_OK(cat);
+  // The encoder, downloaded into Valtz's models folder.
+  put_text(own / "text_encoder" / "config.json",
+           R"({"model_type": "qwen3_vl"})");
+  tiny_safetensors(own / "text_encoder" / "model-00001-of-00014.safetensors");
+  // Ref2VA by its pieces elsewhere: its own files alone.
+  put_text(ext / "Ref2VA" / "model_index.json",
+           to_text(cat->find("minimax-h3-ref2va")->frame["files"]
+                       ["model_index.json"]));
+  put_text(ext / "Ref2VA" / "transformer" / "config.json",
+           R"({"_class_name": "MiniMaxH3DiTModel"})");
+  tiny_safetensors(ext / "Ref2VA" / "transformer" /
+                   "model-00001-of-00013.safetensors");
+  put_text(ext / "Ref2VA" / "tokenizer" / "tokenizer.json", "{}");
+  put_text(ext / "Ref2VA" / "processor" / "tokenizer.json", "{}");
+  // ...and the VAEs in FL2VA's folder beside it, its DiT not.
+  put_text(ext / "FL2VA" / "video_vae" / "config.json",
+           R"({"_class_name": "MiniMaxH3VideoVAE"})");
+  tiny_safetensors(ext / "FL2VA" / "video_vae" / "source" /
+                   "model.safetensors");
+  put_text(ext / "FL2VA" / "audio_vae" / "config.json",
+           R"({"_class_name": "MiniMaxH3AudioVAE"})");
+  tiny_safetensors(ext / "FL2VA" / "audio_vae" / "model.safetensors");
+  // FL2VA linked there by a Valtz that read a linked folder whole.
+  put_text(root / "support" / "model-links.json",
+           Json{{"minimax-h3-fl2va", (ext / "FL2VA").string()}}.dump());
+
+  ControllerConfig cfg;
+  cfg.support_root = root / "support";
+  cfg.model_roots = {models};
+  cfg.with_engine = false;
+  cfg.extensions = false;
+  HeldEngine* engine = nullptr;
+  cfg.engine_factory = [&engine] {
+    auto e = std::make_unique<HeldEngine>();
+    engine = e.get();
+    return std::unique_ptr<engine::Engine>(std::move(e));
+  };
+  auto made = Controller::create(cfg);
+  REQUIRE_OK(made);
+  Controller& ctl = **made;
+  auto info = [&](const char* id) {
+    ctl.rescan_models();
+    return ctl.model_store().info(*ctl.catalog().find(id));
+  };
+  // A folder of its VAEs alone is not FL2VA.
+  CHECK(info("minimax-h3-fl2va").state != models::InstallState::Installed);
+
+  auto linked = ctl.link_model("minimax-h3-ref2va", ext / "Ref2VA");
+  REQUIRE_OK(linked);
+  CHECK(jget(*linked, "linked", false));
+  const std::string said = linked->dump();
+  CHECK(said.find("core.check_part_from") != std::string::npos);
+  CHECK(said.find("core.check_component_missing") == std::string::npos);
+  CHECK(info("minimax-h3-ref2va").state == models::InstallState::Installed);
+  // Nothing laid in the folder linked.
+  for (const char* p : {"text_encoder", "video_vae", "audio_vae"}) {
+    CHECK(!fs::exists(fs::symlink_status(ext / "Ref2VA" / p)));
+  }
+
+  auto pid = ctl.create_project(root / "P.valtz", "apart");
+  REQUIRE_OK(pid);
+  GenerateVideoRequest req;
+  req.project = *pid;
+  req.model = "minimax-h3-ref2va";
+  req.prompt = "A fox trotting through snow at dawn.";
+  req.width = 832;
+  req.height = 480;
+  req.frames = 39;
+  req.preference = "quality";
+  // An engine that reads a model's parts only from its folder: refused,
+  // naming where the part is.
+  const auto older = ctl.generate_video(req);
+  REQUIRE(!older.ok());
+  CHECK(older.error().key == msg::kModelPartsNeedEngine.key);
+
+  engine->parts_apart = true;
+  auto spec_of_next = [&]() -> std::optional<engine::JobSpec> {
+    const auto before = engine->held_of(engine::kOpGenerateVideo).size();
+    if (!ctl.generate_video(req).ok()) {
+      return std::nullopt;
+    }
+    const auto held = engine->held_of(engine::kOpGenerateVideo);
+    if (held.size() != before + 1 || engine->spec(held.back()) == nullptr) {
+      return std::nullopt;
+    }
+    return *engine->spec(held.back());
+  };
+  auto spec = spec_of_next();
+  REQUIRE(spec.has_value());
+  CHECK(spec->model.dir == ext / "Ref2VA");
+  REQUIRE(spec->model.parts.size() == 3);
+  CHECK(spec->model.parts.at("text_encoder") == own / "text_encoder");
+  CHECK(spec->model.parts.at("video_vae") == ext / "FL2VA" / "video_vae");
+  CHECK(spec->model.parts.at("audio_vae") == ext / "FL2VA" / "audio_vae");
+  REQUIRE(spec->model.parts_for.size() == 1);
+  CHECK(spec->model.parts_for[0] == ext / "Ref2VA");
+
+  // An encoder in its repo's folder: passed over while the encoder's own
+  // download is here...
+  put_text(ext / "text_encoder" / "config.json",
+           R"({"model_type": "qwen3_vl"})");
+  tiny_safetensors(ext / "text_encoder" / "model.safetensors");
+  spec = spec_of_next();
+  REQUIRE(spec.has_value());
+  CHECK(spec->model.parts.at("text_encoder") == own / "text_encoder");
+  // ...used once it is gone.
+  fs::remove_all(own / "text_encoder");
+  ctl.rescan_models();
+  spec = spec_of_next();
+  REQUIRE(spec.has_value());
+  CHECK(spec->model.parts.at("text_encoder") == ext / "text_encoder");
+  // A folder beside it that is not the part (no weights): not taken.
+  fs::remove(ext / "text_encoder" / "model.safetensors");
+  ctl.rescan_models();
+  const auto none = ctl.generate_video(req);
+  REQUIRE(!none.ok());
+  CHECK(none.error().key == msg::kModelPartMissing.key);
+}
+
+// MiniMax H3 REGISTERED FROM COMFYUI FILES (catalog `check.comfy`): the
+// partitions linked to a ComfyUI models folder -- or one of its DiT files
+// -- as their PARTS: each one's own DiT (by its file's name: the two are
+// one architecture; pi-H3's pruned DiT another model's), the text
+// encoder and both VAEs, each told by its header. With no tokenizer here
+// it is said; the tokenizer downloaded alone (into FL2VA's own folder),
+// each partition's frame is laid in Valtz's models folder and it is
+// whole -- a clip on it given its DiT and parts as the ComfyUI files.
+TEST(controller, h3_partitions_are_registered_from_comfyui_files)
+{
+  auto root = test::temp_dir("ctl-h3-comfy");
+  const fs::path models = root / "models";
+  const fs::path comfy = root / "ComfyUI" / "models";
+  const Json dit_meta = {
+      {"config", R"({"transformer": {"image_model": "minimax_h3"}})"}};
+  for (const char* f : {"minimax_h3_fl2va_bf16", "minimax_h3_ref2va_bf16",
+                        "minimax_h3_fl2va_pruned_bf16",
+                        "minimax_h3_fl2va_int8_convrot"}) {
+    tiny_safetensors(comfy / "diffusion_models" /
+                         (std::string(f) + ".safetensors"),
+                     dit_meta);
+  }
+  tiny_safetensors(comfy / "diffusion_models" / "krea2_turbo.safetensors");
+  tiny_safetensors(comfy / "text_encoders" /
+                       "qwen3vl_32b_minimax_h3_bf16.safetensors",
+                   {{"minimax_h3_te", "{}"}});
+  tiny_safetensors(comfy / "vae" / "minimax_h3_video_vae_fp16.safetensors",
+                   {{"minimax_h3_video_vae", "{}"}});
+  tiny_safetensors(comfy / "vae" / "minimax_h3_audio_vae_fp32.safetensors",
+                   {{"minimax_h3_audio_vae", "{}"}});
+
+  ControllerConfig cfg;
+  cfg.support_root = root / "support";
+  cfg.model_roots = {models};
+  cfg.with_engine = false;
+  cfg.extensions = false;
+  HeldEngine* engine = nullptr;
+  cfg.engine_factory = [&engine] {
+    auto e = std::make_unique<HeldEngine>();
+    e->parts_apart = true;
+    engine = e.get();
+    return std::unique_ptr<engine::Engine>(std::move(e));
+  };
+  auto made = Controller::create(cfg);
+  REQUIRE_OK(made);
+  Controller& ctl = **made;
+  auto info = [&](const char* id) {
+    ctl.rescan_models();
+    return ctl.model_store().info(*ctl.catalog().find(id));
+  };
+
+  auto l = ctl.link_model("minimax-h3-fl2va", root / "ComfyUI");
+  REQUIRE_OK(l);
+  CHECK(jget(*l, "linked", false));
+  auto parts = ctl.model_store().part_links_of("minimax-h3-fl2va");
+  REQUIRE(parts.size() == 4);
+  CHECK(parts["dit"] == comfy / "diffusion_models" /
+                            "minimax_h3_fl2va_bf16.safetensors");
+  CHECK(parts["text_encoder"] ==
+        comfy / "text_encoders" / "qwen3vl_32b_minimax_h3_bf16.safetensors");
+  CHECK(parts["video_vae"] ==
+        comfy / "vae" / "minimax_h3_video_vae_fp16.safetensors");
+  CHECK(parts["audio_vae"] ==
+        comfy / "vae" / "minimax_h3_audio_vae_fp32.safetensors");
+  CHECK(l->dump().find("core.model_needs_tokenizer") != std::string::npos);
+  CHECK(info("minimax-h3-fl2va").state != models::InstallState::Installed);
+
+  // Its tokenizer downloaded alone, into FL2VA's own folder.
+  const fs::path fl2va = models / "MiniMaxAI" / "MiniMax-H3" / "FL2VA";
+  put_text(fl2va / "tokenizer" / "tokenizer.json", "{}");
+  put_text(fl2va / "tokenizer" / "tokenizer_config.json", "{}");
+  CHECK(info("minimax-h3-tokenizer").state ==
+        models::InstallState::Installed);
+  auto fi = info("minimax-h3-fl2va");
+  CHECK(fi.state == models::InstallState::Installed);
+  CHECK(!fi.frame);
+  CHECK(fi.frame_laid);
+  CHECK(fs::exists(fl2va / "model_index.json"));
+  CHECK(fs::exists(fl2va / "transformer" / "config.json"));
+
+  // Ref2VA linked to its DiT's file: the ComfyUI folder around it.
+  auto r = ctl.link_model("minimax-h3-ref2va",
+                          comfy / "diffusion_models" /
+                              "minimax_h3_ref2va_bf16.safetensors");
+  REQUIRE_OK(r);
+  CHECK(ctl.model_store().part_links_of("minimax-h3-ref2va")["dit"] ==
+        comfy / "diffusion_models" / "minimax_h3_ref2va_bf16.safetensors");
+  CHECK(info("minimax-h3-ref2va").state == models::InstallState::Installed);
+  CHECK(fs::exists(models / "MiniMaxAI" / "MiniMax-H3" / "Ref2VA" /
+                   "tokenizer" / "tokenizer.json"));
+
+  auto pid = ctl.create_project(root / "P.valtz", "comfy");
+  REQUIRE_OK(pid);
+  GenerateVideoRequest req;
+  req.project = *pid;
+  req.model = "minimax-h3-fl2va";
+  req.prompt = "A fox trotting through snow at dawn.";
+  req.width = 832;
+  req.height = 480;
+  req.frames = 39;
+  req.preference = "quality";
+  REQUIRE_OK(ctl.generate_video(req));
+  const auto held = engine->held_of(engine::kOpGenerateVideo);
+  REQUIRE(held.size() == 1);
+  const engine::JobSpec* spec = engine->spec(held[0]);
+  REQUIRE(spec != nullptr);
+  CHECK(spec->model.dir == fl2va);
+  CHECK(spec->model.dit == parts["dit"]);
+  CHECK(spec->model.parts.at("text_encoder") == parts["text_encoder"]);
+  CHECK(spec->model.parts.at("video_vae") == parts["video_vae"]);
+  CHECK(spec->model.parts.at("audio_vae") == parts["audio_vae"]);
+
+  // Its ComfyUI files let go: its frame alone again.
+  REQUIRE_OK(ctl.unlink_model("minimax-h3-fl2va", true));
+  CHECK(info("minimax-h3-fl2va").frame);
 }
 
 // A partition's FRAME (catalog `frame`): with MiniMax H3's text encoder
@@ -12617,11 +12970,12 @@ TEST(controller, the_agent_thinks_on_a_model_of_its_own_within_its_memory)
 // counted against what it holds -- the weights beside its cache and the
 // cache it is given, a token as the catalog says vpipe books it
 // (DeepSeek's ~7,900 bytes) -- in the memory vpipe sizes it in (the Mac's
-// less 8 GB, 85% of the GPU's working set): DeepSeek's whole 1,048,576
-// tokens fit a 64 GB Mac with Auto's cache (it shrinks for them, to its
-// floor at most) and a 128 GB one with 32 GB, and are given when the
-// person asks (Auto keeps the catalog's 131,072); a cache asked for is
-// kept whole, so a larger one leaves less.
+// less 8 GB, 85% of the GPU's working set, a size asked for too: past
+// it DeepSeek's cache pages): DeepSeek's whole
+// 1,048,576 tokens fit a 64 GB Mac with Auto's cache (it shrinks for
+// them, to its floor at most) and a 128 GB one with 32 GB, and are given
+// when the person asks (Auto keeps the catalog's 131,072); a cache asked
+// for is kept whole, so a larger one leaves less.
 TEST(controller, the_agents_expert_cache_trades_its_context)
 {
   auto root = test::temp_dir("ctl-expert-cache");
@@ -12717,6 +13071,9 @@ TEST(controller, the_agents_expert_cache_trades_its_context)
     CHECK(ctl.agent_settings()["expert_cache_gb"] == 32);
     CHECK(std::abs(p["cache_gb"].get<double>() -
                    p["cache_auto_gb"].get<double>()) < 1e-6);
+    CHECK(std::abs(p["cache_asked_gb"].get<double>() - 32.0) < 1e-6);
+    CHECK(std::abs(p["cache_most_gb"].get<double>() -
+                   p["cache_auto_gb"].get<double>()) < 1e-6);
     const int f = p["context"]["fits"].get<int>();
     CHECK(f == 32768);
     // A 16 GB one leaves 9.3 GB: about 1.2 million tokens, all of it.
@@ -12724,10 +13081,14 @@ TEST(controller, the_agents_expert_cache_trades_its_context)
     CHECK(fits(ctl) == 1048576);
     REQUIRE_OK(ctl.set_agent_settings({{"expert_cache_gb", 32}}));
     CHECK(p["context"]["here"] == f);
-    // Refused: under 8 GB, below 0.
-    CHECK(ctl.set_agent_settings({{"expert_cache_gb", 4}}).code() ==
-          Code::InvalidArgument);
+    // A few GB taken (a small MoE on a small Mac); refused: below 0,
+    // past 4096.
+    REQUIRE_OK(ctl.set_agent_settings({{"expert_cache_gb", 4}}));
+    CHECK(ctl.agent_settings()["expert_cache_gb"] == 4);
+    REQUIRE_OK(ctl.set_agent_settings({{"expert_cache_gb", 32}}));
     CHECK(ctl.set_agent_settings({{"expert_cache_gb", -1}}).code() ==
+          Code::InvalidArgument);
+    CHECK(ctl.set_agent_settings({{"expert_cache_gb", 4097}}).code() ==
           Code::InvalidArgument);
     CHECK(ctl.agent_settings()["expert_cache_gb"] == 32);
 
@@ -12752,6 +13113,8 @@ TEST(controller, the_agents_expert_cache_trades_its_context)
     };
     Json q = enhance();
     CHECK(!q.contains("expert_cache_mb"));
+    // Each picture a helper's chat reads held to ~4 MP (DESIGN §15 0zzzzy).
+    CHECK(jget(q, "max_picture_tokens", 0) == 4096);
     // ...and DeepSeek as the Agentic Helper, the agent's too, carries it
     // and the context it is given.
     REQUIRE_OK(ctl.set_agent_settings({{"model", ""}}));
@@ -14135,12 +14498,77 @@ TEST(controller, a_clip_opens_and_ends_on_pictures)
   for (const auto& in : l2va->inputs) {
     CHECK(in.role != "first");
   }
+  // References beside the keyframes (FL2VA's Ref2VA-like reading): only
+  // where vpipe lays them beside references, said otherwise.
   GenerateVideoRequest both = req;
   both.references = {*closed};
-  CHECK(!ctl.generate_video(both).ok());
+  auto refused = ctl.generate_video(both);
+  CHECK(!refused.ok() &&
+        refused.error().message.find("newer engine") != std::string::npos);
   GenerateVideoRequest ends = alone;
   ends.references = {*closed};
   CHECK(!ctl.generate_video(ends).ok());
+  engine->kf_with_refs = true;
+  REQUIRE(write_png(root / "dog.png", 32, 32, {0x60, 0x60, 0x60, 0xff}));
+  auto dog = import_and_wait(ctl, *pid, root / "dog.png");
+  REQUIRE(dog);
+  GenerateVideoRequest beside = alone;
+  beside.row = {*dog, *open};
+  beside.references = {*dog};
+  beside.prompt = "<valtz_ref_img_0> runs toward the camera.";
+  REQUIRE_OK(ctl.generate_video(beside));
+  REQUIRE(eventually([&] {
+    return engine->held_of(engine::kOpGenerateVideo).size() == 4;
+  }, 10));
+  const auto* kr =
+      engine->spec(engine->held_of(engine::kOpGenerateVideo).back());
+  REQUIRE(kr != nullptr);
+  CHECK(kr->model.id == "minimax-h3-fl2va");
+  CHECK(jget(kr->params, "keyframes_with_references", false));
+  CHECK(jget<std::string>(kr->params, "prompt", "") ==
+        "<Picture 1> runs toward the camera.");
+  std::vector<std::string> kroles;
+  for (const auto& in : kr->inputs) {
+    kroles.push_back(in.role);
+  }
+  CHECK(std::ranges::find(kroles, "last") != kroles.end());
+  CHECK(std::ranges::find(kroles, "reference") != kroles.end());
+  // Ref2VA keeps no keyframe beside them.
+  GenerateVideoRequest r2 = beside;
+  r2.model = "minimax-h3-ref2va";
+  CHECK(!ctl.generate_video(r2).ok());
+  // FL2VA reads pictures alone: no clip among its references.
+
+  // MADE TO A SOUND (FL2VA's `audio_guide`): the sound its input
+  // "audio_guide", kept as its sound; a model without it refused, and a
+  // picture with no sound.
+  REQUIRE(write_tone(root / "voice.wav", 1, 220, 0.5));
+  auto voice = import_and_wait(ctl, *pid, root / "voice.wav");
+  REQUIRE(voice);
+  GenerateVideoRequest voiced = one;
+  voiced.audio_guide = *voice;
+  REQUIRE_OK(ctl.generate_video(voiced));
+  REQUIRE(eventually([&] {
+    return engine->held_of(engine::kOpGenerateVideo).size() == 5;
+  }, 10));
+  const auto* ag =
+      engine->spec(engine->held_of(engine::kOpGenerateVideo).back());
+  REQUIRE(ag != nullptr);
+  CHECK(jget(ag->params, "audio_guide", false));
+  bool guided = false;
+  for (const auto& in : ag->inputs) {
+    guided = guided || (in.role == "audio_guide" && in.info.has_audio);
+  }
+  CHECK(guided);
+  GenerateVideoRequest mute = one;
+  mute.audio_guide = *open;
+  CHECK(!ctl.generate_video(mute).ok());
+  GenerateVideoRequest r2s = voiced;
+  r2s.first.reset();
+  r2s.model = "minimax-h3-ref2va";
+  r2s.references = {*dog};
+  CHECK(!ctl.generate_video(r2s).ok());
+  engine->kf_with_refs = false;
 
   // A continuation as Continue writes it in the prompt box: the clip
   // continued by its tag for its place in the row -- what the box draws
@@ -14165,7 +14593,7 @@ TEST(controller, a_clip_opens_and_ends_on_pictures)
   cont.frames = 124;
   REQUIRE_OK(ctl.generate_video(cont));
   REQUIRE(eventually([&] {
-    return engine->held_of(engine::kOpGenerateVideo).size() == 4;
+    return engine->held_of(engine::kOpGenerateVideo).size() == 6;
   }, 20));
   const auto* ref2va =
       engine->spec(engine->held_of(engine::kOpGenerateVideo).back());
@@ -14189,7 +14617,7 @@ TEST(controller, a_clip_opens_and_ends_on_pictures)
   sung.frames = 56;
   REQUIRE_OK(ctl.generate_video(sung));
   REQUIRE(eventually([&] {
-    return engine->held_of(engine::kOpGenerateVideo).size() == 5;
+    return engine->held_of(engine::kOpGenerateVideo).size() == 7;
   }, 20));
   const auto* kept =
       engine->spec(engine->held_of(engine::kOpGenerateVideo).back());
@@ -15151,7 +15579,10 @@ TEST(controller, a_clips_latents_are_kept_and_carried)
   const Json rf = *b.ctl->catalog().find("minimax-h3-ref2va");
   CHECK(jget(fl, "keeps_latents", false) && jget(rf, "keeps_latents", false));
   CHECK(jget(fl, "continues_through", 0) == 22);
-  CHECK(!rf.contains("continues_through"));
+  CHECK(!fl.contains("continues_through_asked"));
+  // Ref2VA through its end only where asked.
+  CHECK(jget(rf, "continues_through", 0) == 22);
+  CHECK(jget(rf, "continues_through_asked", false));
   // The clip: 39 frames at 64 x 32, as a draw of a still.
   REQUIRE(write_png(b.root / "red.png", 64, 32, {0xff, 0x20, 0x20, 0xff}));
   auto red = import_and_wait(*b.ctl, b.pid, b.root / "red.png");
@@ -15346,6 +15777,46 @@ TEST(controller, a_clips_latents_are_kept_and_carried)
   CHECK(!s->params.contains("continue_latent"));
   CHECK(jget<std::string>(b.ctl->jobs().get(*j5)->carried, "latent", "") ==
         "encoded");
+
+  // Ref2VA THROUGH its end, asked: the tail's last 22 frames redone from
+  // its kept latents, as FL2VA's are, its picture references read beside
+  // them -- where vpipe keeps a guide beside references.
+  cont.continue_from = clip;
+  cont.continue_latents = true;
+  cont.continue_through = true;
+  cont.model = "minimax-h3-ref2va";
+  cont.prompt = "<Picture 1> stands in the red field.";
+  cont.references = {*red};
+  auto old = b.ctl->generate_video(cont);
+  REQUIRE(!old.ok());
+  CHECK(old.error().key == "core.keyframes_beside_references");
+  b.engine->kf_with_refs = true;
+  REQUIRE_OK(b.ctl->generate_video(cont));
+  s = b.job(engine::kOpGenerateVideo, 5);
+  REQUIRE(s != nullptr);
+  CHECK(s->model.id == "minimax-h3-ref2va");
+  CHECK(jget(s->params, "frames", 0) == 39);
+  CHECK(jget(s->params, "width", 0) == 64);
+  CHECK(s->params["continue_guide"] ==
+        Json({{"frames", 22}, {"latents", 7}}));
+  CHECK(jget(s->params, "keyframes_with_references", false));
+  CHECK(jget(s->params, "continue_through", false));
+  CHECK(role(s, "reference") == 1);
+  CHECK(role(s, "continue_latent") == 1);
+  // Not asked: Ref2VA reads the clip as a reference, as it always did.
+  cont.continue_through = false;
+  REQUIRE_OK(b.ctl->generate_video(cont));
+  s = b.job(engine::kOpGenerateVideo, 6);
+  REQUIRE(s != nullptr);
+  CHECK(s->model.id == "minimax-h3-ref2va");
+  CHECK(!s->params.contains("continue_guide"));
+  CHECK(role(s, "continue") == 1);
+  // Through with nothing to continue: refused by name.
+  cont.continue_through = true;
+  cont.continue_from.reset();
+  auto nothing = b.ctl->generate_video(cont);
+  REQUIRE(!nothing.ok());
+  CHECK(nothing.error().key == "core.continue_through_not_for_model");
 }
 
 // A continuation through a clip's end with its GUIDE CLEANED (DESIGN
@@ -21292,6 +21763,37 @@ TEST(agent, a_shot_carries_on_latent_guided)
         std::string::npos);
   CHECK(jget<std::string>(more[6], "error", "").find("no references") !=
         std::string::npos);
+
+  // Carried on with a SOUND drawn on (and a picture of who makes it):
+  // through the clip's end on Ref2VA
+  // (its guide asked for), the sound read beside it -- where vpipe keeps
+  // a guide beside references.
+  st = agent_wait(ctl, *id, "done");
+  engine->kf_with_refs = true;
+  const auto before = engine->held_of(engine::kOpGenerateVideo).size();
+  script->replies.push_back(
+      {call("generate_video", {{"continue_from", shot1->str()},
+                               {"references", Json::array({keeper->str(),
+                                                           tone->str()})},
+                               {"description", "[Shot 1] He hums along."},
+                               {"seconds", 2}})});
+  REQUIRE_OK(ctl.agent_say(*id, "Carry on with the tune."));
+  std::vector<JobId> held;
+  for (int i = 0; i < 300 && held.size() <= before; ++i) {
+    held = engine->held_of(engine::kOpGenerateVideo);
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  }
+  REQUIRE(held.size() == before + 1);
+  const engine::JobSpec* s5 = engine->spec(held.back());
+  REQUIRE(s5 != nullptr);
+  CHECK(s5->model.id == "minimax-h3-ref2va");
+  CHECK(jget(jget(s5->params, "continue_guide", Json()), "frames", 0) == 22);
+  CHECK(jget(s5->params, "continue_through", false));
+  CHECK(jget(s5->params, "keyframes_with_references", false));
+  st = agent_wait(ctl, *id, "waiting");
+  const Json last = jget(st, "steps", Json::array()).back();
+  CHECK(jget<std::string>(jget(last, "result", Json()), "continued_by", "")
+            .find("latent-guided") != std::string::npos);
   REQUIRE_OK(ctl.agent_stop(*id));
 }
 
@@ -23487,8 +23989,16 @@ TEST(controller, qwen4s_gguf_quantizations_are_a_helpers_versions)
       CHECK(std::ranges::any_of(e->beside, [](const std::string& b) {
         return b.find("mmproj") != std::string::npos;
       }));
+      // Offered from 24 GB: its resident part within what such a Mac's
+      // GPU keeps, the experts from a cache, the n-gram table on disk.
+      models::HardwareInfo mac24;
+      mac24.ram_bytes = std::uint64_t{24} << 30;
+      mac24.gpu_working_set_bytes = 17'800'000'000;
+      CHECK(e->min_ram_gb == 24);
+      CHECK(models::fits_as_assistant(*e, mac24));
     }
   }
+  CHECK(cat.find("qwen4-35b-a3b-dflash2")->min_ram_gb == 24);
   // Without its projector, not installed.
   CHECK(ctl.model_versions("qwen4-35b-a3b-gguf")["in_use"] ==
         "qwen4-35b-a3b-gguf");
@@ -23550,6 +24060,71 @@ TEST(controller, qwen4s_gguf_quantizations_are_a_helpers_versions)
   REQUIRE_OK(ctl.choose_assistant("qwen4-35b-a3b-gguf-ud-q4ks"));
   CHECK(jget<std::string>(chat_params(), "reasoning_effort", "") ==
         "xhigh");
+}
+
+// A SMALL MoE ON A SMALL MAC (DESIGN §9b): Qwen4-35B-A3B on 24 GB. Auto's
+// cache is the memory's less vpipe's 8 GB of headroom (no share of the
+// GPU's working set: that is DeepSeek's), beside the rest of the model --
+// its resident part less one layer's experts, the floor -- and the run; a
+// size asked for, 4 GB and up, gets the GPU's whole working set beside
+// them, past that headroom: a 12 GB ask gets that much, said.
+TEST(controller, a_small_moes_cache_is_asked_past_autos_headroom)
+{
+  auto root = test::temp_dir("ctl-qwen4-cache");
+  const fs::path models = root / "models";
+  const fs::path u = models / "unsloth" / "Qwen4-35B-A3B-GGUF";
+  fs::create_directories(u / "UD-Q4_K_S");
+  for (int i = 1; i <= 2; ++i) {
+    std::ofstream(u / "UD-Q4_K_S" / std::format(
+        "Qwen4-35B-A3B-UD-Q4_K_S-0000{}-of-00002.gguf", i)) << "GGUF";
+  }
+  std::ofstream(u / "mmproj-BF16.gguf") << "GGUF";
+  ControllerConfig cfg;
+  cfg.support_root = root / "support";
+  cfg.model_roots = {models};
+  cfg.with_engine = false;
+  cfg.extensions = false;
+  cfg.engine_factory = [] {
+    return std::unique_ptr<engine::Engine>(std::make_unique<HeldEngine>());
+  };
+  ::setenv("VALTZ_RAM_LIMIT_GB", "24", 1);
+  ::setenv("VALTZ_GPU_WORKING_SET_GB", "18", 1);
+  auto made = Controller::create(cfg);
+  ::unsetenv("VALTZ_RAM_LIMIT_GB");
+  ::unsetenv("VALTZ_GPU_WORKING_SET_GB");
+  REQUIRE_OK(made);
+  Controller& ctl = **made;
+  REQUIRE_OK(ctl.set_agent_settings({{"model", "qwen4-35b-a3b-gguf"}}));
+  Json p = ctl.agent_settings()["plan"];
+  REQUIRE(p.is_object());
+  CHECK(p["model"] == "qwen4-35b-a3b-gguf-ud-q4ks");
+  CHECK(p["streams"] == true);
+  // One layer's experts (40 layers) its floor; the rest beside the cache;
+  // its working memory with its pictures held to ~4 MP (3.6 GB, not
+  // DeepSeek's 7).
+  CHECK(std::abs(p["floor_gb"].get<double>() - 0.6) < 1e-6);
+  CHECK(std::abs(p["working_gb"].get<double>() - 3.6) < 1e-6);
+  CHECK(std::abs(p["rest_gb"].get<double>() - 5.4) < 1e-6);
+  const double run =
+      p["context_gb"].get<double>() + p["working_gb"].get<double>();
+  // Auto: 24 GB less 8, the memory's alone.
+  const double mem = 16.0 * (1ull << 30) / 1e9;
+  CHECK(std::abs(p["memory_gb"].get<double>() - mem) < 0.01);
+  const double aut = mem - run - 5.4;
+  CHECK(std::abs(p["cache_auto_gb"].get<double>() - aut) < 0.01);
+  CHECK(p["cache_gb"].get<double>() == p["cache_auto_gb"].get<double>());
+  // The most asked for gets: the GPU's 18 GB beside the run and the rest.
+  const double most = 18.0 * (1ull << 30) / 1e9 - run - 5.4;
+  CHECK(std::abs(p["cache_most_gb"].get<double>() - most) < 0.01);
+  CHECK(most > aut + 1);
+  // 4 GB: kept whole. 12: as much as the GPU leaves, the ask said.
+  REQUIRE_OK(ctl.set_agent_settings({{"expert_cache_gb", 4}}));
+  p = ctl.agent_settings()["plan"];
+  CHECK(std::abs(p["cache_gb"].get<double>() - 4.0) < 1e-6);
+  REQUIRE_OK(ctl.set_agent_settings({{"expert_cache_gb", 12}}));
+  p = ctl.agent_settings()["plan"];
+  CHECK(std::abs(p["cache_asked_gb"].get<double>() - 12.0) < 1e-6);
+  CHECK(std::abs(p["cache_gb"].get<double>() - most) < 0.01);
 }
 
 TEST(controller, a_gguf_helper_sees_with_the_tower_beside_it)
@@ -25723,4 +26298,133 @@ TEST(composition, the_valtz_mark_is_inserted_as_a_hidden_asset)
   CHECK(chord->kind == project::AssetKind::Audio);
   // A flat asset is no composition.
   CHECK(!ctl.insert_valtz_mark(pid, put->mark, 0).ok());
+}
+
+// An Enhance reply CUT OFF -- vpipe's "length" at its budget or its
+// context's end -- that does not read: asked once more (thinking off,
+// its room the answer's; or twice the budget), else failed saying where
+// it was cut, not "could not be read". A request whose least answer does
+// not fit the helper's context refused before it runs.
+TEST(controller, an_enhance_cut_off_is_asked_again_or_says_where)
+{
+  auto root = test::temp_dir("ctl-enhance-cut");
+  const fs::path helper =
+      root / "models" / "mlx-community" / "Qwen3.5-9B-OptiQ-4bit";
+  fs::create_directories(helper);
+  std::ofstream(helper / "config.json") << "{}";
+  std::ofstream(helper / "model.safetensors") << "w";
+  ControllerConfig cfg;
+  cfg.support_root = root / "support";
+  cfg.model_roots = {root / "models"};
+  cfg.with_engine = false;
+  cfg.extensions = false;
+  HeldEngine* engine = nullptr;
+  cfg.engine_factory = [&engine] {
+    auto e = std::make_unique<HeldEngine>();
+    engine = e.get();
+    return std::unique_ptr<engine::Engine>(std::move(e));
+  };
+  auto made = Controller::create(cfg);
+  REQUIRE_OK(made);
+  REQUIRE(engine != nullptr);
+  Controller& ctl = **made;
+  auto wait_for = [&](JobId job, std::string_view kind) {
+    for (int i = 0; i < 50; ++i) {
+      Event ev;
+      if (ctl.events().wait(ev, 100) && ev.job == job && ev.kind == kind) {
+        return ev.data;
+      }
+    }
+    return Json();
+  };
+  auto held_chat = [&] {
+    std::vector<JobId> ids;
+    for (int i = 0; i < 50 && ids.empty(); ++i) {
+      ids = engine->held_of(engine::kOpChat);
+      if (ids.empty()) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+      }
+    }
+    return ids;
+  };
+  const Json cut = {{"text", R"({"prompt": "A red fox in fre)"},
+                    {"finish", "length"}, {"ctx_pos", 1500},
+                    {"decoded", 1024}};
+
+  // Thinking on: its room 8,192; cut, asked again with it off, the room
+  // the answer's, the plain sampler back.
+  REQUIRE_OK(ctl.set_helper_thinking("qwen3.5-9b", "on"));
+  EnhancePromptRequest req;
+  req.prompt = "a fox in snow";
+  auto job = ctl.enhance_prompt(req);
+  REQUIRE_OK(job);
+  auto chats = held_chat();
+  REQUIRE(chats.size() == 1);
+  {
+    const auto* sp = engine->spec(chats[0]);
+    REQUIRE(sp != nullptr);
+    CHECK(jget(sp->params, "disable_thinking", true) == false);
+    CHECK(jget(sp->params, "reasoning_tokens", 0) == 8192);
+    CHECK(jget(sp->params, "max_new_tokens", 0) == 1024);
+  }
+  engine->turn(chats[0], cut);
+  CHECK(wait_for(*job, "assist.retrying").is_object());
+  chats = held_chat();
+  REQUIRE(chats.size() == 1);
+  CHECK(chats[0] == *job);
+  {
+    const auto* sp = engine->spec(chats[0]);
+    REQUIRE(sp != nullptr);
+    CHECK(jget(sp->params, "disable_thinking", false) == true);
+    CHECK(!sp->params.contains("reasoning_tokens"));
+    CHECK(jget(sp->params, "max_new_tokens", 0) == 1024 + 8192);
+  }
+  // Read whole the second time.
+  engine->turn(chats[0], {{"text", R"({"prompt": "A red fox."})"},
+                          {"finish", "stop"}, {"ctx_pos", 900}});
+  CHECK(jget<std::string>(wait_for(*job, "assist.enhanced"), "prompt",
+                          "") == "A red fox.");
+
+  // Thinking off, cut at its budget twice: twice the budget, then said.
+  REQUIRE_OK(ctl.set_helper_thinking("qwen3.5-9b", "off"));
+  job = ctl.enhance_prompt(req);
+  REQUIRE_OK(job);
+  chats = held_chat();
+  REQUIRE(chats.size() == 1);
+  CHECK(!engine->spec(chats[0])->params.contains("reasoning_tokens"));
+  engine->turn(chats[0], cut);
+  chats = held_chat();
+  REQUIRE(chats.size() == 1);
+  CHECK(jget(engine->spec(chats[0])->params, "max_new_tokens", 0) == 2048);
+  engine->turn(chats[0], cut);
+  Json failed = wait_for(*job, "job.failed");
+  CHECK(jget<std::string>(failed, "key", "") == "core.enhance_cut_at_budget");
+  CHECK(jget<std::string>(failed, "code", "") == "cut_off");
+  CHECK(engine->held_of(engine::kOpChat).empty());
+
+  // Cut at its context's end with thinking off: nothing to give back,
+  // said at once.
+  job = ctl.enhance_prompt(req);
+  REQUIRE_OK(job);
+  chats = held_chat();
+  REQUIRE(chats.size() == 1);
+  const auto cap =
+      jget<std::int64_t>(engine->spec(chats[0])->params, "context_tokens",
+                         65536);
+  engine->turn(chats[0], {{"text", R"({"prompt": "A red)"},
+                          {"finish", "length"}, {"ctx_pos", cap}});
+  failed = wait_for(*job, "job.failed");
+  CHECK(jget<std::string>(failed, "key", "") ==
+        "core.enhance_cut_at_context");
+  CHECK(engine->held_of(engine::kOpChat).empty());
+
+  // A request longer than the context: refused before it runs.
+  std::string longer;
+  while (longer.size() < static_cast<std::size_t>(cap) * 4 + 4000) {
+    longer += "a red fox trots through fresh snow at dawn, ";
+  }
+  req.prompt = longer;
+  auto refused = ctl.enhance_prompt(req);
+  REQUIRE(!refused.ok());
+  CHECK(refused.error().key == "core.helper_prompt_too_long");
 }

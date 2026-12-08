@@ -2011,8 +2011,12 @@ Core::generate_video(const std::string& request_json)
     if (auto c = AssetId::parse(jget<std::string>(*j, "continue", ""))) {
       req.continue_from = *c;
     }
+    if (auto g = AssetId::parse(jget<std::string>(*j, "audio_guide", ""))) {
+      req.audio_guide = *g;
+    }
     req.tail_seconds = jget(*j, "tail_seconds", 0.0);
     req.continue_latents = jget(*j, "continue_latents", false);
+    req.continue_through = jget(*j, "continue_through", false);
     req.clean_guide = jget(*j, "clean_guide", false);
     req.keep_latents = jget(*j, "keep_latents", false);
     req.reference_sound = jget(*j, "reference_sound", false);

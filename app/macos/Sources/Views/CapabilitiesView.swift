@@ -517,13 +517,14 @@ private struct MemberRow: View {
                     .background(tint.opacity(0.12), in: Capsule())
                     .help(compressedHelp(c))
             }
-            // Parts from Draw Things checkpoints, the rest from here.
+            // Parts from Draw Things checkpoints or ComfyUI files, the
+            // rest from here.
             if let parts = m.parts, !parts.isEmpty {
                 let gone = parts.values.filter { !$0.present }
                 let tint = gone.isEmpty ? Color.accentColor : Color.orange
                 // Short: the row has no room for the parts' names, which
                 // the help gives.
-                Text(verbatim: "Draw Things")
+                Text(verbatim: m.partsFromComfy ? "ComfyUI" : "Draw Things")
                     .lineLimit(1)
                     .fixedSize()
                     .font(.caption.weight(.medium))
@@ -532,7 +533,9 @@ private struct MemberRow: View {
                     .padding(.vertical, 1)
                     .background(tint.opacity(0.12), in: Capsule())
                     .help(gone.isEmpty
-                          ? String(localized: "From Draw Things (\(Self.partNames(parts.keys))): \(Self.partFiles(parts)). Its configs and tokenizer come from the model's own files.")
+                          ? (m.partsFromComfy
+                             ? String(localized: "From ComfyUI (\(Self.partNames(parts.keys))): \(Self.partFiles(parts)). Its configs and tokenizer are laid in Valtz's models folder.")
+                             : String(localized: "From Draw Things (\(Self.partNames(parts.keys))): \(Self.partFiles(parts)). Its configs and tokenizer come from the model's own files."))
                           : String(localized: "Not there any more: \(gone.map(\.path).joined(separator: ", "))"))
             }
             actions
@@ -959,8 +962,14 @@ private struct MemberRow: View {
                 }
                 if !(m.parts ?? [:]).isEmpty {
                     Divider()
-                    Button("Unlink the Draw Things Files") {
-                        model.unlinkModel(m.model, parts: true)
+                    if m.partsFromComfy {
+                        Button("Unlink the ComfyUI Files") {
+                            model.unlinkModel(m.model, parts: true)
+                        }
+                    } else {
+                        Button("Unlink the Draw Things Files") {
+                            model.unlinkModel(m.model, parts: true)
+                        }
                     }
                 }
             } label: {
@@ -1171,13 +1180,19 @@ private struct MemberRow: View {
         .help(compressHelp(c))
     }
 
+    /// The parts in the model's order: Draw Things' and ComfyUI's.
+    private static let partOrder = ["dit", "encoder", "text_encoder", "vae",
+                                    "video_vae", "audio_vae"]
+
     /// "DiT, text encoder, VAE": the parts linked, in the model's order.
     static func partNames<S: Sequence<String>>(_ parts: S) -> String {
         let have = Set(parts)
-        return ["dit", "encoder", "vae"].filter(have.contains).map { p in
+        return partOrder.filter(have.contains).map { p in
             switch p {
             case "dit": String(localized: "DiT")
-            case "encoder": String(localized: "text encoder")
+            case "encoder", "text_encoder": String(localized: "text encoder")
+            case "video_vae": String(localized: "video VAE")
+            case "audio_vae": String(localized: "audio VAE")
             default: String(localized: "VAE")
             }
         }.joined(separator: ", ")
@@ -1186,7 +1201,7 @@ private struct MemberRow: View {
     /// Each part's file, by name.
     static func partFiles(_ parts: [String: CapabilityTree.PartLink])
         -> String {
-        ["dit", "encoder", "vae"].compactMap { p in
+        partOrder.compactMap { p in
             parts[p].map { "\(partNames([p])) \(URL(fileURLWithPath: $0.path).lastPathComponent)" }
         }.joined(separator: "; ")
     }
@@ -1230,6 +1245,8 @@ private struct MemberRow: View {
         panel.allowsMultipleSelection = false
         panel.message = member.quantize != nil
             ? String(localized: "Choose a quantized \(member.label) already made: the folder holding it (vpipe's prepare-moss-tts-v1.5 writes local/MOSS-TTS-v1.5-8bit).")
+            : member.takesComfy
+            ? String(localized: "Choose the weights for \(member.label): the folder holding them, a ComfyUI models folder or one of its DiT files (.safetensors), or Draw Things' Models folder or one of its checkpoints (.ckpt).")
             : member.takesDrawThings
             ? String(localized: "Choose the weights for \(member.label): the folder holding them, or Draw Things' Models folder or one of its checkpoints (.ckpt) — its DiT, text encoder or VAE. Its configs and tokenizer still come from its own files.")
             : String(localized: "Choose the weights for \(member.label): a .safetensors file or the folder holding them.")

@@ -289,8 +289,17 @@ struct GenerateVideoRequest {
   // sounds the clip draws on -- a subject, a motion, a voice, a song --
   // in the prompt row's order, each through its look (a picture) or its
   // trim (a clip, a sound). Read by a model that takes references
-  // (Auto's video `edit` pick); never with `first`.
+  // (Auto's video `edit` pick). FL2VA reads pictures so too (catalog
+  // `references`, Ref2VA-like, zero-shot) -- and keeps `last` and a
+  // clip it continues through its end beside them (`with_keyframes`,
+  // where vpipe lays them beside references); `first` beside them keeps
+  // its subject but not always its scene.
   std::vector<AssetId> references;
+  // A SOUND the clip is MADE TO (catalog `audio_guide`: FL2VA): a sound,
+  // or a clip's sound, pinned over the clip from its first frame -- the
+  // picture follows it, lips with a voice -- and kept as its sound.
+  // Not with a clip continued through its end (that keeps its own).
+  std::optional<AssetId> audio_guide;
   // Clips and sounds of `references` kept WHOLE. The others are CUT to
   // the clip's length -- its frames at its rate, by the model's
   // reference encoder (vpipe's `whole_references` says which not), as
@@ -315,6 +324,13 @@ struct GenerateVideoRequest {
   // cover the tail. Off: Ref2VA reads the clip as a reference, as it
   // always did (FL2VA, chosen, encodes the tail it is guided by).
   bool                 continue_latents = false;
+  // THROUGH ITS END on a model whose guide is ASKED for (catalog
+  // `continuation.guide.asked`: Ref2VA, whose continuations read the
+  // clip as a reference unless this says so): the tail's last frames
+  // pinned over the new clip's first, which redo them, its references
+  // read beside them. A model that is always guided (FL2VA, chosen)
+  // needs no asking; one with no guide refuses it.
+  bool                 continue_through = false;
   // Its GUIDE CLEANED (DESIGN §4e): a continuation through a clip's end
   // from the latents it kept, the guide's frames each restored by an
   // image edit (FL2VA's catalog `continuation.clean`: its models, at
@@ -2714,10 +2730,17 @@ private:
   // `table` says, else as agent_ngram_held_ does.
   int helper_context_fits_(const models::ModelEntry& m,
                            std::optional<bool> table = std::nullopt) const;
-  // The memory vpipe sizes a model streaming its experts in, bytes: the
-  // Mac's less the 8 GB it keeps back, 85% of the GPU's working set
-  // (every byte of it a Metal buffer), the agent's Memory -- the least.
+  // The memory vpipe sizes Auto's cache of a model streaming its experts
+  // in, bytes: the Mac's less the 8 GB it keeps back, the share of the
+  // GPU's working set its catalog names (DeepSeek's 85%), the agent's
+  // Memory -- the least.
   std::uint64_t streamed_budget_(const models::ModelEntry& m) const;
+  // ...and a cache ASKED FOR (Expert Cache set to a size) of a Qwen MoE:
+  // the choice is the person's trade, so vpipe holds no headroom back
+  // from it -- the larger of Auto's and the GPU's whole working set,
+  // within the agent's Memory. DeepSeek's as Auto's (its share is a
+  // measured cliff).
+  std::uint64_t asked_budget_(const models::ModelEntry& m) const;
   // ---- downloads (DESIGN §3a)
   // Installed, or downloading: here by the time a job waiting for it
   // runs.
@@ -2755,6 +2778,26 @@ private:
   // nowhere laid again. fit_all_parts_ does every model that shares.
   void fit_parts_(const models::ModelEntry& e) const;
   void fit_all_parts_() const;
+  // Where a part `e` reads (one of its catalog `shares`) is, for `e` in
+  // `dir` -- its folder, or one checked -- in this order: (0) a file of
+  // it linked apart (`inst`'s parts: a ComfyUI file, its name the
+  // share's path); (1) in `dir`, as a whole download or a link laid
+  // there; (2) where the part's own download is; (3) only where none is,
+  // beside `dir` -- its repo's folder, a partition's next to it -- where
+  // the part's own check says it is (models::part_folder_is). Empty:
+  // nowhere.
+  std::filesystem::path find_part_(const models::ModelEntry& e,
+                                   const std::filesystem::path& dir,
+                                   const models::InstallInfo* inst,
+                                   const models::ModelEntry::Share& sh)
+      const;
+  // `e`'s parts outside its folder, by share path, into `ref.parts` (the
+  // engine given each where it is: `ref.parts_for` its folder): refused,
+  // naming it, where one is nowhere, or where this engine reads parts
+  // only from a model's own folder.
+  Status parts_apart_(const models::ModelEntry& e,
+                      const models::InstallInfo& inst,
+                      engine::ModelRef& ref) const;
   // A model's FRAME laid where it is not here and what it is laid from
   // is (catalog `frame`): its configs written, the files copied --
   // nothing downloaded. Its parts then laid in it as a download's are.
@@ -3090,10 +3133,13 @@ private:
   // its prompt's "regenerate_prompt:" segment, else made from `prompt`
   // (the model's) where the refine runs another model -- and where they
   // came from ("segment", "made"); empty: it reads the draft's own
-  // conditioning. One place for them, a micro agent's slot among them.
+  // conditioning -- not a draft that `referenced` references on the
+  // refine's own model (Ref2VA-like). One place for them, a micro agent's
+  // slot among them.
   std::pair<std::string, std::string> refine_words_(
       const models::ModelEntry& m, const models::ModelEntry& refiner,
-      const assist::PromptSegments&, const std::string& prompt) const;
+      const assist::PromptSegments&, const std::string& prompt,
+      bool referenced = false) const;
   // The words an upscale by the refiner reads for `clip`: what made it
   // (its recipe's prompt, its original's), else what was said of it (a
   // summary of it), else `fallback`.

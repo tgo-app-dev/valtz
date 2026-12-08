@@ -486,7 +486,134 @@ extension AppModel {
         }
     }
 
-    /// Two pictures there, alone: the title bar's Compare.
+    // MARK: The stage's picture into the prompt
+
+    /// The one finished picture alone on the stage: what Edit Image, Use
+    /// as Reference -- and, for a clip, Use as the Beginning / the End --
+    /// put into the prompt's row (the row under the stage).
+    var genStagePicture: AssetDTO? {
+        guard let a = genToolAsset, a.kind == "image" else { return nil }
+        return a
+    }
+
+    /// The model `id` chosen in the field, where it is here; else said,
+    /// the choice left as it was.
+    @discardableResult
+    private func chooseGenModel(_ id: String) -> Bool {
+        guard modelOptions(for: activeModality)
+            .contains(where: { $0.model == id }) else {
+            flash(String(localized: "\(modelName(id)) is not downloaded: get it in Settings › Capabilities"),
+                  level: .warning)
+            return false
+        }
+        if modelChoice != id { modelChoice = id }
+        return true
+    }
+
+    private func catalogCaps(_ id: String) -> [String] {
+        catalog.first { $0.id == id }?.capabilities ?? []
+    }
+
+    /// Edit Image (an image prompt): the picture on the stage the one
+    /// EDITED -- the row's base, in place of the one there was. A model
+    /// chosen that makes pictures only gives way to Auto's editor.
+    func genEditImage() {
+        guard let a = genStagePicture, activeModality == .image else {
+            return
+        }
+        if !modelChoice.isEmpty,
+           !catalogCaps(modelChoice).contains("image-edit") {
+            let editor = autoPick("edit", .image)
+            if editor.isEmpty {
+                flash(String(localized: "No model here edits pictures: get one in Settings › Capabilities"),
+                      level: .warning)
+            } else {
+                chooseGenModel(editor)
+            }
+        }
+        guard let id = addAssetReferences([a.id]).first else { return }
+        // The one edited before: replaced.
+        for old in promptAttachments where old.isBase && old.id != id {
+            removeReference(old.id)
+        }
+        if promptAttachments.first(where: { $0.id == id })?.isBase != true {
+            toggleBase(id)
+        }
+        promptChanged()
+    }
+
+    /// Use as Reference: the picture at the END of the row, a reference
+    /// drawn on -- not edited, not a clip's keyframe. On a clip, a model
+    /// chosen that reads references beside its keyframes (FL2VA, Ref2VA-
+    /// like) keeps them; any other gives way to one of references
+    /// (Ref2VA).
+    func genUseAsReference() {
+        guard let a = genStagePicture else { return }
+        let beside = activeModality == .video
+            && catalog.first { $0.id == modelChoice }?.referencesBeside == true
+        if activeModality == .video, !beside,
+           !catalogCaps(modelChoice).contains("reference-to-video") {
+            chooseGenModel("minimax-h3-ref2va")
+        }
+        guard let id = addAssetReferences([a.id]).first else { return }
+        var list = promptAttachments
+        guard let i = list.firstIndex(where: { $0.id == id }) else { return }
+        var item = list.remove(at: i)
+        item.isBase = false
+        // Beside keyframes, said to be none: a reference.
+        item.keyframe = beside ? .neither : nil
+        list.append(item)
+        if list != promptAttachments {
+            withAnimation(Self.motion) { promptAttachments = list }
+        }
+        promptChanged()
+        warnFirstFrameBesideReferences()
+    }
+
+    /// The sound on the stage, for a clip: Use as Audio -- the sound the
+    /// clip is MADE TO (FL2VA's audio guide: lips follow a voice), in
+    /// place of the one it was. A model chosen that is not made to a
+    /// sound -- or Auto -- gives way to FL2VA.
+    var genStageSound: AssetDTO? {
+        guard let a = genToolAsset, a.kind == "audio" else { return nil }
+        return a
+    }
+
+    func genUseAsAudio() {
+        guard let a = genStageSound, activeModality == .video else { return }
+        if catalog.first(where: { $0.id == modelChoice })?.audioGuide != true {
+            chooseGenModel("minimax-h3-fl2va")
+        }
+        for old in promptAttachments where old.kind == "audio" {
+            removeReference(old.id)
+        }
+        guard addAssetReferences([a.id]).first != nil else { return }
+        promptChanged()
+    }
+
+    /// Use as the Beginning / the End (a clip): the picture the clip
+    /// opens or ends on, in place of the one that did. A model chosen
+    /// that reads references (Ref2VA) -- or Auto, which may -- gives way
+    /// to FL2VA, which opens and ends on pictures.
+    func genUseAsKeyframe(_ role: KeyframeRole) {
+        guard let a = genStagePicture, activeModality == .video,
+              role != .neither else { return }
+        let caps = catalogCaps(modelChoice)
+        let ends = catalog.first { $0.id == modelChoice }?.lastFrame == true
+        if modelChoice.isEmpty || caps.contains("reference-to-video")
+            || (role == .last && !ends) {
+            chooseGenModel("minimax-h3-fl2va")
+        }
+        guard let id = addAssetReferences([a.id]).first else { return }
+        // The one in that place before: replaced.
+        let k = keyframes
+        if let old = role == .first ? k?.first : k?.last, old.id != id {
+            removeReference(old.id)
+        }
+        setKeyframe(id, role)
+        promptChanged()
+    }
+
     // MARK: Zoom
 
     /// The title bar's zoom is the Gen stage's: on Gen, the stage not
@@ -617,6 +744,14 @@ extension AppModel {
         genViewer.fitRequest += 1
     }
 
+    /// Two pictures alone on the stage, not compared yet: the row under
+    /// the stage offers Compare, where one picture's tools would be.
+    var genOffersCompare: Bool {
+        genZoomRoutes && canGenCompare && !genCompare
+            && genMarkupCopy == nil
+            && genStageAssets.allSatisfy { $0.head > 0 }
+    }
+
     /// Two pictures compared on the Gen stage, in the editor's compare's
     /// canvas and bar (DESIGN §10a Gen).
     var genCompareShown: Bool {
@@ -686,7 +821,23 @@ extension AppModel {
             && genStageAssets.first?.kind == "image")
     }
 
+    /// One clip there, alone: the title bar's Markup is offered too, and
+    /// says where a clip is marked up -- Edit's timeline, layered and
+    /// undone -- for Gen has neither layers nor a timeline.
+    var genMarkupOnClip: Bool {
+        genMarkupCopy == nil && genStageAssets.count == 1
+            && genStageAssets.first?.kind == "video"
+    }
+
+    /// The title bar's Markup can be pressed: a picture, or a clip.
+    var genMarkupOffered: Bool { canGenMarkup || genMarkupOnClip }
+
     func toggleGenMarkup() {
+        if genMarkupOnClip {
+            flash(String(localized: "To mark up a clip, use Edit: there markup goes on a layer of a timeline, without changing the clip. Gen has no layers or timeline."),
+                  level: .info)
+            return
+        }
         if genMarkupCopy != nil {
             endGenMarkup()
         } else {
@@ -776,8 +927,10 @@ extension AppModel {
     /// the tray -- no part of the project until accepted, or until
     /// something accepted (or made in Edit) is made from it; cleared with
     /// the tray otherwise (a linked original is never touched). What is
-    /// in the project already stays the library's.
-    func takeIntoTray(_ intake: DroppedMedia.Intake) {
+    /// in the project already stays the library's. Dropped on the STAGE
+    /// (`toStage`), all of it -- what was there already too -- goes on the
+    /// stage as well, after what is there.
+    func takeIntoTray(_ intake: DroppedMedia.Intake, toStage: Bool = false) {
         guard !refusedForAgent() else { return }
         var media: [URL] = []
         for f in intake.files {
@@ -796,7 +949,9 @@ extension AppModel {
                 && FileManager.default.fileExists(atPath: $0.path)
         }
         genLog.info("tray drop: \(media.count) media, \(known.count) known, makes \(intake.makes)")
-        if !known.isEmpty, fresh.isEmpty, !intake.makes {
+        if toStage {
+            sendToGenStage(known.map(\.id).filter { !genStage.contains($0) })
+        } else if !known.isEmpty, fresh.isEmpty, !intake.makes {
             flash(known.allSatisfy(\.isScratch)
                   ? String(localized: "Already in the Scratch Tray")
                   : String(localized: "Already in the Asset Library"))
@@ -806,7 +961,7 @@ extension AppModel {
             Task { @MainActor [weak self] in
                 guard let ids = await self?.importedAssets(fresh, job: job)
                 else { return }
-                self?.putInTray(ids.compactMap { $0 })
+                self?.putInTray(ids.compactMap { $0 }, toStage: toStage)
             }
         }
         if intake.makes {
@@ -817,7 +972,7 @@ extension AppModel {
                     self.flash(e, level: made.isEmpty ? .error : .warning)
                 }
                 self.importMade(made) { [weak self] ids in
-                    self?.putInTray(ids)
+                    self?.putInTray(ids, toStage: toStage)
                 }
             }
         } else if media.isEmpty {
@@ -827,7 +982,16 @@ extension AppModel {
     }
 
     /// Assets just imported, made scratch tiles of the tray.
-    private func putInTray(_ ids: [String]) {
+    /// Files imported as scratch into the tray, their ids back in
+    /// order (nil where one did not come in): the intro's samples.
+    func importIntoTray(_ files: [URL]) async -> [String?] {
+        let job = importFiles(files, placement: "copy")
+        let ids = await importedAssets(files, job: job)
+        putInTray(ids.compactMap { $0 })
+        return ids
+    }
+
+    func putInTray(_ ids: [String], toStage: Bool = false) {
         guard let core, let projectId, !ids.isEmpty else { return }
         for id in ids {
             let r = core.assetOp(project: projectId, "mark-scratch",
@@ -836,6 +1000,9 @@ extension AppModel {
         }
         reloadAssets()
         withAnimation(Self.motion) { genShelf = .tray }
+        if toStage {
+            sendToGenStage(ids.filter { !genStage.contains($0) })
+        }
     }
 
     // MARK: The stage's one item's tools
@@ -846,7 +1013,7 @@ extension AppModel {
     var genToolAsset: AssetDTO? {
         guard genZoomRoutes, !genCompareShown else { return nil }
         let a = genStageAssets
-        guard a.count == 1, let one = a.first, one.head > 0,
+        guard a.count == 1, let one = a.first, one.isMade,
               one.missing == nil, genTask(of: one.id) == nil,
               ["image", "video", "audio"].contains(one.kind) else {
             return nil
@@ -878,38 +1045,54 @@ extension AppModel {
         operation(op)?.take("audio")?.ready == true
     }
 
+    /// What a stage tool's task makes: into the Scratch Tray and onto
+    /// the STAGE at once, after what is there -- each a tile showing its
+    /// progress, in the shape of what it is made from, replaced by the
+    /// result itself once it is made (DESIGN §10a Gen).
+    private func stageToolResult(_ r: CoreReply, from source: AssetDTO,
+                                 kind: Modality) {
+        let ids = r["assets"] as? [String] ?? []
+        if let job = r["job"] as? String, !job.isEmpty {
+            noteGenToolTask(job, kind: kind)
+        }
+        for id in ids { genStagePlaceholderSource[id] = source.id }
+        putInTray(ids, toStage: true)
+    }
+
     /// The sound alone on the stage split, its parts into the Scratch
-    /// Tray as they are made.
+    /// Tray and onto the stage as they are made.
     func genSeparate(_ op: String) {
         guard let a = genToolAsset, a.kind == "audio" else { return }
         guard let r = runOperation(op, on: a.id), r.ok else { return }
-        putInTray(r["assets"] as? [String] ?? [])
+        stageToolResult(r, from: a, kind: .audio)
     }
 
     /// Super Resolution: the picture or clip made `scale` times its size
-    /// by `model`, whole -- a task whose result goes to the Scratch Tray.
+    /// by `model`, whole -- a task whose result goes to the Scratch Tray
+    /// and the stage.
     func genSuperResolution(model: String, scale: Double) {
         guard let a = genToolAsset, scale > 1 else { return }
         guard let r = runOperation("upscale", on: a.id, model: model,
                                    options: ["scale": scale]),
               r.ok else { return }
-        putInTray(r["assets"] as? [String] ?? [])
+        stageToolResult(r, from: a, kind: a.kind == "video" ? .video : .image)
     }
 
     /// Interpolate: the clip at twice its frame rate, its frames between
     /// made by RIFE (Settings › Temporal Resampling's), its length and
-    /// sound kept -- a task whose result goes to the Scratch Tray.
+    /// sound kept -- a task whose result goes to the Scratch Tray and
+    /// the stage.
     func genInterpolate() {
         guard let a = genToolAsset, a.kind == "video" else { return }
         guard let r = runOperation("interpolate", on: a.id), r.ok else {
             return
         }
-        putInTray(r["assets"] as? [String] ?? [])
+        stageToolResult(r, from: a, kind: .video)
     }
 
     /// Grab Frame: the clip's frame where the stage's clock is, as a
-    /// picture in the Scratch Tray (the still it is drawn from scratch
-    /// too, out of sight).
+    /// picture in the Scratch Tray and on the stage (the still it is
+    /// drawn from scratch too, out of sight). Made at once: no task.
     func genGrabFrame() {
         guard let a = genToolAsset, a.kind == "video", let core,
               let projectId else { return }
@@ -934,7 +1117,7 @@ extension AppModel {
             reloadAssets()
             return
         }
-        putInTray([picture])
+        putInTray([picture], toStage: true)
     }
 
     /// Export, on Gen's title bar: what the stage holds -- one item
@@ -1038,7 +1221,8 @@ extension AppModel {
     func genStep(_ frames: Int) {
         if genPlayback.playing { genPlayback.pause() }
         let r = genFrameRate
-        let one = r.isMilliseconds ? 0.010 : 1 / r.fps
+        // A sound trimmed: a frame of the rate chosen for it.
+        let one = genTrimStepSeconds ?? (r.isMilliseconds ? 0.010 : 1 / r.fps)
         genPlayback.seek(genPlayback.time + Double(frames) * one)
     }
 
@@ -1056,9 +1240,12 @@ extension AppModel {
         switch (e.keyCode, mods) {
         case (49, []):
             if !e.isARepeat { genPlayback.toggle() }
-        case (115, []), (123, .command): genPlayback.seek(0)
-        case (119, []), (124, .command):
-            genPlayback.seek(genPlayback.duration)
+        case (115, []), (123, .command): genPrevious()
+        case (119, []), (124, .command): genNext()
+        // I and O: a trim's marks.
+        case (34, []), (31, []):
+            guard genTrimShown != nil else { return false }
+            markGenTrim(in: e.keyCode == 34)
         case (123, []), (124, []): genStep(e.keyCode == 123 ? -1 : 1)
         case (123, .shift), (124, .shift):
             genStep(e.keyCode == 123 ? -10 : 10)
@@ -1071,7 +1258,7 @@ extension AppModel {
     func syncGenPlayback() {
         genPlayback.sync(genStageAssets.compactMap { a in
             (a.kind == "video" || a.kind == "audio")
-                ? a.url.map { (a.id, $0, a.kind == "video") } : nil
+                ? genMediaURL(a).map { (a.id, $0, a.kind == "video") } : nil
         })
     }
 }
@@ -1084,6 +1271,8 @@ extension AppModel {
 @MainActor @Observable
 final class GenPlayback {
     private(set) var players: [String: AVPlayer] = [:]
+    /// What each plays.
+    @ObservationIgnored private var urls: [String: URL] = [:]
     private(set) var playing = false
     /// How fast the clock goes while playing: 1, or fast forward (2, 4,
     /// 8) and rewind (-2, -4, -8) as the editor's transport; 0 paused.
@@ -1110,11 +1299,17 @@ final class GenPlayback {
     func sync(_ items: [(String, URL, Bool)]) {
         let ids = Set(items.map(\.0))
         clips = Set(items.filter(\.2).map(\.0))
-        for (id, p) in players where !ids.contains(id) {
+        // Gone -- or drawn anew (a timeline continued: its movie made
+        // again, another file): played afresh.
+        let now = Dictionary(items.map { ($0.0, $0.1) },
+                             uniquingKeysWith: { a, _ in a })
+        for (id, p) in players where now[id] != urls[id] {
             p.pause()
             players[id] = nil
+            urls[id] = nil
         }
         for (id, url, _) in items where players[id] == nil {
+            urls[id] = url
             let p = AVPlayer(url: url)
             p.automaticallyWaitsToMinimizeStalling = false
             p.actionAtItemEnd = .pause

@@ -439,6 +439,33 @@ std::string outside_thinking(std::string_view reply);
 // start. For the person to read (the chat's Thinking block), never given
 // back to the model as its words.
 std::string inside_thinking(std::string_view reply);
+// What a reply wrote in a thinking block it NEVER CLOSED -- after the
+// last start marker, no end after it -- else "": a model that answers
+// inside its reasoning (Qwen4 35B-A3B at "low", one Enhance in twenty:
+// its JSON whole, the block never ended).
+std::string open_thinking(std::string_view reply);
+
+// A reply's room in a helper's CONTEXT: the prompt, the reply and the
+// reasoning before it share the model's K/V pages, and vpipe stops a
+// reply at the context's end mid-word -- an enhancer's JSON then reads
+// as no answer at all. What is asked when it fits; past it the reasoning
+// and the answer given the room left in proportion, the answer never
+// below half its budget (256 tokens at least, or its whole if less) --
+// else `fits` false: the prompt is too long for this context. A context
+// of 0 (unknown): as asked.
+struct ReplyRoom {
+  int  answer = 0;
+  int  reasoning = 0;
+  bool fits = true;
+};
+ReplyRoom reply_room(int answer, int reasoning, std::int64_t context,
+                     std::int64_t prompt);
+// A prompt's tokens as a helper reads them, estimated a little high:
+// ASCII four bytes a token (English and code run 4-5), every other
+// character one (a CJK character about one), a picture 1,600, the
+// template's turns 64. Three bytes a token read MAGI-2's template as
+// 25,855 against the 16,245 Bonsai 2 read, refusing what fit.
+std::int64_t prompt_tokens(std::string_view text, int pictures);
 
 // Python's str.format(value) on a template with one positional field:
 // each "{}" the value, "{{" and "}}" a brace -- how a model maker's task

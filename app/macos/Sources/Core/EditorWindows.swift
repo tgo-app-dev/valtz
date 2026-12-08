@@ -109,15 +109,21 @@ final class EditorWindows {
         let opening: Opening = env["VALTZ_DEFAULT_PROJECT"]
             .map { .open($0) } ?? .anonymous
         let m = make(opening, createIfMissing: true)
-        // Valtz opens on the Gen screen (DESIGN §10a Gen) -- a project
-        // opened in the mode it was left in. (A scripted run: the editor,
-        // as its hooks expect, unless VALTZ_SNAPSHOT_LAUNCH_GEN=1.)
+        opensOnGen(m, opening)
+        unclaimed.append(m)
+    }
+
+    /// Valtz opens on the Gen screen (DESIGN §10a Gen) -- its first
+    /// window and File › New Window's alike (it opened in Edit, reported)
+    /// -- a project opened in the mode it was left in. (A scripted run:
+    /// the editor, as its hooks expect, unless VALTZ_SNAPSHOT_LAUNCH_GEN=1.)
+    private func opensOnGen(_ m: AppModel, _ opening: Opening) {
+        let env = ProcessInfo.processInfo.environment
         if case .anonymous = opening, m.projectId != nil,
            env["VALTZ_SNAPSHOT"] == nil
                || env["VALTZ_SNAPSHOT_LAUNCH_GEN"] == "1" {
             m.showGen()
         }
-        unclaimed.append(m)
     }
 
     private func make(_ opening: Opening,
@@ -132,12 +138,15 @@ final class EditorWindows {
     /// itself -- a new anonymous session.
     func claim() -> AppModel {
         if !unclaimed.isEmpty { return unclaimed.removeFirst() }
-        return make(.anonymous)
+        let m = make(.anonymous)
+        opensOnGen(m, .anonymous)
+        return m
     }
 
     /// A new window, opening `opening`.
     func newWindow(_ opening: Opening) {
         let m = make(opening)
+        opensOnGen(m, opening)
         unclaimed.append(m)
         asked = m
         openWindow?(id: "editor")

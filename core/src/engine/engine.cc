@@ -142,6 +142,18 @@ to_json(const ModelRef& m)
   if (!m.regenerate_base_engine.empty()) {
     j["regenerate_base_engine"] = m.regenerate_base_engine;
   }
+  if (!m.parts.empty()) {
+    Json parts = Json::object();
+    for (const auto& [k, f] : m.parts) {
+      parts[k] = f.string();
+    }
+    j["parts"] = std::move(parts);
+    Json roots = Json::array();
+    for (const auto& r : m.parts_for) {
+      roots.push_back(r.string());
+    }
+    j["parts_for"] = std::move(roots);
+  }
   return j;
 }
 
@@ -181,6 +193,18 @@ model_ref_from_json(const Json& j)
   for (const auto& f : jget(j, "more_loras", Json::array())) {
     if (f.is_string()) {
       m.more_loras.emplace_back(f.get<std::string>());
+    }
+  }
+  const Json parts = jget(j, "parts", Json::object());
+  for (auto it = parts.begin(); parts.is_object() && it != parts.end();
+       ++it) {
+    if (it->is_string()) {
+      m.parts[it.key()] = it->get<std::string>();
+    }
+  }
+  for (const auto& r : jget(j, "parts_for", Json::array())) {
+    if (r.is_string()) {
+      m.parts_for.emplace_back(r.get<std::string>());
     }
   }
   return m;

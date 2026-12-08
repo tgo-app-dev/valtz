@@ -59,6 +59,14 @@
     "and kept with the conditioning. engine.vpipe.config_shift: the",
     "schedule's shift is taken by the family's config stage (`shift`), not",
     "a scheduler-select -- this its default -- so Custom's shift offers it.",
+    "engine.vpipe.samplers: the integrators vpipe's generating stage runs",
+    "for the family -- diffusion-sampler-select's methods: euler, heun,",
+    "dpmpp_2m, dpmpp_sde, dmd (LCM's re-noising step), res_multistep --",
+    "offered by Custom's Sampler beside Auto (the model's own, no stage).",
+    "engine.vpipe.sigmas: where a schedule AS RUN goes -- \"scheduler\"",
+    "(a picture's: scheduler-select's `sigmas`, its shift unused) or",
+    "\"config\" (MiniMax H3's model config: the video's `sigmas` and the",
+    "audio's `audio_sigmas`) -- offered by Custom below the shifts.",
     "requires_one_of: models of which ONE must be here beside it (any will",
     "do); engine.vpipe.encoder_from: the models whose text encoder it",
     "conditions with, the first here taken -- MiniMax-H3-Image's is",
@@ -106,6 +114,7 @@
         {"model": "minimax-h3-fl2va", "label": "FL2VA partition"},
         {"model": "minimax-h3-ref2va", "label": "Ref2VA partition"},
         {"model": "minimax-h3-vae", "label": "VAE: video (encoder and decoder) and audio"},
+        {"model": "minimax-h3-tokenizer", "label": "Tokenizer (for ComfyUI files)"},
         {"model": "taeh3", "label": "TAE"},
         {"model": "minimax-h3-pika-flex", "label": "Pika H3 Flex adapter, FL2VA (6-step)"},
         {"model": "minimax-h3-ref2va-pika-flex", "label": "Pika H3 Flex adapter, Ref2VA (6-step)"},
@@ -509,7 +518,7 @@
       "min_ram_gb": 64, "resident_gb": 26, "rank": 0, "by_name": true,
       "context_tokens": 131072,
       "context_bytes_per_token": 7900,
-      "experts_gb": 288.8, "expert_cache_floor_gb": 14.4,
+      "experts_gb": 288.8, "expert_cache_floor_gb": 14.4, "expert_cache_gpu_share": 0.85,
       "license": "mit",
       "engine": {"vpipe": {"thinking": {"levels": ["off", "low", "medium", "high"]}, "mtp": true,
                            "sampling": {"temperature": 1.0, "top_p": 0.95, "top_k": 0,
@@ -529,7 +538,7 @@
       "min_ram_gb": 64, "resident_gb": 20, "rank": 0, "by_name": true,
       "context_tokens": 131072,
       "context_bytes_per_token": 7900,
-      "experts_gb": 169.9, "expert_cache_floor_gb": 8.5,
+      "experts_gb": 169.9, "expert_cache_floor_gb": 8.5, "expert_cache_gpu_share": 0.85,
       "license": "mit",
       "engine": {"vpipe": {"thinking": {"levels": ["off", "low", "medium", "high"]}, "mtp": true,
                            "sampling": {"temperature": 1.0, "top_p": 0.95, "top_k": 0,
@@ -555,7 +564,7 @@
       "min_ram_gb": 64, "resident_gb": 40, "rank": 0, "by_name": true,
       "context_tokens": 131072,
       "context_bytes_per_token": 7900,
-      "experts_gb": 616, "expert_cache_floor_gb": 31,
+      "experts_gb": 616, "expert_cache_floor_gb": 31, "expert_cache_gpu_share": 0.85,
       "license": "mit",
       "engine": {"vpipe": {"thinking": {"levels": ["off", "low", "medium", "high"]}, "mtp": true, "mtp_head": "deepseek-v4.1-flash-dspark",
                            "sampling": {"temperature": 1.0, "top_p": 0.95, "top_k": 0,
@@ -664,7 +673,7 @@
       "versions": ["qwen4-35b-a3b-gguf", "qwen4-35b-a3b-gguf-ud-q4ks", "qwen4-35b-a3b-gguf-ud-q5km", "qwen4-35b-a3b-gguf-ud-q6k", "qwen4-35b-a3b-gguf-q8"],
       "capabilities": ["prompt-enhance", "intent", "caption"],
       "disk_gb": 36.1,
-      "min_ram_gb": 32, "resident_gb": 6.0, "experts_gb": 23.0, "ngram_gb": 11.5,
+      "min_ram_gb": 24, "resident_gb": 6.0, "experts_gb": 23.0, "expert_cache_floor_gb": 0.6, "stream_working_gb": 3.6, "ngram_gb": 11.5,
       "rank": 0, "by_name": true,
       "license": "apache-2.0",
       "engine": {"vpipe": {"thinking": {"levels": ["off", "low", "medium", "high"]},
@@ -672,7 +681,7 @@
                            "dflash_drafter": "qwen4-35b-a3b-dflash2",
                            "sampling": {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "min_p": 0.0, "presence_penalty": 1.5, "repetition_penalty": 1.0},
                            "sampling_thinking": {"temperature": 1.0, "top_p": 0.95, "top_k": 20, "min_p": 0.0, "presence_penalty": 0.0, "repetition_penalty": 1.0}}},
-      "notes": "Qwen's Qwen4-35B-A3B -- a sparse Mixture of Experts (35B stored, ~3B read a token: 256 experts a layer, eight and a shared one picked), 30 gated-DeltaNet and 10 full-attention layers under hyper-connections, a hashed n-gram embedding and Qwen3.5-VL's vision tower -- as unsloth's llama.cpp GGUF UD-Q4_K_M: two files, 35.2 GB (the model, then its n-gram table), and the repo's projector -- 36.1 GB in all. Every quantization carries the model's own MTP head (speculative decode, the model's own tokens); Settings > Agentic Helper > Drafter takes RadixArk's DFlash 2 drafter in its place (Qwen4 35B-A3B DFlash 2 drafter, 0.8 GB). It SEES: the repo's BF16 vision projector (0.9 GB) comes with the download and vpipe reads it beside the GGUF as the model's tower. The routed experts sit in a cache the size of what the Mac leaves (every one held from 64 GB), the n-gram table read from the file a row at a time unless the Agent's N-gram Table holds it in memory; ~6 GB held besides. Thinking off, Qwen's non-thinking sampler (temperature 0.7, top-p 0.8, top-k 20, presence 1.5); on, its thinking one (1.0, 0.95, 20, none) -- efforts low, high, xhigh. vpipe 03b2e6b0; on its M5 Ultra 120-140 tok/s plain, 150-170 with MTP, ~170-220 with DFlash 2 at block 4, a prompt read at 6,000-9,000 tok/s. Below 64 GB not tried. Chosen by name only (Settings > Agentic Helper, the Agent's Model); each line's quantization in Capabilities' version pop-up. Apache-2.0."
+      "notes": "Qwen's Qwen4-35B-A3B -- a sparse Mixture of Experts (35B stored, ~3B read a token: 256 experts a layer, eight and a shared one picked), 30 gated-DeltaNet and 10 full-attention layers under hyper-connections, a hashed n-gram embedding and Qwen3.5-VL's vision tower -- as unsloth's llama.cpp GGUF UD-Q4_K_M: two files, 35.2 GB (the model, then its n-gram table), and the repo's projector -- 36.1 GB in all. Every quantization carries the model's own MTP head (speculative decode, the model's own tokens); Settings > Agentic Helper > Drafter takes RadixArk's DFlash 2 drafter in its place (Qwen4 35B-A3B DFlash 2 drafter, 0.8 GB). It SEES: the repo's BF16 vision projector (0.9 GB) comes with the download and vpipe reads it beside the GGUF as the model's tower. The routed experts sit in a cache the size of what the Mac leaves (every one held from 64 GB), the n-gram table read from the file a row at a time unless the Agent's N-gram Table holds it in memory; ~6 GB held besides. Offered from 24 GB: there the table stays on disk and the cache is what the Mac leaves past the resident part, its context and working memory -- a GB or two, most experts read from the SSD each token, so a fast internal drive matters. Thinking off, Qwen's non-thinking sampler (temperature 0.7, top-p 0.8, top-k 20, presence 1.5); on, its thinking one (1.0, 0.95, 20, none) -- efforts low, high, xhigh. vpipe 03b2e6b0; on its M5 Ultra 120-140 tok/s plain, 150-170 with MTP, ~170-220 with DFlash 2 at block 4, a prompt read at 6,000-9,000 tok/s. Below 64 GB not measured yet. Chosen by name only (Settings > Agentic Helper, the Agent's Model); each line's quantization in Capabilities' version pop-up. Apache-2.0."
     },
     {
       "id": "qwen4-35b-a3b-gguf-ud-q4ks",
@@ -689,7 +698,7 @@
       "version_of": "qwen4-35b-a3b-gguf",
       "capabilities": ["prompt-enhance", "intent", "caption"],
       "disk_gb": 35.1,
-      "min_ram_gb": 32, "resident_gb": 6.0, "experts_gb": 22.2, "ngram_gb": 11.5,
+      "min_ram_gb": 24, "resident_gb": 6.0, "experts_gb": 22.2, "expert_cache_floor_gb": 0.6, "stream_working_gb": 3.6, "ngram_gb": 11.5,
       "rank": 0, "by_name": true,
       "license": "apache-2.0",
       "engine": {"vpipe": {"thinking": {"levels": ["off", "low", "medium", "high"]},
@@ -697,7 +706,7 @@
                            "dflash_drafter": "qwen4-35b-a3b-dflash2",
                            "sampling": {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "min_p": 0.0, "presence_penalty": 1.5, "repetition_penalty": 1.0},
                            "sampling_thinking": {"temperature": 1.0, "top_p": 0.95, "top_k": 20, "min_p": 0.0, "presence_penalty": 0.0, "repetition_penalty": 1.0}}},
-      "notes": "Qwen's Qwen4-35B-A3B -- a sparse Mixture of Experts (35B stored, ~3B read a token: 256 experts a layer, eight and a shared one picked), 30 gated-DeltaNet and 10 full-attention layers under hyper-connections, a hashed n-gram embedding and Qwen3.5-VL's vision tower -- as unsloth's llama.cpp GGUF UD-Q4_K_S: two files, 34.2 GB (the model, then its n-gram table), and the repo's projector -- 35.1 GB in all. Every quantization carries the model's own MTP head (speculative decode, the model's own tokens); Settings > Agentic Helper > Drafter takes RadixArk's DFlash 2 drafter in its place (Qwen4 35B-A3B DFlash 2 drafter, 0.8 GB). It SEES: the repo's BF16 vision projector (0.9 GB) comes with the download and vpipe reads it beside the GGUF as the model's tower. The routed experts sit in a cache the size of what the Mac leaves (every one held from 64 GB), the n-gram table read from the file a row at a time unless the Agent's N-gram Table holds it in memory; ~6 GB held besides. Thinking off, Qwen's non-thinking sampler (temperature 0.7, top-p 0.8, top-k 20, presence 1.5); on, its thinking one (1.0, 0.95, 20, none) -- efforts low, high, xhigh. vpipe 03b2e6b0; on its M5 Ultra 120-140 tok/s plain, 150-170 with MTP, ~170-220 with DFlash 2 at block 4, a prompt read at 6,000-9,000 tok/s. Below 64 GB not tried. Chosen by name only (Settings > Agentic Helper, the Agent's Model); each line's quantization in Capabilities' version pop-up. Apache-2.0."
+      "notes": "Qwen's Qwen4-35B-A3B -- a sparse Mixture of Experts (35B stored, ~3B read a token: 256 experts a layer, eight and a shared one picked), 30 gated-DeltaNet and 10 full-attention layers under hyper-connections, a hashed n-gram embedding and Qwen3.5-VL's vision tower -- as unsloth's llama.cpp GGUF UD-Q4_K_S: two files, 34.2 GB (the model, then its n-gram table), and the repo's projector -- 35.1 GB in all. Every quantization carries the model's own MTP head (speculative decode, the model's own tokens); Settings > Agentic Helper > Drafter takes RadixArk's DFlash 2 drafter in its place (Qwen4 35B-A3B DFlash 2 drafter, 0.8 GB). It SEES: the repo's BF16 vision projector (0.9 GB) comes with the download and vpipe reads it beside the GGUF as the model's tower. The routed experts sit in a cache the size of what the Mac leaves (every one held from 64 GB), the n-gram table read from the file a row at a time unless the Agent's N-gram Table holds it in memory; ~6 GB held besides. Offered from 24 GB: there the table stays on disk and the cache is what the Mac leaves past the resident part, its context and working memory -- a GB or two, most experts read from the SSD each token, so a fast internal drive matters. Thinking off, Qwen's non-thinking sampler (temperature 0.7, top-p 0.8, top-k 20, presence 1.5); on, its thinking one (1.0, 0.95, 20, none) -- efforts low, high, xhigh. vpipe 03b2e6b0; on its M5 Ultra 120-140 tok/s plain, 150-170 with MTP, ~170-220 with DFlash 2 at block 4, a prompt read at 6,000-9,000 tok/s. Below 64 GB not measured yet. Chosen by name only (Settings > Agentic Helper, the Agent's Model); each line's quantization in Capabilities' version pop-up. Apache-2.0."
     },
     {
       "id": "qwen4-35b-a3b-gguf-ud-q5km",
@@ -714,7 +723,7 @@
       "version_of": "qwen4-35b-a3b-gguf",
       "capabilities": ["prompt-enhance", "intent", "caption"],
       "disk_gb": 43.3,
-      "min_ram_gb": 32, "resident_gb": 6.0, "experts_gb": 27.8, "ngram_gb": 15.4,
+      "min_ram_gb": 24, "resident_gb": 6.0, "experts_gb": 27.8, "expert_cache_floor_gb": 0.7, "stream_working_gb": 3.6, "ngram_gb": 15.4,
       "rank": 0, "by_name": true,
       "license": "apache-2.0",
       "engine": {"vpipe": {"thinking": {"levels": ["off", "low", "medium", "high"]},
@@ -722,7 +731,7 @@
                            "dflash_drafter": "qwen4-35b-a3b-dflash2",
                            "sampling": {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "min_p": 0.0, "presence_penalty": 1.5, "repetition_penalty": 1.0},
                            "sampling_thinking": {"temperature": 1.0, "top_p": 0.95, "top_k": 20, "min_p": 0.0, "presence_penalty": 0.0, "repetition_penalty": 1.0}}},
-      "notes": "Qwen's Qwen4-35B-A3B -- a sparse Mixture of Experts (35B stored, ~3B read a token: 256 experts a layer, eight and a shared one picked), 30 gated-DeltaNet and 10 full-attention layers under hyper-connections, a hashed n-gram embedding and Qwen3.5-VL's vision tower -- as unsloth's llama.cpp GGUF UD-Q5_K_M: two files, 42.4 GB (the model, then its n-gram table), and the repo's projector -- 43.3 GB in all. Every quantization carries the model's own MTP head (speculative decode, the model's own tokens); Settings > Agentic Helper > Drafter takes RadixArk's DFlash 2 drafter in its place (Qwen4 35B-A3B DFlash 2 drafter, 0.8 GB). It SEES: the repo's BF16 vision projector (0.9 GB) comes with the download and vpipe reads it beside the GGUF as the model's tower. The routed experts sit in a cache the size of what the Mac leaves (every one held from 64 GB), the n-gram table read from the file a row at a time unless the Agent's N-gram Table holds it in memory; ~6 GB held besides. Thinking off, Qwen's non-thinking sampler (temperature 0.7, top-p 0.8, top-k 20, presence 1.5); on, its thinking one (1.0, 0.95, 20, none) -- efforts low, high, xhigh. vpipe 03b2e6b0; on its M5 Ultra 120-140 tok/s plain, 150-170 with MTP, ~170-220 with DFlash 2 at block 4, a prompt read at 6,000-9,000 tok/s. Below 64 GB not tried. Chosen by name only (Settings > Agentic Helper, the Agent's Model); each line's quantization in Capabilities' version pop-up. Apache-2.0."
+      "notes": "Qwen's Qwen4-35B-A3B -- a sparse Mixture of Experts (35B stored, ~3B read a token: 256 experts a layer, eight and a shared one picked), 30 gated-DeltaNet and 10 full-attention layers under hyper-connections, a hashed n-gram embedding and Qwen3.5-VL's vision tower -- as unsloth's llama.cpp GGUF UD-Q5_K_M: two files, 42.4 GB (the model, then its n-gram table), and the repo's projector -- 43.3 GB in all. Every quantization carries the model's own MTP head (speculative decode, the model's own tokens); Settings > Agentic Helper > Drafter takes RadixArk's DFlash 2 drafter in its place (Qwen4 35B-A3B DFlash 2 drafter, 0.8 GB). It SEES: the repo's BF16 vision projector (0.9 GB) comes with the download and vpipe reads it beside the GGUF as the model's tower. The routed experts sit in a cache the size of what the Mac leaves (every one held from 64 GB), the n-gram table read from the file a row at a time unless the Agent's N-gram Table holds it in memory; ~6 GB held besides. Offered from 24 GB: there the table stays on disk and the cache is what the Mac leaves past the resident part, its context and working memory -- a GB or two, most experts read from the SSD each token, so a fast internal drive matters. Thinking off, Qwen's non-thinking sampler (temperature 0.7, top-p 0.8, top-k 20, presence 1.5); on, its thinking one (1.0, 0.95, 20, none) -- efforts low, high, xhigh. vpipe 03b2e6b0; on its M5 Ultra 120-140 tok/s plain, 150-170 with MTP, ~170-220 with DFlash 2 at block 4, a prompt read at 6,000-9,000 tok/s. Below 64 GB not measured yet. Chosen by name only (Settings > Agentic Helper, the Agent's Model); each line's quantization in Capabilities' version pop-up. Apache-2.0."
     },
     {
       "id": "qwen4-35b-a3b-gguf-ud-q6k",
@@ -739,7 +748,7 @@
       "version_of": "qwen4-35b-a3b-gguf",
       "capabilities": ["prompt-enhance", "intent", "caption"],
       "disk_gb": 51.9,
-      "min_ram_gb": 32, "resident_gb": 6.0, "experts_gb": 31.5, "ngram_gb": 21.8,
+      "min_ram_gb": 24, "resident_gb": 6.0, "experts_gb": 31.5, "expert_cache_floor_gb": 0.8, "stream_working_gb": 3.6, "ngram_gb": 21.8,
       "rank": 0, "by_name": true,
       "license": "apache-2.0",
       "engine": {"vpipe": {"thinking": {"levels": ["off", "low", "medium", "high"]},
@@ -747,7 +756,7 @@
                            "dflash_drafter": "qwen4-35b-a3b-dflash2",
                            "sampling": {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "min_p": 0.0, "presence_penalty": 1.5, "repetition_penalty": 1.0},
                            "sampling_thinking": {"temperature": 1.0, "top_p": 0.95, "top_k": 20, "min_p": 0.0, "presence_penalty": 0.0, "repetition_penalty": 1.0}}},
-      "notes": "Qwen's Qwen4-35B-A3B -- a sparse Mixture of Experts (35B stored, ~3B read a token: 256 experts a layer, eight and a shared one picked), 30 gated-DeltaNet and 10 full-attention layers under hyper-connections, a hashed n-gram embedding and Qwen3.5-VL's vision tower -- as unsloth's llama.cpp GGUF UD-Q6_K: two files, 51.0 GB (the model, then its n-gram table), and the repo's projector -- 51.9 GB in all. Every quantization carries the model's own MTP head (speculative decode, the model's own tokens); Settings > Agentic Helper > Drafter takes RadixArk's DFlash 2 drafter in its place (Qwen4 35B-A3B DFlash 2 drafter, 0.8 GB). It SEES: the repo's BF16 vision projector (0.9 GB) comes with the download and vpipe reads it beside the GGUF as the model's tower. The routed experts sit in a cache the size of what the Mac leaves (every one held from 64 GB), the n-gram table read from the file a row at a time unless the Agent's N-gram Table holds it in memory; ~6 GB held besides. Thinking off, Qwen's non-thinking sampler (temperature 0.7, top-p 0.8, top-k 20, presence 1.5); on, its thinking one (1.0, 0.95, 20, none) -- efforts low, high, xhigh. vpipe 03b2e6b0; on its M5 Ultra 120-140 tok/s plain, 150-170 with MTP, ~170-220 with DFlash 2 at block 4, a prompt read at 6,000-9,000 tok/s. Below 64 GB not tried. Chosen by name only (Settings > Agentic Helper, the Agent's Model); each line's quantization in Capabilities' version pop-up. Apache-2.0."
+      "notes": "Qwen's Qwen4-35B-A3B -- a sparse Mixture of Experts (35B stored, ~3B read a token: 256 experts a layer, eight and a shared one picked), 30 gated-DeltaNet and 10 full-attention layers under hyper-connections, a hashed n-gram embedding and Qwen3.5-VL's vision tower -- as unsloth's llama.cpp GGUF UD-Q6_K: two files, 51.0 GB (the model, then its n-gram table), and the repo's projector -- 51.9 GB in all. Every quantization carries the model's own MTP head (speculative decode, the model's own tokens); Settings > Agentic Helper > Drafter takes RadixArk's DFlash 2 drafter in its place (Qwen4 35B-A3B DFlash 2 drafter, 0.8 GB). It SEES: the repo's BF16 vision projector (0.9 GB) comes with the download and vpipe reads it beside the GGUF as the model's tower. The routed experts sit in a cache the size of what the Mac leaves (every one held from 64 GB), the n-gram table read from the file a row at a time unless the Agent's N-gram Table holds it in memory; ~6 GB held besides. Offered from 24 GB: there the table stays on disk and the cache is what the Mac leaves past the resident part, its context and working memory -- a GB or two, most experts read from the SSD each token, so a fast internal drive matters. Thinking off, Qwen's non-thinking sampler (temperature 0.7, top-p 0.8, top-k 20, presence 1.5); on, its thinking one (1.0, 0.95, 20, none) -- efforts low, high, xhigh. vpipe 03b2e6b0; on its M5 Ultra 120-140 tok/s plain, 150-170 with MTP, ~170-220 with DFlash 2 at block 4, a prompt read at 6,000-9,000 tok/s. Below 64 GB not measured yet. Chosen by name only (Settings > Agentic Helper, the Agent's Model); each line's quantization in Capabilities' version pop-up. Apache-2.0."
     },
     {
       "id": "qwen4-35b-a3b-gguf-q8",
@@ -764,7 +773,7 @@
       "version_of": "qwen4-35b-a3b-gguf",
       "capabilities": ["prompt-enhance", "intent", "caption"],
       "disk_gb": 60.9,
-      "min_ram_gb": 32, "resident_gb": 6.0, "experts_gb": 38.6, "ngram_gb": 21.8,
+      "min_ram_gb": 24, "resident_gb": 6.0, "experts_gb": 38.6, "expert_cache_floor_gb": 1.0, "stream_working_gb": 3.6, "ngram_gb": 21.8,
       "rank": 0, "by_name": true,
       "license": "apache-2.0",
       "engine": {"vpipe": {"thinking": {"levels": ["off", "low", "medium", "high"]},
@@ -772,7 +781,7 @@
                            "dflash_drafter": "qwen4-35b-a3b-dflash2",
                            "sampling": {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "min_p": 0.0, "presence_penalty": 1.5, "repetition_penalty": 1.0},
                            "sampling_thinking": {"temperature": 1.0, "top_p": 0.95, "top_k": 20, "min_p": 0.0, "presence_penalty": 0.0, "repetition_penalty": 1.0}}},
-      "notes": "Qwen's Qwen4-35B-A3B -- a sparse Mixture of Experts (35B stored, ~3B read a token: 256 experts a layer, eight and a shared one picked), 30 gated-DeltaNet and 10 full-attention layers under hyper-connections, a hashed n-gram embedding and Qwen3.5-VL's vision tower -- as unsloth's llama.cpp GGUF Q8_0: two files, 60.0 GB (the model, then its n-gram table), and the repo's projector -- 60.9 GB in all. Every quantization carries the model's own MTP head (speculative decode, the model's own tokens); Settings > Agentic Helper > Drafter takes RadixArk's DFlash 2 drafter in its place (Qwen4 35B-A3B DFlash 2 drafter, 0.8 GB). It SEES: the repo's BF16 vision projector (0.9 GB) comes with the download and vpipe reads it beside the GGUF as the model's tower. The routed experts sit in a cache the size of what the Mac leaves (every one held from 64 GB), the n-gram table read from the file a row at a time unless the Agent's N-gram Table holds it in memory; ~6 GB held besides. Thinking off, Qwen's non-thinking sampler (temperature 0.7, top-p 0.8, top-k 20, presence 1.5); on, its thinking one (1.0, 0.95, 20, none) -- efforts low, high, xhigh. vpipe 03b2e6b0; on its M5 Ultra 120-140 tok/s plain, 150-170 with MTP, ~170-220 with DFlash 2 at block 4, a prompt read at 6,000-9,000 tok/s. Below 64 GB not tried. Chosen by name only (Settings > Agentic Helper, the Agent's Model); each line's quantization in Capabilities' version pop-up. Apache-2.0."
+      "notes": "Qwen's Qwen4-35B-A3B -- a sparse Mixture of Experts (35B stored, ~3B read a token: 256 experts a layer, eight and a shared one picked), 30 gated-DeltaNet and 10 full-attention layers under hyper-connections, a hashed n-gram embedding and Qwen3.5-VL's vision tower -- as unsloth's llama.cpp GGUF Q8_0: two files, 60.0 GB (the model, then its n-gram table), and the repo's projector -- 60.9 GB in all. Every quantization carries the model's own MTP head (speculative decode, the model's own tokens); Settings > Agentic Helper > Drafter takes RadixArk's DFlash 2 drafter in its place (Qwen4 35B-A3B DFlash 2 drafter, 0.8 GB). It SEES: the repo's BF16 vision projector (0.9 GB) comes with the download and vpipe reads it beside the GGUF as the model's tower. The routed experts sit in a cache the size of what the Mac leaves (every one held from 64 GB), the n-gram table read from the file a row at a time unless the Agent's N-gram Table holds it in memory; ~6 GB held besides. Offered from 24 GB: there the table stays on disk and the cache is what the Mac leaves past the resident part, its context and working memory -- a GB or two, most experts read from the SSD each token, so a fast internal drive matters. Thinking off, Qwen's non-thinking sampler (temperature 0.7, top-p 0.8, top-k 20, presence 1.5); on, its thinking one (1.0, 0.95, 20, none) -- efforts low, high, xhigh. vpipe 03b2e6b0; on its M5 Ultra 120-140 tok/s plain, 150-170 with MTP, ~170-220 with DFlash 2 at block 4, a prompt read at 6,000-9,000 tok/s. Below 64 GB not measured yet. Chosen by name only (Settings > Agentic Helper, the Agent's Model); each line's quantization in Capabilities' version pop-up. Apache-2.0."
     },
     {
       "id": "qwen4-35b-a3b-uncensored-gguf",
@@ -788,7 +797,7 @@
       "versions": ["qwen4-35b-a3b-uncensored-gguf", "qwen4-35b-a3b-uncensored-gguf-ad-q6k", "qwen4-35b-a3b-uncensored-gguf-q8"],
       "capabilities": ["prompt-enhance", "intent", "caption"],
       "disk_gb": 39.5,
-      "min_ram_gb": 32, "resident_gb": 6.0, "experts_gb": 21.3, "ngram_gb": 14.1,
+      "min_ram_gb": 24, "resident_gb": 6.0, "experts_gb": 21.3, "expert_cache_floor_gb": 0.5, "stream_working_gb": 3.6, "ngram_gb": 14.1,
       "rank": 0, "by_name": true,
       "license": "apache-2.0",
       "engine": {"vpipe": {"thinking": {"levels": ["off", "low", "medium", "high"]},
@@ -796,7 +805,7 @@
                            "dflash_drafter": "qwen4-35b-a3b-dflash2",
                            "sampling": {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "min_p": 0.0, "presence_penalty": 1.5, "repetition_penalty": 1.0},
                            "sampling_thinking": {"temperature": 1.0, "top_p": 0.95, "top_k": 20, "min_p": 0.0, "presence_penalty": 0.0, "repetition_penalty": 1.0}}},
-      "notes": "Qwen's Qwen4-35B-A3B -- a sparse Mixture of Experts (35B stored, ~3B read a token: 256 experts a layer, eight and a shared one picked), 30 gated-DeltaNet and 10 full-attention layers under hyper-connections, a hashed n-gram embedding and Qwen3.5-VL's vision tower -- in AtomicChat's UNCENSORED edit -- an abliteration adapter merged into the release at 1.1, its safety alignment taken out, so it does what Qwen's own refuses: chosen by name only, never Auto's -- as llama.cpp's GGUF AD-Q4_K_M (imatrix), 38.6 GB with its n-gram table inside, beside the base release's projector: 39.5 GB in all. Every quantization carries the model's own MTP head (speculative decode, the model's own tokens); Settings > Agentic Helper > Drafter takes RadixArk's DFlash 2 drafter in its place (Qwen4 35B-A3B DFlash 2 drafter, 0.8 GB). It SEES: the repo's BF16 vision projector (0.9 GB) comes with the download and vpipe reads it beside the GGUF as the model's tower. The routed experts sit in a cache the size of what the Mac leaves (every one held from 64 GB), the n-gram table read from the file a row at a time unless the Agent's N-gram Table holds it in memory; ~6 GB held besides. Thinking off, Qwen's non-thinking sampler (temperature 0.7, top-p 0.8, top-k 20, presence 1.5); on, its thinking one (1.0, 0.95, 20, none) -- efforts low, high, xhigh. vpipe 03b2e6b0; on its M5 Ultra 120-140 tok/s plain, 150-170 with MTP, ~170-220 with DFlash 2 at block 4, a prompt read at 6,000-9,000 tok/s. Below 64 GB not tried. Chosen by name only (Settings > Agentic Helper, the Agent's Model); each line's quantization in Capabilities' version pop-up. Apache-2.0."
+      "notes": "Qwen's Qwen4-35B-A3B -- a sparse Mixture of Experts (35B stored, ~3B read a token: 256 experts a layer, eight and a shared one picked), 30 gated-DeltaNet and 10 full-attention layers under hyper-connections, a hashed n-gram embedding and Qwen3.5-VL's vision tower -- in AtomicChat's UNCENSORED edit -- an abliteration adapter merged into the release at 1.1, its safety alignment taken out, so it does what Qwen's own refuses: chosen by name only, never Auto's -- as llama.cpp's GGUF AD-Q4_K_M (imatrix), 38.6 GB with its n-gram table inside, beside the base release's projector: 39.5 GB in all. Every quantization carries the model's own MTP head (speculative decode, the model's own tokens); Settings > Agentic Helper > Drafter takes RadixArk's DFlash 2 drafter in its place (Qwen4 35B-A3B DFlash 2 drafter, 0.8 GB). It SEES: the repo's BF16 vision projector (0.9 GB) comes with the download and vpipe reads it beside the GGUF as the model's tower. The routed experts sit in a cache the size of what the Mac leaves (every one held from 64 GB), the n-gram table read from the file a row at a time unless the Agent's N-gram Table holds it in memory; ~6 GB held besides. Offered from 24 GB: there the table stays on disk and the cache is what the Mac leaves past the resident part, its context and working memory -- a GB or two, most experts read from the SSD each token, so a fast internal drive matters. Thinking off, Qwen's non-thinking sampler (temperature 0.7, top-p 0.8, top-k 20, presence 1.5); on, its thinking one (1.0, 0.95, 20, none) -- efforts low, high, xhigh. vpipe 03b2e6b0; on its M5 Ultra 120-140 tok/s plain, 150-170 with MTP, ~170-220 with DFlash 2 at block 4, a prompt read at 6,000-9,000 tok/s. Below 64 GB not measured yet. Chosen by name only (Settings > Agentic Helper, the Agent's Model); each line's quantization in Capabilities' version pop-up. Apache-2.0."
     },
     {
       "id": "qwen4-35b-a3b-uncensored-gguf-ad-q6k",
@@ -812,7 +821,7 @@
       "version_of": "qwen4-35b-a3b-uncensored-gguf",
       "capabilities": ["prompt-enhance", "intent", "caption"],
       "disk_gb": 55.0,
-      "min_ram_gb": 32, "resident_gb": 6.0, "experts_gb": 30.2, "ngram_gb": 21.8,
+      "min_ram_gb": 24, "resident_gb": 6.0, "experts_gb": 30.2, "expert_cache_floor_gb": 0.8, "stream_working_gb": 3.6, "ngram_gb": 21.8,
       "rank": 0, "by_name": true,
       "license": "apache-2.0",
       "engine": {"vpipe": {"thinking": {"levels": ["off", "low", "medium", "high"]},
@@ -820,7 +829,7 @@
                            "dflash_drafter": "qwen4-35b-a3b-dflash2",
                            "sampling": {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "min_p": 0.0, "presence_penalty": 1.5, "repetition_penalty": 1.0},
                            "sampling_thinking": {"temperature": 1.0, "top_p": 0.95, "top_k": 20, "min_p": 0.0, "presence_penalty": 0.0, "repetition_penalty": 1.0}}},
-      "notes": "Qwen's Qwen4-35B-A3B -- a sparse Mixture of Experts (35B stored, ~3B read a token: 256 experts a layer, eight and a shared one picked), 30 gated-DeltaNet and 10 full-attention layers under hyper-connections, a hashed n-gram embedding and Qwen3.5-VL's vision tower -- in AtomicChat's UNCENSORED edit -- an abliteration adapter merged into the release at 1.1, its safety alignment taken out, so it does what Qwen's own refuses: chosen by name only, never Auto's -- as llama.cpp's GGUF AD-Q6_K (imatrix), 54.1 GB with its n-gram table inside, beside the base release's projector: 55.0 GB in all. Every quantization carries the model's own MTP head (speculative decode, the model's own tokens); Settings > Agentic Helper > Drafter takes RadixArk's DFlash 2 drafter in its place (Qwen4 35B-A3B DFlash 2 drafter, 0.8 GB). It SEES: the repo's BF16 vision projector (0.9 GB) comes with the download and vpipe reads it beside the GGUF as the model's tower. The routed experts sit in a cache the size of what the Mac leaves (every one held from 64 GB), the n-gram table read from the file a row at a time unless the Agent's N-gram Table holds it in memory; ~6 GB held besides. Thinking off, Qwen's non-thinking sampler (temperature 0.7, top-p 0.8, top-k 20, presence 1.5); on, its thinking one (1.0, 0.95, 20, none) -- efforts low, high, xhigh. vpipe 03b2e6b0; on its M5 Ultra 120-140 tok/s plain, 150-170 with MTP, ~170-220 with DFlash 2 at block 4, a prompt read at 6,000-9,000 tok/s. Below 64 GB not tried. Chosen by name only (Settings > Agentic Helper, the Agent's Model); each line's quantization in Capabilities' version pop-up. Apache-2.0."
+      "notes": "Qwen's Qwen4-35B-A3B -- a sparse Mixture of Experts (35B stored, ~3B read a token: 256 experts a layer, eight and a shared one picked), 30 gated-DeltaNet and 10 full-attention layers under hyper-connections, a hashed n-gram embedding and Qwen3.5-VL's vision tower -- in AtomicChat's UNCENSORED edit -- an abliteration adapter merged into the release at 1.1, its safety alignment taken out, so it does what Qwen's own refuses: chosen by name only, never Auto's -- as llama.cpp's GGUF AD-Q6_K (imatrix), 54.1 GB with its n-gram table inside, beside the base release's projector: 55.0 GB in all. Every quantization carries the model's own MTP head (speculative decode, the model's own tokens); Settings > Agentic Helper > Drafter takes RadixArk's DFlash 2 drafter in its place (Qwen4 35B-A3B DFlash 2 drafter, 0.8 GB). It SEES: the repo's BF16 vision projector (0.9 GB) comes with the download and vpipe reads it beside the GGUF as the model's tower. The routed experts sit in a cache the size of what the Mac leaves (every one held from 64 GB), the n-gram table read from the file a row at a time unless the Agent's N-gram Table holds it in memory; ~6 GB held besides. Offered from 24 GB: there the table stays on disk and the cache is what the Mac leaves past the resident part, its context and working memory -- a GB or two, most experts read from the SSD each token, so a fast internal drive matters. Thinking off, Qwen's non-thinking sampler (temperature 0.7, top-p 0.8, top-k 20, presence 1.5); on, its thinking one (1.0, 0.95, 20, none) -- efforts low, high, xhigh. vpipe 03b2e6b0; on its M5 Ultra 120-140 tok/s plain, 150-170 with MTP, ~170-220 with DFlash 2 at block 4, a prompt read at 6,000-9,000 tok/s. Below 64 GB not measured yet. Chosen by name only (Settings > Agentic Helper, the Agent's Model); each line's quantization in Capabilities' version pop-up. Apache-2.0."
     },
     {
       "id": "qwen4-35b-a3b-uncensored-gguf-q8",
@@ -836,7 +845,7 @@
       "version_of": "qwen4-35b-a3b-uncensored-gguf",
       "capabilities": ["prompt-enhance", "intent", "caption"],
       "disk_gb": 60.9,
-      "min_ram_gb": 32, "resident_gb": 6.0, "experts_gb": 36.1, "ngram_gb": 21.8,
+      "min_ram_gb": 24, "resident_gb": 6.0, "experts_gb": 36.1, "expert_cache_floor_gb": 0.9, "stream_working_gb": 3.6, "ngram_gb": 21.8,
       "rank": 0, "by_name": true,
       "license": "apache-2.0",
       "engine": {"vpipe": {"thinking": {"levels": ["off", "low", "medium", "high"]},
@@ -844,7 +853,7 @@
                            "dflash_drafter": "qwen4-35b-a3b-dflash2",
                            "sampling": {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "min_p": 0.0, "presence_penalty": 1.5, "repetition_penalty": 1.0},
                            "sampling_thinking": {"temperature": 1.0, "top_p": 0.95, "top_k": 20, "min_p": 0.0, "presence_penalty": 0.0, "repetition_penalty": 1.0}}},
-      "notes": "Qwen's Qwen4-35B-A3B -- a sparse Mixture of Experts (35B stored, ~3B read a token: 256 experts a layer, eight and a shared one picked), 30 gated-DeltaNet and 10 full-attention layers under hyper-connections, a hashed n-gram embedding and Qwen3.5-VL's vision tower -- in AtomicChat's UNCENSORED edit -- an abliteration adapter merged into the release at 1.1, its safety alignment taken out, so it does what Qwen's own refuses: chosen by name only, never Auto's -- as llama.cpp's GGUF Q8_0 (imatrix), 60.0 GB with its n-gram table inside, beside the base release's projector: 60.9 GB in all. Every quantization carries the model's own MTP head (speculative decode, the model's own tokens); Settings > Agentic Helper > Drafter takes RadixArk's DFlash 2 drafter in its place (Qwen4 35B-A3B DFlash 2 drafter, 0.8 GB). It SEES: the repo's BF16 vision projector (0.9 GB) comes with the download and vpipe reads it beside the GGUF as the model's tower. The routed experts sit in a cache the size of what the Mac leaves (every one held from 64 GB), the n-gram table read from the file a row at a time unless the Agent's N-gram Table holds it in memory; ~6 GB held besides. Thinking off, Qwen's non-thinking sampler (temperature 0.7, top-p 0.8, top-k 20, presence 1.5); on, its thinking one (1.0, 0.95, 20, none) -- efforts low, high, xhigh. vpipe 03b2e6b0; on its M5 Ultra 120-140 tok/s plain, 150-170 with MTP, ~170-220 with DFlash 2 at block 4, a prompt read at 6,000-9,000 tok/s. Below 64 GB not tried. Chosen by name only (Settings > Agentic Helper, the Agent's Model); each line's quantization in Capabilities' version pop-up. Apache-2.0."
+      "notes": "Qwen's Qwen4-35B-A3B -- a sparse Mixture of Experts (35B stored, ~3B read a token: 256 experts a layer, eight and a shared one picked), 30 gated-DeltaNet and 10 full-attention layers under hyper-connections, a hashed n-gram embedding and Qwen3.5-VL's vision tower -- in AtomicChat's UNCENSORED edit -- an abliteration adapter merged into the release at 1.1, its safety alignment taken out, so it does what Qwen's own refuses: chosen by name only, never Auto's -- as llama.cpp's GGUF Q8_0 (imatrix), 60.0 GB with its n-gram table inside, beside the base release's projector: 60.9 GB in all. Every quantization carries the model's own MTP head (speculative decode, the model's own tokens); Settings > Agentic Helper > Drafter takes RadixArk's DFlash 2 drafter in its place (Qwen4 35B-A3B DFlash 2 drafter, 0.8 GB). It SEES: the repo's BF16 vision projector (0.9 GB) comes with the download and vpipe reads it beside the GGUF as the model's tower. The routed experts sit in a cache the size of what the Mac leaves (every one held from 64 GB), the n-gram table read from the file a row at a time unless the Agent's N-gram Table holds it in memory; ~6 GB held besides. Offered from 24 GB: there the table stays on disk and the cache is what the Mac leaves past the resident part, its context and working memory -- a GB or two, most experts read from the SSD each token, so a fast internal drive matters. Thinking off, Qwen's non-thinking sampler (temperature 0.7, top-p 0.8, top-k 20, presence 1.5); on, its thinking one (1.0, 0.95, 20, none) -- efforts low, high, xhigh. vpipe 03b2e6b0; on its M5 Ultra 120-140 tok/s plain, 150-170 with MTP, ~170-220 with DFlash 2 at block 4, a prompt read at 6,000-9,000 tok/s. Below 64 GB not measured yet. Chosen by name only (Settings > Agentic Helper, the Agent's Model); each line's quantization in Capabilities' version pop-up. Apache-2.0."
     },
     {
       "id": "qwen4-35b-a3b-dflash2",
@@ -855,7 +864,7 @@
       "check": {"is": {"config.json": "dflash-2048"}},
       "capabilities": [],
       "disk_gb": 0.8,
-      "min_ram_gb": 32,
+      "min_ram_gb": 24,
       "engine": {"vpipe": {"held_gb": {"8": 0.45, "4": 0.3}}},
       "license": "apache-2.0",
       "notes": "RadixArk's DFlash 2 block drafter for Qwen4-35B-A3B (five causal layers at its 2048 width, every layer a 2048-token window, block 8; trained with SpecForge; bf16 on disk, 0.8 GB): it reads five of the model's layers -- 19, 23, 27, 31, 35, each as the next layer's attention reads it -- drafts up to seven tokens, and the model checks them in one pass, keeping those it agrees with: the model's own tokens, faster (vpipe 03b2e6b0, text-chat draft_model). For both GGUF lines, unsloth's and AtomicChat's (trained on the original, it keeps about as many on the uncensored edit). Held at 8 bits by default, or 4. On vpipe's M5 Ultra with UD-Q4_K_M, code: 171-179 tok/s against the MTP head's 166-168 and 138-140 plain. An option, not the default (Settings > Agentic Helper > Drafter). Apache-2.0."
@@ -891,7 +900,7 @@
       "preview_with": "taef1",
       "license": "apache-2.0",
       "engine": {
-        "vpipe": {
+        "vpipe": { "sigmas": "scheduler", "samplers": ["euler", "heun", "dpmpp_2m", "dpmpp_sde", "dmd"],
           "tensor_parallel": {"heads": 30, "ffn": 10240, "ffn_grain": 256,
                               "needs": "z-image", "adapters": false},
           "config_stage": "z-image-model-config",
@@ -1088,7 +1097,7 @@
       "license": "flux-non-commercial",
       "gated": true,
       "engine": {
-        "vpipe": {
+        "vpipe": { "sigmas": "scheduler", "samplers": ["euler", "heun", "dpmpp_2m", "dpmpp_sde", "dmd"],
           "config_stage": "flux2-model-config",
           "accel": ["sol_attn", "sage_attn", "sage_pv8", "i8_gemm", "i8_gemm_tier",
                     "vae_i8_gemm", "vae_i8_gemm_tier", "ane_ffn", "ane_qkv",
@@ -1168,7 +1177,7 @@
       "min_ram_gb": 16, "rank": 2,
       "license": "minimax",
       "engine": {
-        "vpipe": {
+        "vpipe": { "samplers": ["euler", "dmd", "res_multistep"],
           "shape": "h3-image",
           "tensor_parallel": {"heads": 56, "ffn": 14336},
           "config_stage": "minimax-h3-model-config",
@@ -1216,7 +1225,7 @@
       "preview_with": "taeh3",
       "license": "minimax-h3-image",
       "engine": {
-        "vpipe": {
+        "vpipe": { "samplers": ["euler", "dmd", "res_multistep"],
           "train": {"shape": "h3-image", "media": ["pictures"], "references": "edit", "resolution": [1024], "resolutions": [512, 768, 1024, 1536], "rank": 32, "targets": "attn_ff", "optimizer": "adamw", "learning_rate": 0.0002, "trigger": "ohwx", "preview_prompts": ["{trigger}", "a photo of {trigger} in a snowy park"]},
           "shape": "h3-image",
           "tensor_parallel": {"heads": 56, "ffn": 14336},
@@ -1283,7 +1292,7 @@
       "license": "krea-2", "gated": true,
       "prompting": {"language": "english"},
       "engine": {
-        "vpipe": {
+        "vpipe": { "sigmas": "scheduler", "samplers": ["euler", "heun", "dpmpp_2m", "dpmpp_sde", "dmd"],
           "tensor_parallel": {"heads": 48, "ffn": 16384, "head_group": 4,
                               "ffn_grain": 256, "needs": "krea2",
                               "adapters": false},
@@ -1326,7 +1335,7 @@
       "preview_with": "taeqi2_1",
       "license": "qwen-research (non-commercial)",
       "engine": {
-        "vpipe": {
+        "vpipe": { "sigmas": "scheduler", "samplers": ["euler", "heun", "dpmpp_2m", "dpmpp_sde", "dmd"],
           "tensor_parallel": {"heads": 32, "ffn": 12288,
                               "needs": "qwen-image-21", "adapters": false},
           "train": {
@@ -1395,7 +1404,7 @@
       "preview_with": "taeqi2_1",
       "license": "qwen-research (non-commercial)",
       "engine": {
-        "vpipe": {
+        "vpipe": { "sigmas": "scheduler", "samplers": ["euler", "heun", "dpmpp_2m", "dpmpp_sde", "dmd"],
           "tensor_parallel": {"heads": 32, "ffn": 12288,
                               "needs": "qwen-image-21", "adapters": false},
           "config_stage": "qwen-image-21-model-config",
@@ -1439,6 +1448,16 @@
                   "dit": {"family": "minimax-h3", "not_named": ["ref2va"]},
                   "encoder": {"family": "qwen3-vl", "width": 5120},
                   "vae": {"family": "minimax-h3-vae"}},
+                "comfy": {
+                  "dit": {"in": "diffusion_models", "meta": "config",
+                          "says": "minimax_h3", "named": ["fl2va"],
+                          "not_named": ["ref2va", "pruned"]},
+                  "text_encoder": {"in": "text_encoders",
+                                   "meta": "minimax_h3_te",
+                                   "shape": "qwen3_vl", "width": 5120},
+                  "video_vae": {"in": "vae", "meta": "minimax_h3_video_vae"},
+                  "audio_vae": {"in": "vae",
+                                "meta": "minimax_h3_audio_vae"}},
                 "is": {"model_index.json": "MiniMaxH3Pipeline",
                        "transformer/config.json": "MiniMaxH3DiTModel"}},
       "compress": {"parts": [
@@ -1448,13 +1467,18 @@
       "fetch_variant": "MiniMaxAI/MiniMax-H3-FL2VA-DiT",
       "only": ["model_index.json", "transformer", "tokenizer", "processor"],
       "shares": [
-        {"path": "text_encoder", "model": "minimax-h3-text-encoder"},
-        {"path": "video_vae", "model": "minimax-h3-vae", "at": "video_vae"},
-        {"path": "audio_vae", "model": "minimax-h3-vae", "at": "audio_vae"}],
+        {"path": "text_encoder", "model": "minimax-h3-text-encoder",
+         "also": ["text_encoders", "FL2VA/text_encoder",
+                  "Ref2VA/text_encoder"]},
+        {"path": "video_vae", "model": "minimax-h3-vae", "at": "video_vae",
+         "also": ["vae", "FL2VA/video_vae", "Ref2VA/video_vae"]},
+        {"path": "audio_vae", "model": "minimax-h3-vae", "at": "audio_vae",
+         "also": ["vae", "FL2VA/audio_vae", "Ref2VA/audio_vae"]}],
       "requires": ["minimax-h3-text-encoder", "minimax-h3-vae"],
       "comes_with": ["minimax-h3-text-encoder", "minimax-h3-vae"],
       "frame": {
         "from": "minimax-h3-text-encoder", "weights": "transformer",
+        "or_from": ["minimax-h3-tokenizer"],
         "files": {
           "model_index.json": {"_class_name": "MiniMaxH3Pipeline", "_diffusers_version": "0.32.2", "text_encoder": ["transformers", "MiniMaxH3Qwen3VLHFEncoder"], "tokenizer": ["transformers", "Qwen2TokenizerFast"], "video_vae": ["diffusers", "MiniMaxH3VideoVAE"], "audio_vae": ["diffusers", "MiniMaxH3AudioVAE"], "scheduler": null, "transformer": ["diffusers", "MiniMaxH3DiTModel"], "processor": ["transformers", "Qwen3VLProcessor"], "_minimax_h3": {"schema_version": 1, "partition": "fl2va", "tasks": ["t2va", "fl2va"], "task_aliases": {}, "sigma_shift_scales": {"video": 12.0, "audio": 3.0}}},
           "transformer/config.json": {"_class_name": "MiniMaxH3DiTModel", "_diffusers_version": "0.32.2", "hidden_size": 5376, "num_layers": 50, "token_refiner_num_layers": 2, "num_attention_heads": 56, "attention_head_dim": 128, "ffn_hidden_size": 14336, "latents_dim": 24, "audio_latents_dim": 32, "patch_size": [1, 2, 2], "text_dim": 5120, "timestep_input_dim": 256, "time_embed_hidden_size": 5376, "time_embed_dim": 2688, "adaln_out_features": 96768, "final_adaln_out_features": 10752, "rope_inv_freq_len": 16, "norm_eps": 1e-05, "qk_norm_eps": 1e-05, "final_norm_eps": 1e-05}
@@ -1474,7 +1498,7 @@
       "preview_with": "taeh3",
       "license": "minimax",
       "engine": {
-        "vpipe": {
+        "vpipe": { "sigmas": "config", "samplers": ["euler", "dmd", "res_multistep"],
           "train": {"shape": "h3", "media": ["pictures", "clips"], "resolution": [512], "resolutions": [384, 512, 768, 1024], "frames": [39], "windows": 2, "rank": 32, "targets": "attn_ff", "optimizer": "adamw", "learning_rate": 0.0002, "trigger": "ohwx", "preview_steps": 20, "keyframes": true, "preview_prompts": ["{trigger}", "a photo of {trigger} in a snowy park"]},
           "tensor_parallel": {"heads": 56, "ffn": 14336},
           "config_stage": "minimax-h3-model-config",
@@ -1539,6 +1563,16 @@
           "ane_qkv_min_ram_gb": 24,
           "first_frame": true,
           "last_frame": true,
+          "references": {
+            "max_pictures": 9, "max_clips": 0, "max_sounds": 0,
+            "max_total": 9, "ports": 6, "with_keyframes": true,
+            "encoder": {
+              "reference_image_short_edge": 768,
+              "max_prompt_tokens": 32768,
+              "unload_when_idle": "auto"
+            }
+          },
+          "audio_guide": true,
           "keeps_latents": true,
           "continuation": {
             "guide": {"frames": 22, "latents": 7},
@@ -1604,6 +1638,16 @@
       "check": {"drawthings": {
                   "encoder": {"family": "qwen3-vl", "width": 5120},
                   "vae": {"family": "minimax-h3-vae"}},
+                "comfy": {
+                  "dit": {"in": "diffusion_models", "meta": "config",
+                          "says": "minimax_h3", "named": ["ref2va"],
+                          "not_named": ["fl2va", "pruned"]},
+                  "text_encoder": {"in": "text_encoders",
+                                   "meta": "minimax_h3_te",
+                                   "shape": "qwen3_vl", "width": 5120},
+                  "video_vae": {"in": "vae", "meta": "minimax_h3_video_vae"},
+                  "audio_vae": {"in": "vae",
+                                "meta": "minimax_h3_audio_vae"}},
                 "is": {"model_index.json": "MiniMaxH3Pipeline",
                        "transformer/config.json": "MiniMaxH3DiTModel"}},
       "compress": {"parts": [
@@ -1613,13 +1657,18 @@
       "fetch_variant": "MiniMaxAI/MiniMax-H3-Ref2VA-DiT",
       "only": ["model_index.json", "transformer", "tokenizer", "processor"],
       "shares": [
-        {"path": "text_encoder", "model": "minimax-h3-text-encoder"},
-        {"path": "video_vae", "model": "minimax-h3-vae", "at": "video_vae"},
-        {"path": "audio_vae", "model": "minimax-h3-vae", "at": "audio_vae"}],
+        {"path": "text_encoder", "model": "minimax-h3-text-encoder",
+         "also": ["text_encoders", "FL2VA/text_encoder",
+                  "Ref2VA/text_encoder"]},
+        {"path": "video_vae", "model": "minimax-h3-vae", "at": "video_vae",
+         "also": ["vae", "FL2VA/video_vae", "Ref2VA/video_vae"]},
+        {"path": "audio_vae", "model": "minimax-h3-vae", "at": "audio_vae",
+         "also": ["vae", "FL2VA/audio_vae", "Ref2VA/audio_vae"]}],
       "requires": ["minimax-h3-text-encoder", "minimax-h3-vae"],
       "comes_with": ["minimax-h3-text-encoder", "minimax-h3-vae"],
       "frame": {
         "from": "minimax-h3-text-encoder", "weights": "transformer",
+        "or_from": ["minimax-h3-tokenizer"],
         "files": {
           "model_index.json": {"_class_name": "MiniMaxH3Pipeline", "_diffusers_version": "0.32.2", "text_encoder": ["transformers", "MiniMaxH3Qwen3VLHFEncoder"], "tokenizer": ["transformers", "Qwen2TokenizerFast"], "video_vae": ["diffusers", "MiniMaxH3VideoVAE"], "audio_vae": ["diffusers", "MiniMaxH3AudioVAE"], "scheduler": null, "transformer": ["diffusers", "MiniMaxH3DiTModel"], "processor": ["transformers", "Qwen3VLProcessor"], "_minimax_h3": {"schema_version": 1, "partition": "ref2va", "tasks": ["ref2va"], "task_aliases": {}, "sigma_shift_scales": {"video": 12.0, "audio": 3.0}}},
           "transformer/config.json": {"_class_name": "MiniMaxH3DiTModel", "_diffusers_version": "0.32.2", "hidden_size": 5376, "num_layers": 50, "token_refiner_num_layers": 2, "num_attention_heads": 56, "attention_head_dim": 128, "ffn_hidden_size": 14336, "latents_dim": 24, "audio_latents_dim": 32, "patch_size": [1, 2, 2], "text_dim": 5120, "timestep_input_dim": 256, "time_embed_hidden_size": 5376, "time_embed_dim": 2688, "adaln_out_features": 96768, "final_adaln_out_features": 10752, "rope_inv_freq_len": 16, "norm_eps": 1e-05, "qk_norm_eps": 1e-05, "final_norm_eps": 1e-05}
@@ -1639,7 +1688,7 @@
       "preview_with": "taeh3",
       "license": "minimax",
       "engine": {
-        "vpipe": {
+        "vpipe": { "sigmas": "config", "samplers": ["euler", "dmd", "res_multistep"],
           "train": {"shape": "h3-ref2va", "media": ["pictures", "clips"], "references": "optional", "reference_short_edge": 1024, "resolution": [384], "resolutions": [384, 512, 768], "frames": [39], "windows": 2, "rank": 32, "targets": "attn_ff", "optimizer": "adamw", "learning_rate": 0.0001, "trigger": "ohwx", "preview_steps": 20, "preview_prompts": ["{trigger}", "{trigger} on a sandy beach at sunset"]},
           "tensor_parallel": {"heads": 56, "ffn": 14336},
           "config_stage": "minimax-h3-model-config",
@@ -1689,13 +1738,15 @@
           },
           "continuation": {
             "speed": {"turbo": [], "hyperflow": true},
-            "balanced": {"turbo": [], "hyperflow": true, "sol_attn": false}
+            "balanced": {"turbo": [], "hyperflow": true, "sol_attn": false},
+            "guide": {"frames": 22, "latents": 7, "asked": true}
           },
           "accel": ["sol_attn", "sol_tau_steps", "motion_cache", "sage_attn", "sage_pv8", "sage_pv8_all_rows", "i8_gemm", "i8_gemm_tier", "ane_ffn", "ane_qkv", "ane_int8"],
           "ane_qkv_min_ram_gb": 24,
           "references": {
             "max_pictures": 9, "max_clips": 3, "max_sounds": 3,
             "max_total": 12, "ports": 6, "tail_frames": 90,
+            "with_keyframes": true,
             "prompt_only": true,
             "encoder": {
               "reference_image_short_edge": 1024,
@@ -2629,6 +2680,18 @@
       "disk_gb": 11.0, "disk_measured": true, "min_ram_gb": 16, "rank": 0,
       "license": "minimax",
       "notes": "MiniMax-H3's video VAE (its encoder and decoder) and audio VAE, one download for both partitions: FL2VA and Ref2VA read the same files. A partition downloaded whole before carries them already."
+    },
+    {
+      "id": "minimax-h3-tokenizer", "name": "MiniMax H3 tokenizer",
+      "family": "minimax-h3", "role": "tokenizer",
+      "hf_path": "MiniMaxAI/MiniMax-H3",
+      "subdir": "FL2VA",
+      "file": "tokenizer/tokenizer.json",
+      "fetch_variant": "MiniMaxAI/MiniMax-H3-tokenizer",
+      "capabilities": [],
+      "disk_gb": 0.03, "min_ram_gb": 16, "rank": 0,
+      "license": "minimax",
+      "notes": "MiniMax-H3's tokenizer and processor alone (FL2VA's tokenizer/ and processor/, a few MB): what a partition registered from ComfyUI files needs beside them -- ComfyUI's text encoder file carries no tokenizer. MiniMax H3's text encoder download carries it too."
     },
     {
       "id": "minimax-h3-image-pe", "name": "MiniMax-H3-Image prompt expander",

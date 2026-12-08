@@ -34,7 +34,9 @@ constexpr int kTurnTokens = 2048;
 // Compacted when the next turn, its reply and the notes' question and
 // answer (a turn each) would pass 90% of the model's context -- the
 // rest the estimates' slack -- into half of it at most: the head, the
-// notes, the latest turns.
+// notes, the latest turns. A model that thinks keeps its reasoning's
+// room free too (Backend::reasoning_tokens): without it a turn at high
+// effort reached the context's end before compaction was asked for.
 constexpr std::int64_t kCompactReserve = 2 * kTurnTokens + 512;
 // The helper's K/V page (the graph builder's kHelperPageTokens): a turn's
 // ctx_pos within one of its context's end has filled it.
@@ -361,6 +363,19 @@ public:
       _local_context = m ? _c.helper_context_(*m) : 0;
     }
     return _local_context;
+  }
+
+  // As its turns ask it (thinking_params_): this Mac's model's.
+  std::int64_t
+  reasoning_tokens() const override
+  {
+    const auto* m = model_();
+    if (m == nullptr) {
+      return 0;
+    }
+    Json p = _c.helper_params_(*m);
+    _c.thinking_params_(*m, p);
+    return jget(p, "reasoning_tokens", 0);
   }
 
   Result<agent::Reply>
@@ -1209,13 +1224,14 @@ Controller::AgentHost::set_settings(const Json& j)
           to_text(j["memory_gb"])));
     }
   }
-  // Its expert cache: Auto, or a size -- under vpipe's floor (two layers'
+  // Its expert cache: Auto, or a size -- a few GB for a small MoE on a
+  // small Mac (Qwen4 35B-A3B on 24 GB); under vpipe's floor (two layers'
   // experts, ~15 GB for DeepSeek) it runs at the floor.
   if (j.contains("expert_cache_gb")) {
     const int gb = jget(j, "expert_cache_gb", -1);
-    if (gb != 0 && (gb < 8 || gb > 4096)) {
+    if (gb != 0 && (gb < 1 || gb > 4096)) {
       return make_error(Code::InvalidArgument, std::format(
-          "the agent's expert cache is 0 (Auto) or 8 to 4096 GB, not {}",
+          "the agent's expert cache is 0 (Auto) or 1 to 4096 GB, not {}",
           to_text(j["expert_cache_gb"])));
     }
   }
@@ -3037,7 +3053,8 @@ Controller::AgentHost::needs_compaction_(
   }
   const std::int64_t need =
       conversation_tokens(s.messages, s.ctx_used, s.ctx_counted, specs);
-  return need + kCompactReserve > limit * kCompactAtPct / 100;
+  return need + kCompactReserve + s.backend->reasoning_tokens() >
+         limit * kCompactAtPct / 100;
 }
 
 bool

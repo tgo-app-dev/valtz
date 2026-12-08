@@ -157,10 +157,22 @@ struct CatalogModel: Decodable, Sendable, Identifiable {
     /// A clip model that ends on a picture as well as opening on one
     /// (catalog `last_frame`: MiniMax H3 FL2VA).
     var lastFrame: Bool?
+    /// A clip model that reads the row's pictures as REFERENCES beside
+    /// its keyframes (catalog `references.with_keyframes`: FL2VA, as
+    /// Ref2VA reads them -- zero-shot).
+    var referencesBeside: Bool?
+    /// A clip model made TO A SOUND (catalog `audio_guide`: FL2VA): the
+    /// row's sound pinned over the clip, the picture following it.
+    var audioGuide: Bool?
     /// It continues a clip THROUGH its tail (FL2VA's guide, DESIGN §4e):
     /// the frames of the tail its first ones redo (22); nil for one that
     /// continues from references, or none.
     var continuesThrough: Int?
+    /// ...only where the request asks (Ref2VA, whose continuations read
+    /// the clip as a reference unless it says through).
+    var continuesThroughAsked: Bool?
+    /// ...its guide CLEANED where it can be (FL2VA's).
+    var cleansGuide: Bool?
     /// It keeps its clip's latents when asked (catalog `keeps_latents`:
     /// MiniMax H3) -- the generation card's Latents row.
     var keepsLatents: Bool?
@@ -1078,6 +1090,9 @@ struct AssetDTO: Decodable, Sendable, Identifiable, Hashable {
     }
     /// A composition on a timeline (a clip's, or a sound's).
     var isTimeline: Bool { assetClass == "composition" }
+    /// Made -- not a generation still being made: a version of its own,
+    /// or drawn by the core (a composition has no version).
+    var isMade: Bool { head > 0 || isDrawn }
     var isMarkupAsset: Bool { assetClass == "markup" }
     var isProject: Bool { project == true }
     /// Drawn by the core rather than read from a file.
@@ -1815,6 +1830,10 @@ struct Tuning: Equatable, Codable, Sendable {
         for o in options {
             switch o.type {
             case "bool": flags[o.key] = values[o.key] as? Bool ?? false
+            case "sigmas":
+                // A schedule as run, "1,0.9,...,0" -- "" none -- sent
+                // back as it is.
+                schedules[o.key] = values[o.key] as? String ?? ""
             case "choice":
                 choices[o.key] = values[o.key] as? String ?? o.choices.first
             case "list" where o.key == "loras":
@@ -2356,6 +2375,10 @@ struct AgentMemoryPlan: Decodable, Sendable, Equatable {
     var workingGb: Double?
     var memoryGb: Double?
     var cacheAutoGb: Double?
+    /// The most a size asked for gets here (the GPU's working set beside
+    /// the rest, past the headroom Auto keeps), and the size asked for.
+    var cacheMostGb: Double?
+    var cacheAskedGb: Double?
     var cacheGb: Double?
     var allResident: Bool?
     var holdsGb: Double?
