@@ -264,6 +264,7 @@ extension TuningHost {
         (info.loraOption?.slots ?? 8)
             - (t.flags["hyperflow"] == true || t.flags["pika_flex"] == true
                 || t.flags["pi_h3"] == true
+                || t.flags["ultraframe"] == true
                 || t.flags["taomate"] == true ? 1 : 0)
     }
 
@@ -314,7 +315,7 @@ extension TuningHost {
             }
             t.loras.insert(l, at: 0)
             for k in ["hyperflow", "pika_flex", "pi_h3", "hyperflow_flash",
-                      "taomate", "taomate_lora"]
+                      "ultraframe", "taomate", "taomate_lora"]
                 where t.flags[k] == true {
                 t.flags[k] = false
             }

@@ -567,6 +567,21 @@ scene longer than a few seconds -- rather than cut from their clips
    `soundscape` "N/A" or the room's ambience alone; `seconds` the
    recording's length (a longer recording is cut there). Not with
    `continues`: a shot carried on keeps the shot before's sound.
+   FOLLOWING A MOTION OR A LAYOUT -- "the same dance, but a robot",
+   "this camera move in a forest" (when `can_follow_control_clips`):
+   the clip's GUIDE as `control` (MiniMax H3 FL2VA's ControlNet). Make
+   it first with `extract_guide` -- `kind` pose for people moving (when
+   `can_extract_poses`), depth for a scene's shape and a camera's move
+   (when `can_extract_depth`), edges for every outline held exactly --
+   a product, a building, a layout (when `can_extract_edges`; no model;
+   lower `low_threshold` / `high_threshold` than 100 / 200 for more
+   texture) -- `wait_for_generations`, then
+   `generate_video` with `control` the guide and the words saying what
+   it should look like. The guide is cut to the shot's length and
+   fitted to its frame; `control_strength` (1; up to 2) how closely it
+   follows. From words alone: no `first`, `last`, `references`,
+   `audio_guide` or `continues` beside it. A picture's guide is a
+   picture: not a shot's control.
    A MUSIC VIDEO: the song as `soundtrack` -- the shot's own sound, as it
    is -- and its singer's picture in `references` (not `first`); the shot
    as long as the part of the song it covers. Its sound IS the song: do
@@ -588,7 +603,8 @@ scene longer than a few seconds -- rather than cut from their clips
 Each tool that makes something runs a MODEL: Auto's, unless the person
 names one. `list_models` (a `task`: picture, edit, shot,
 shot_references, music, voiceover, transcribe, separate, separate_lead,
-upscale; none: all of them) says which are on this Mac -- each one's id,
+upscale, depth, pose; none: all of them) says which are on this Mac --
+each one's id,
 name, what it
 does, Auto's marked -- and which are not downloaded.
 
@@ -640,6 +656,15 @@ does, Auto's marked -- and which are not downloaded.
      encoder and VAE -- say so, never fetch an add-on to sit unused.
      One that serves several models (a preview, a drafter) has them in
      `choices`: ask which. With its model here, it is the add-on alone.
+   - GUIDES and what they need. EDGES need nothing (Canny, the
+     engine's own). DEPTH is one download, a Depth Pro 2
+     (S the fastest, H+ the finest). POSE is TWO: a pose model (Sapiens,
+     the most precise -- its 2B and COCO heads gated; or RTMW, fast) AND
+     the YOLOX person detector that finds each person first -- the plan
+     of a pose model holds the detector; never fetch one without the
+     other. Following a guide is a third: the MiniMax H3 ControlNet
+     (13.5 GB), on FL2VA. Sapiens' and Depth Pro 2's licences are
+     non-commercial: say so when you offer them.
    - THE LEAST OF MINIMAX H3. A partition's 66 GB is its own DiT; a DiT
      GIVEN APART runs in its place: HyperFlow H3 Flash (16 GB; FL2VA's
      and Ref2VA's each their own; 4-8 steps, under half the memory) or,

@@ -63,6 +63,7 @@ set(VALTZ_CORE_SOURCES
   src/assist/assistant.cc
   src/assist/drama3.cc
   src/assist/magi2.cc
+  src/assist/vidu.cc
   src/assist/micro.cc
   src/assist/moss-image.cc
   src/assist/rewrite-prompts.cc
@@ -189,6 +190,14 @@ valtz_embed("${CMAKE_CURRENT_SOURCE_DIR}/resources/skills/flux3-klein-t2i.md"
   kFlux3KleinT2iSkill flux3-klein-t2i-skill.cc)
 valtz_embed("${CMAKE_CURRENT_SOURCE_DIR}/resources/skills/flux3-klein-edit.md"
   kFlux3KleinEditSkill flux3-klein-edit-skill.cc)
+# Ideogram 4.6's prompt writer: Valtz's own, after Ideogram's public
+# prompting guide (docs.ideogram.ai) -- prose, or its JSON caption.
+valtz_embed("${CMAKE_CURRENT_SOURCE_DIR}/resources/skills/ideogram46-t2i.md"
+  kIdeogram46T2iSkill ideogram46-t2i-skill.cc)
+# Its edits: Ideogram's instruction caption, after its repository's
+# prompting guide (which picture is edited, what changes, what stays).
+valtz_embed("${CMAKE_CURRENT_SOURCE_DIR}/resources/skills/ideogram46-edit.md"
+  kIdeogram46EditSkill ideogram46-edit-skill.cc)
 # MiniMax-H3-Image's: Valtz's own, after the task prompts of MiniMax's
 # prompt expander for it (MiniMax-H3-Image-PE: the helper's, where the
 # expander does not run).

@@ -5,6 +5,7 @@
 
 #include "valtz/assist/drama3.h"
 #include "valtz/assist/magi2.h"
+#include "valtz/assist/vidu.h"
 #include "valtz/assist/micro.h"
 #include "valtz/assist/moss-image.h"
 #include "valtz/assist/video-summary.h"
@@ -1687,13 +1688,42 @@ Controller::skill_text(std::string_view name) const
     if (info.state != models::InstallState::Installed) {
       continue;
     }
-    std::ifstream in(info.dir / provides[key].get<std::string>(),
-                     std::ios::binary);
-    std::string text((std::istreambuf_iterator<char>(in)),
-                     std::istreambuf_iterator<char>());
-    if (!text.empty()) {
-      return text;
+    const fs::path at = info.dir / provides[key].get<std::string>();
+    const auto read = [](const fs::path& f) {
+      std::ifstream in(f, std::ios::binary);
+      return std::string((std::istreambuf_iterator<char>(in)),
+                         std::istreambuf_iterator<char>());
+    };
+    std::error_code ec;
+    if (!fs::is_directory(at, ec)) {
+      if (std::string text = read(at); !text.empty()) {
+        return text;
+      }
+      continue;
     }
+    // A skill as its folder (an agent skill): its SKILL.md, then the
+    // guide files it names under references/, each headed by its path
+    // -- the skill whole, as an agent reading it would have it.
+    std::string text = read(at / "SKILL.md");
+    if (text.empty()) {
+      continue;
+    }
+    std::vector<fs::path> refs;
+    for (const auto& d : fs::directory_iterator(at / "references", ec)) {
+      if (d.is_regular_file(ec) && d.path().extension() == ".md") {
+        refs.push_back(d.path());
+      }
+    }
+    std::ranges::sort(refs);
+    for (const auto& f : refs) {
+      std::string body = read(f);
+      while (!text.empty() && text.back() == '\n') {
+        text.pop_back();
+      }
+      text += std::format("\n\n=== references/{} ===\n\n{}",
+                          f.filename().string(), body);
+    }
+    return text;
   }
   return std::string(assist::rewrite_prompt(name));
 }
@@ -1704,12 +1734,17 @@ std::vector<models::CapabilityStatus>
 Controller::capabilities() const
 {
   using models::Capability;
+  const models::NeedFound found = [this](const models::ModelEntry& m,
+                                         const models::ModelEntry& need) {
+    return part_found_(m, need);
+  };
   auto caps = !_engine || !_engine->available()
                   ? models::resolve_capabilities(_catalog, *_store, _hw,
-                                                 nullptr)
+                                                 nullptr, found)
                   : models::resolve_capabilities(
                         _catalog, *_store, _hw,
-                        [this](Capability c) { return engine_runs_(c); });
+                        [this](Capability c) { return engine_runs_(c); },
+                        found);
   // What a member taking jobs offers is ready here too: it runs there.
   if (_fleet) {
     std::set<std::string> theirs;
@@ -1779,6 +1814,10 @@ Controller::engine_runs_(models::Capability c) const
     return _engine->supports(engine::kOpUpscaleImage);
   case Capability::InterpolateVideo:
     return _engine->supports(engine::kOpInterpolateVideo);
+  case Capability::EstimateDepth:
+    return _engine->supports(engine::kOpEstimateDepth);
+  case Capability::EstimatePose:
+    return _engine->supports(engine::kOpEstimatePose);
   case Capability::PromptEnhance:
   case Capability::Intent:
   case Capability::MicroAgent:
@@ -2681,6 +2720,12 @@ does_task(const models::ModelEntry& m, std::string_view op)
   if (op == engine::kOpInterpolateVideo) {
     return m.has(Capability::InterpolateVideo);
   }
+  if (op == engine::kOpEstimateDepth) {
+    return m.has(Capability::EstimateDepth);
+  }
+  if (op == engine::kOpEstimatePose) {
+    return m.has(Capability::EstimatePose);
+  }
   return false;
 }
 
@@ -2761,6 +2806,12 @@ Controller::runs_here_(const models::ModelEntry& m, std::string_view modality,
   };
   if (!_engine || !_engine->available() || !here(m) ||
       _hw.ram_gb() < m.min_ram_gb) {
+    return false;
+  }
+  // Vidu S3 (DESIGN §4y): on a vpipe with its stage, never Auto's clip
+  // from words or references (its row is read as its own).
+  if (jget<std::string>(jget(m.engine, "vpipe", Json::object()), "shape",
+                        "") == "vidu-s3") {
     return false;
   }
   if (modality == "image" && op == "generate") {
@@ -2876,6 +2927,20 @@ Controller::tuning_context(const models::ModelEntry& m) const
         c.pi_adapters.insert(k);
       }
     }
+  }
+  // DWD UltraFrame: its adapter, a pruned Ref2VA DiT and its upscaler.
+  if (const Json uf = jget(vp, "ultraframe", Json()); uf.is_object()) {
+    const auto here = [&](const std::string& id) {
+      const auto* e = _catalog.find(id);
+      return e != nullptr && coming_(*e);
+    };
+    bool dit = false;
+    for (const auto& d : jget(uf, "dits", std::vector<std::string>{})) {
+      dit = dit || here(d);
+    }
+    c.ultraframe_installed =
+        dit && here(jget<std::string>(uf, "adapter", "")) &&
+        here(jget<std::string>(uf, "upscaler", ""));
   }
   c.taomate_installed = installed("taomate", "lora");
   c.flash_installed = installed("hyperflow_flash", "dit");
@@ -3042,6 +3107,23 @@ Controller::apply_tuning_(project::Recipe& r, const models::ModelEntry& m,
         }
       }
     }
+  } else if (jget(t, "ultraframe", false)) {
+    // DWD UltraFrame's adapter, at 1.0 (its overwrites apply whole while
+    // it is live), over the PRUNED Ref2VA DiT it was trained on -- the
+    // first here, recorded by its id -- and its LMS latent upscaler,
+    // which the graph builder lays between the draft and the refine.
+    const Json uf = jget(vp, "ultraframe", Json::object());
+    slots.push_back({jget<std::string>(uf, "adapter", ""), "", 1.0});
+    if (!r.params.contains("dit_file")) {
+      for (const auto& d : jget(uf, "dits", std::vector<std::string>{})) {
+        if (const auto* e = _catalog.find(d); e && coming_(*e)) {
+          r.params["dit_model"] = d;
+          break;
+        }
+      }
+    }
+    r.params["ultraframe_upscaler"] =
+        jget<std::string>(uf, "upscaler", "");
   } else if (jget(t, "hyperflow_flash", false)) {
     // HyperFlow H3 Flash: no adapter -- a DiT of its own, recorded by its
     // id (resolved where the job runs, ModelRef::dit), its grid chosen by
@@ -3208,7 +3290,7 @@ Controller::preset_summary(const models::ModelEntry& m,
 Result<Json>
 Controller::tuning(const std::string& model_id, std::string_view preference,
                    bool edit, const Json& overrides,
-                   bool continuation) const
+                   bool continuation, bool control) const
 {
   const auto* m = _catalog.find(model_id);
   if (!m) {
@@ -3217,6 +3299,7 @@ Controller::tuning(const std::string& model_id, std::string_view preference,
   }
   auto ctx = tuning_context(*m);
   ctx.continuation = continuation;
+  ctx.control = control;
   return models::tuning_options(*m, ctx, preference, edit, overrides);
 }
 
@@ -4080,6 +4163,23 @@ Controller::resolve_model_(const models::ModelEntry& e,
   // model is not whole yet: its own files land before the text encoder
   // and VAE they come with (find_part_, parts_apart_).
   VALTZ_TRY(parts_apart_(e, inst, ref));
+  // The models it reads beside its own (catalog `supplements`: Vidu S3's
+  // T5Gemma, Wan2.2's VAE, wav2vec2), downloads of their own, by the
+  // key its stage names them: each its folder, or its one file.
+  const Json sup = jget(jget(e.engine, "vpipe", Json::object()),
+                        "supplements", Json::object());
+  for (auto it = sup.begin(); sup.is_object() && it != sup.end(); ++it) {
+    const auto* part = it->is_string()
+                           ? _catalog.find(it->get<std::string>())
+                           : nullptr;
+    const auto pi = part ? _store->info(*part) : models::InstallInfo{};
+    if (!part || pi.state != models::InstallState::Installed) {
+      return make_error(Code::NotFound, msg::kModelPartMissing,
+                        {{"model", e.name},
+                         {"part", part ? part->name : it.key()}});
+    }
+    ref.parts.emplace(it.key(), pi.path());
+  }
   // A GGUF of a repo of several (orcarouter's quantizations side by
   // side): its file -- a split one's first shard, which opens the rest --
   // as vpipe's catalogue registers it; its folder would name them all.
@@ -5969,15 +6069,21 @@ Controller::open_project(const fs::path& package)
   VALTZ_ASSIGN(auto ws, project::Workspace::open(
                             package, working_copies(_paths), &report));
   {
-    // The same project as one open (a package copied in the Finder): not
-    // opened beside it -- one id, one project here.
+    // The same project as one open -- the original a Save As left, a
+    // package copied in the Finder -- opened beside it as a project of
+    // its own: an id of its own, which its next save keeps. (They were
+    // refused as one project; Save As then read as never letting go of
+    // the file it was saved from.)
     std::lock_guard lk(_projects_mu);
-    if (auto it = _projects.find(ws->project().id()); it != _projects.end()) {
-      const std::string open = it->second.ws->project().name();
-      const std::string name = ws->project().name();
-      (void)ws->close(false);
-      return make_error(Code::AlreadyExists, msg::kProjectSameOpen,
-                        {{"name", name}, {"open", open}});
+    if (_projects.contains(ws->project().id())) {
+      const ProjectId was = ws->project().id();
+      if (Status st = ws->project().set_id(ProjectId::make()); !st.ok()) {
+        (void)ws->close(false);
+        return st.error();
+      }
+      VALTZ_LOG_INFO("project", "{} holds the id of a project open ({}): "
+                     "opened as {}", package.string(), was.str(),
+                     ws->project().id().str());
     }
   }
   VALTZ_ASSIGN(const ProjectId id, adopt_(std::move(ws), report));
@@ -6625,6 +6731,10 @@ Controller::tasks() const
                        : upscale ? "upscale"
                        : j.op == engine::kOpInterpolateVideo
                            ? "interpolate"
+                       : j.op == engine::kOpEstimateDepth ||
+                               j.op == engine::kOpEstimatePose ||
+                               j.op == engine::kOpExtractEdges
+                           ? "extract"
                            : "generate"},
               {"operation", aop ? std::string(aop->name) : std::string()},
               {"op", j.op},
@@ -8448,7 +8558,9 @@ Controller::submit_chat_(JobId id, std::string purpose, std::string text,
         const std::string after = assist::outside_thinking(written->text);
         // (A MAGI-2 template's JSON is rendered whole, at its end.)
         std::string part =
-            form.magi2 ? std::string() : assist::partial_enhance_reply(after);
+            form.magi2 ? std::string()
+            : form.vidu ? plain_caption_(after)
+                        : assist::partial_enhance_reply(after);
         if (part.empty() && form.plain_caption &&
             after.find('{') == std::string::npos) {
           part = plain_caption_(after);
@@ -8524,6 +8636,18 @@ Controller::read_enhance_reply_(std::string_view raw, const std::string& song,
     assist::EnhanceResult e;
     e.prompt = plain_caption_(after);
     r = std::move(e);
+  }
+  if (form.vidu) {
+    // Vidu S3's prompt as its skill writes it -- sections, or Avatar's
+    // timeline -- the reply itself (no object of Valtz's around it).
+    auto vp = assist::vidu_prompt(after, form.vidu == 1);
+    if (vp.ok()) {
+      assist::EnhanceResult e;
+      e.prompt = std::move(*vp);
+      r = std::move(e);
+    } else {
+      r = vp.error();
+    }
   }
   if (form.magi2) {
     // MAGI-2's JSON rendered as its makers' pe_markdown renders it;
@@ -8924,6 +9048,51 @@ Controller::enhance_chat_(EnhancePromptRequest req)
                                            "{user_input_text}");
       c.request = std::move(words);
       return c;
+    }
+    // A Vidu S3 clip written to its makers' agent skill (downloaded:
+    // assist/vidu.h) -- told the clip's length and which picture is which
+    // label, shown them in that order; its reply the prompt itself.
+    if ((skill == "vidu-s3-avatar" || skill == "vidu-s3-editing") && p) {
+      if (std::string text = skill_text(skill); !text.empty()) {
+        const Json d = jget(jget(m->engine, "vpipe", Json::object()),
+                            "defaults", Json::object());
+        const int asked = req.frames > 0 ? req.frames
+                          : req.seconds > 0
+                              ? static_cast<int>(std::lround(
+                                    req.seconds * 24)) + 1
+                              : jget(d, "frames", 121);
+        VALTZ_ASSIGN(ViduInputs in, vidu_inputs_(*req.project, *p, *m, row,
+                                                 asked, false));
+        std::vector<engine::JobInput> pics;
+        const auto show = [&](const AssetId& id) {
+          if (auto t = thumbnail(*req.project, id, 1024); t.ok()) {
+            pics.push_back({"image", *t, {}, {}});
+            return true;
+          }
+          return false;
+        };
+        assist::ViduBrief b;
+        b.avatar = in.avatar;
+        b.seconds = in.duration;
+        if (in.avatar ? in.picture.has_value() : in.clip.has_value()) {
+          b.first_shown = show(in.avatar ? in.picture->id : in.clip->id);
+        }
+        for (const auto& id : in.pictures) {
+          b.references += show(id) ? 1 : 0;
+        }
+        b.request = assist::prompt_words(req.prompt);
+        EnhanceChat c;
+        c.form.segments = std::move(segs.segments);
+        c.form.vidu = in.avatar ? 1 : 2;
+        c.text = assist::vidu_request(text, b);
+        c.images = std::move(pics);
+        // A timeline's segments run to some 600 tokens each.
+        c.max_tokens = in.avatar && !assist::vidu_one_segment(b.seconds)
+                           ? 8192 : 4096;
+        c.skill = skill;
+        c.skill_text = std::move(text);
+        return c;
+      }
     }
   }
 
@@ -10323,6 +10492,13 @@ Controller::generate_video(GenerateVideoRequest req)
                               "shape", "") == "refmod") {
     return make_refmod_(req, *p, *mk);
   }
+  // Vidu S3 (DESIGN §4y): a talking picture, or a clip edited.
+  if (const auto* vm = req.model.empty() ? nullptr
+                                         : _catalog.find(req.model);
+      vm && jget<std::string>(jget(vm->engine, "vpipe", Json::object()),
+                              "shape", "") == "vidu-s3") {
+    return vidu_clip_(req, *p, *vm);
+  }
   // A clip reads the words: inline media are dropped (or, with
   // references, named as the model names them -- below). Its row: the
   // clip continued, then the references -- or the picture it opens on.
@@ -10337,6 +10513,9 @@ Controller::generate_video(GenerateVideoRequest req)
     }
     if (req.last) {
       row.push_back(*req.last);
+    }
+    if (req.control) {
+      row.push_back(*req.control);
     }
   }
   // Valtz's own segments out of what the model reads (assist/
@@ -10479,6 +10658,41 @@ Controller::generate_video(GenerateVideoRequest req)
                         {{"name", ga.name}});
     }
   }
+  // FOLLOWING A CONTROL CLIP (catalog `controlnet`: FL2VA's ControlNet,
+  // vpipe 09df9cab): from words alone -- vpipe runs a request carrying
+  // keyframes, references or a guide without the condition, so such a
+  // one is refused here rather than made unlike what was asked.
+  const models::ModelEntry* controlnet = nullptr;
+  if (req.control) {
+    const Json cn = jget(vp, "controlnet", Json());
+    if (!cn.is_object()) {
+      return make_error(Code::Unsupported, msg::kControlNotForModel,
+                        {{"model", m->name}});
+    }
+    if (refs || req.first || req.last || req.audio_guide ||
+        req.continue_from) {
+      return make_error(Code::InvalidArgument, msg::kControlAlone);
+    }
+    VALTZ_ASSIGN(project::Asset ca, p->asset(*req.control));
+    if (ca.kind != project::AssetKind::Video) {
+      return make_error(Code::InvalidArgument, msg::kControlNeedsClip,
+                        {{"name", ca.name}});
+    }
+    if (!_engine || !_engine->supports(engine::kOpFollowControl)) {
+      return make_error(Code::Unsupported, msg::kControlNeedsEngine,
+                        {{"model", m->name}});
+    }
+    const auto cid = jget<std::string>(cn, "model", "");
+    controlnet = _catalog.find(cid);
+    if (!controlnet) {
+      return make_error(Code::NotFound, msg::kRecipeModelUnknown,
+                        {{"model", cid}});
+    }
+    if (!coming_(*controlnet)) {
+      return make_error(Code::NotFound, msg::kControlNotInstalled,
+                        {{"model", controlnet->name}});
+    }
+  }
 
   // Recorded as made: edges up to the model's grid, the length up to one
   // it makes (17n + 5 frames for H3), so the recipe says what ran. A
@@ -10551,8 +10765,11 @@ Controller::generate_video(GenerateVideoRequest req)
   // HyperFlow H3 Flash samples only its own grids (4, 6, 8) and is the
   // refine's DiT as well as the draft's: no 3-step refine. One pass.
   const bool flash = jget(req.tuning, "hyperflow_flash", false);
+  // DWD UltraFrame is a draft and a refine of its own (the graph builder
+  // lays both): no refiner after it.
+  const bool ultra = jget(req.tuning, "ultraframe", false);
   const models::ModelEntry* refiner =
-      past && !pi_dwd && !flash && req.regenerate.value_or(true)
+      past && !pi_dwd && !flash && !ultra && req.regenerate.value_or(true)
           ? refiner_of_(*m) : nullptr;
   if (past && pi_dwd) {
     VALTZ_LOG_INFO("generate", "pi-H3 DWD past {}P: made at its size in "
@@ -10601,6 +10818,7 @@ Controller::generate_video(GenerateVideoRequest req)
   // catalog's continuation presets, not the ones that keep a picture.
   auto tctx = tuning_context(*m);
   tctx.continuation = req.continue_from.has_value();
+  tctx.control = req.control.has_value();
   // A FRAME (catalog `frame`) is first refused for want of a DiT: the
   // preset's LoRAs are for one.
   const bool frame = _store->info(*m).frame;
@@ -10637,6 +10855,31 @@ Controller::generate_video(GenerateVideoRequest req)
     VALTZ_TRY(check_preset_loras_(*m, req.preference, overrides,
                                   tctx.continuation));
   }
+  // The control blocks run beside the released DiT's own dense stack:
+  // vpipe refuses them on a pruned or Flash DiT, VDN's linear branch,
+  // TaoMate's streaming and a DiT split across Macs -- said here, by
+  // name, before anything is queued.
+  if (controlnet) {
+    const Json t = jget(r.params, "tuning", Json::object());
+    const bool taomate_streams = jget(t, "taomate", false) &&
+                                 !jget(t, "taomate_lora", false);
+    for (const auto& [key, label] :
+         {std::pair{"pi_h3", "pi-H3"},
+          std::pair{"hyperflow_flash", "HyperFlow H3 Flash"},
+          std::pair{"vdn", "VDN"},
+          std::pair{"ultraframe", "DWD UltraFrame"}}) {
+      if (jget(t, key, false)) {
+        return make_error(Code::InvalidArgument, msg::kControlWithOption,
+                          {{"option", label}});
+      }
+    }
+    if (taomate_streams) {
+      return make_error(Code::InvalidArgument, msg::kControlWithOption,
+                        {{"option", "TaoMate"}});
+    }
+    r.params["controlnet"] = controlnet->id;
+    r.inputs.push_back({"control", *req.control, 0});
+  }
   // The refine's own arithmetic, settled with the model's under
   // kRegeneratePrefix (Custom's, else the refiner's as Settings ›
   // Upscaling keeps it), taken out of the model's.
@@ -10664,7 +10907,9 @@ Controller::generate_video(GenerateVideoRequest req)
   }
   // Its latents kept with it, asked for where the family keeps them
   // (DESIGN §4e): what a continuation of it may pick up from.
-  if (req.keep_latents && jget(vp, "keeps_latents", false) && !pi_dwd) {
+  if (req.keep_latents && jget(vp, "keeps_latents", false) && !pi_dwd &&
+      !jget(jget(r.params, "tuning", Json::object()), "ultraframe",
+            false)) {
     r.params["keep_latents"] = true;
   }
   if (req.tensor_parallel.is_object()) {
@@ -10856,6 +11101,9 @@ Controller::generate_video(GenerateVideoRequest req)
     if (req.audio_guide) {
       x["audio_guide"] = req.audio_guide->str();
     }
+    if (req.control) {
+      x["control"] = req.control->str();
+    }
     if (row != refs) {
       x["row"] = id_list(row);
     }
@@ -11025,6 +11273,317 @@ Controller::prompt_outline(const std::string& model,
   return assist::prompt_outline(jget(m->prompting, "outline", Json()),
                                 language.empty() ? _cfg.language : language,
                                 row, frames);
+}
+
+namespace {
+
+// Vidu S3's area presets (vpipe's vidu-s3-media: the release's
+// RESOLUTION_PRESETS), each its backbone's side; the clip is twice it.
+struct ViduPreset {
+  const char* name;
+  int         side;
+};
+constexpr ViduPreset kViduPresets[] = {
+    {"384", 384},  {"360p", 480}, {"512", 512},  {"480p", 640},
+    {"540p", 720}, {"768", 768},  {"720p", 960}, {"1080p", 1440}};
+
+// The preset whose doubled area lies nearest the one asked.
+const ViduPreset&
+vidu_preset(int width, int height)
+{
+  const double want =
+      std::sqrt(std::max(1.0, static_cast<double>(width) * height)) / 2;
+  const ViduPreset* best = &kViduPresets[0];
+  for (const auto& p : kViduPresets) {
+    if (std::abs(std::log(p.side / want)) <
+        std::abs(std::log(best->side / want))) {
+      best = &p;
+    }
+  }
+  return *best;
+}
+
+// Python's round(): to nearest, ties to even (the release's sizes).
+long long
+py_round(double x)
+{
+  const double f = std::floor(x);
+  const double d = x - f;
+  if (d != 0.5) {
+    return static_cast<long long>(d > 0.5 ? f + 1 : f);
+  }
+  const auto i = static_cast<long long>(f);
+  return i % 2 == 0 ? i : i + 1;
+}
+
+// The clip's size for a picture (Avatar: each side rounded to 16) or a
+// source (Editing: cut down to 16) of w x h at the preset: twice the
+// backbone's grid, as vpipe makes it.
+media::PixelSize
+vidu_size(int side, int w, int h, bool avatar)
+{
+  if (w <= 0 || h <= 0) {
+    return {side * 2, side * 2};
+  }
+  const double s = std::sqrt(static_cast<double>(side) * side /
+                             (static_cast<double>(w) * h));
+  const auto snap = [&](double v) -> int {
+    const long long n = avatar ? py_round(v / 16.0)
+                               : static_cast<long long>(v / 16.0);
+    return static_cast<int>(std::max(1LL, n)) * 16;
+  };
+  return {snap(w * s) * 2, snap(h * s) * 2};
+}
+
+}  // namespace
+
+Result<Controller::ViduInputs>
+Controller::vidu_inputs_(const ProjectId& pid, project::Project& p,
+                         const models::ModelEntry& m,
+                         const std::vector<AssetId>& row, int asked_frames,
+                         bool strict)
+{
+  const Json vp = jget(m.engine, "vpipe", Json::object());
+  const bool avatar = jget<std::string>(vp, "task", "") == "avatar";
+  const auto composed = [](const project::Asset& a) {
+    return a.cls == project::AssetClass::Still ||
+           a.cls == project::AssetClass::Composition;
+  };
+  // How long a sound or a clip is, seconds (0: not known).
+  const auto seconds_of = [&](const project::Asset& a) -> double {
+    if (composed(a)) {
+      auto n = length_of_(pid, a.id, 0);
+      const double rate = rate_of_(p, a).to_double();
+      return n.ok() && rate > 0 ? static_cast<double>(*n) / rate : 0.0;
+    }
+    auto v = p.version(a.id);
+    return v.ok() && v->info.duration.valid() ? v->info.duration.seconds()
+                                              : 0.0;
+  };
+  std::optional<project::Asset> picture, sound, clip;
+  std::vector<AssetId> pictures;
+  for (const auto& id : row) {
+    VALTZ_ASSIGN(project::Asset a, p.asset(id));
+    if (a.kind == project::AssetKind::Image) {
+      if (avatar && !picture) {
+        picture = a;
+      } else {
+        pictures.push_back(a.id);
+      }
+    } else if (a.kind == project::AssetKind::Audio) {
+      if (avatar && !sound) {
+        sound = a;
+      }
+    } else if (a.kind == project::AssetKind::Video) {
+      if (!avatar && !clip) {
+        clip = a;
+      } else if (avatar && !sound && sounds_(p, a, 0)) {
+        sound = a;
+      }
+    }
+  }
+  const std::size_t most = avatar ? 3 : 2;
+  if (pictures.size() > most) {
+    pictures.resize(most);
+  }
+  if (strict && avatar && !picture) {
+    return make_error(Code::InvalidArgument, msg::kViduNeedsPicture,
+                      {{"model", m.name}});
+  }
+  if (strict && avatar && !sound) {
+    return make_error(Code::InvalidArgument, msg::kViduNeedsSound,
+                      {{"model", m.name}});
+  }
+  if (strict && !avatar && !clip) {
+    return make_error(Code::InvalidArgument, msg::kViduNeedsClip,
+                      {{"model", m.name}});
+  }
+  // Its length: Avatar's in half seconds, as long as its sound at most;
+  // Editing's the clip's, the Length at most.
+  const int asked = asked_frames;
+  double duration = 0;
+  int frames = 0;
+  if (avatar) {
+    duration = std::max(0.5, std::round((asked - 1) / 24.0 * 2) / 2);
+    if (const double have = sound ? seconds_of(*sound) : 0.0; have > 0) {
+      duration = std::min(duration, std::floor(have * 2) / 2);
+    }
+    if (duration < 0.5 && !strict) {
+      duration = 0.5;
+    } else if (duration < 0.5) {
+      return make_error(Code::InvalidArgument, msg::kViduSoundTooShort,
+                        {{"model", m.name},
+                         {"name", sound ? sound->name : std::string()}});
+    }
+    frames = static_cast<int>(std::lround(duration * 24)) + 1;
+  } else {
+    duration = asked / 24.0;
+    if (const double have = clip ? seconds_of(*clip) : 0.0; have > 0) {
+      duration = std::min(duration, have);
+    }
+    frames = std::max(1, static_cast<int>(py_round(duration * 24)));
+  }
+  ViduInputs in;
+  in.avatar = avatar;
+  in.picture = std::move(picture);
+  in.sound = std::move(sound);
+  in.clip = std::move(clip);
+  in.pictures = std::move(pictures);
+  in.duration = duration;
+  in.frames = frames;
+  return in;
+}
+
+// A VIDU S3 clip (DESIGN §4y): Avatar Pro makes the row's first picture
+// speak the row's first sound (or a clip's), its other pictures brought
+// in from the start, as long as the Length in half seconds -- the sound
+// at most; Editing Pro edits the row's first clip as the words instruct,
+// its first two pictures what it brings in, the Length at most. Each at
+// its picture's or clip's shape, the card's size choosing the area
+// preset nearest it.
+Result<JobId>
+Controller::vidu_clip_(const GenerateVideoRequest& req, project::Project& p,
+                       const models::ModelEntry& m)
+{
+  const Json vp = jget(m.engine, "vpipe", Json::object());
+  const bool avatar = jget<std::string>(vp, "task", "") == "avatar";
+  if (!_engine || !_engine->supports(engine::kOpGenerateVidu)) {
+    return make_error(Code::Unsupported, msg::kViduNeedsEngine,
+                      {{"model", m.name}});
+  }
+  if (req.continue_from) {
+    return make_error(Code::Unsupported, msg::kViduNotContinued,
+                      {{"model", m.name}});
+  }
+  // What the request names first -- the picture that speaks, its sound,
+  // the references -- then the rest of the row, in its order.
+  std::vector<AssetId> row;
+  const auto add = [&](const AssetId& id) {
+    if (std::ranges::find(row, id) == row.end()) {
+      row.push_back(id);
+    }
+  };
+  if (req.first) {
+    add(*req.first);
+  }
+  if (req.audio_guide) {
+    add(*req.audio_guide);
+  }
+  for (const auto& id : req.references) {
+    add(id);
+  }
+  for (const auto& id : req.row) {
+    add(id);
+  }
+  const Json defaults = jget(vp, "defaults", Json::object());
+  VALTZ_ASSIGN(ViduInputs in,
+               vidu_inputs_(req.project, p, m, row,
+                            req.frames > 0 ? req.frames
+                                           : jget(defaults, "frames", 121),
+                            true));
+  const auto& picture = in.picture;
+  const auto& sound = in.sound;
+  const auto& clip = in.clip;
+  const auto& pictures = in.pictures;
+  const double duration = in.duration;
+  const int frames = in.frames;
+  VALTZ_ASSIGN(PromptForm pf, prompt_form_(p, req.prompt, req.inline_media,
+                                           row, true));
+  const std::string words = assist::prompt_words(pf.positional);
+  if (words.empty()) {
+    return make_error(Code::InvalidArgument, msg::kPromptEmpty);
+  }
+  const int ask_w = req.width > 0 ? req.width : jget(defaults, "width", 1024);
+  const int ask_h =
+      req.height > 0 ? req.height : jget(defaults, "height", 1024);
+  const ViduPreset& preset = vidu_preset(ask_w, ask_h);
+  VALTZ_ASSIGN(media::PixelSize shape,
+               own_frame_(p, avatar ? *picture : *clip, 0));
+  const media::PixelSize size =
+      vidu_size(preset.side, shape.width, shape.height, avatar);
+
+  project::Recipe r;
+  r.op = std::string(engine::kOpGenerateVideo);
+  r.model = m.id;
+  r.deterministic = false;
+  r.params = {{"prompt", words},
+              {"seed", req.seed >= 0 ? req.seed : random_seed()},
+              {"width", size.width},
+              {"height", size.height},
+              {"frames", frames},
+              {"fps", 24.0},
+              {"duration", duration},
+              {"resolution", preset.name},
+              {"intermediate", intermediate_of(p)}};
+  stamp_origin(r, m);
+  apply_tuning_(r, m,
+                models::resolve_tuning(m, tuning_context(m), req.preference,
+                                       false,
+                                       req.tuning.is_object()
+                                           ? req.tuning
+                                           : Json::object()),
+                0);
+  // Its live preview (taew2_2's), as a clip's: Custom's Live Preview the
+  // engine's key, not a stage's.
+  bool preview = req.preview;
+  if (Json& t = r.params["tuning"]; t.is_object() && t.contains("preview")) {
+    preview = preview && jget(t, "preview", true);
+    t.erase("preview");
+  }
+  if (!preview) {
+    r.params["preview"] = false;
+  }
+  if (avatar) {
+    r.inputs.push_back({"first", picture->id, 0});
+    r.inputs.push_back({"audio_guide", sound->id, 0});
+    // The picture that speaks as it looks, the Adjust panel's over it.
+    if (req.first && *req.first == picture->id) {
+      if (!req.first_adjust.identity()) {
+        r.params["base_adjust"] = media::to_json(req.first_adjust);
+      }
+      if (!req.first_crop.identity()) {
+        r.params["base_crop"] = media::to_json(req.first_crop);
+      }
+    }
+  } else {
+    r.inputs.push_back({"source", clip->id, 0});
+  }
+  for (const auto& id : pictures) {
+    r.inputs.push_back({"reference", id, 0});
+  }
+  VALTZ_ASSIGN(project::RecipeInput pin,
+               capture_prompt_(p, req.project, pf.positional,
+                               req.prompt_asset, req.prompt_name));
+  r.inputs.push_back(pin);
+  std::string name = req.name.empty()
+                         ? result_name_(project::AssetKind::Video,
+                                        one_line(assist::without_markdown(
+                                            words)))
+                         : req.name;
+  VALTZ_ASSIGN(project::Asset a,
+               p.define_derived(std::move(name), project::AssetKind::Video,
+                                r, 48, req.name.empty()));
+  post_("assets.changed", JobId{}, {{"project", req.project},
+                                    {"asset", a.id},
+                                    {"reason", "defined"}});
+  note_run_on_(a.id, req.run_on);
+  VALTZ_TRY(scratch_made_(p, req.project, a.id, pin.asset, req.scratch));
+  VALTZ_ASSIGN(JobId job, submit_build_(req.project, a.id, a.name));
+  if (req.node.empty()) {
+    record_generation_(
+        req.project, job,
+        {{"target", "video"}, {"prompt", pin.asset.str()},
+         {"refs", id_list(row)}, {"model", m.id},
+         {"preference", req.preference},
+         {"custom", req.tuning.is_object() && !req.tuning.empty()},
+         {"tuning", req.tuning}, {"width", req.width},
+         {"height", req.height}, {"seconds", frames / 24.0},
+         {"seed", req.seed}, {"extra", Json::object()}});
+  }
+  if (req.name.empty()) {
+    name_from_prompt_(req.project, p, a.id);
+  }
+  return job;
 }
 
 // A RefMod MADE (DESIGN §4s) as ComfyUI-MiniMaxH3Mod's creators make one:
@@ -11473,6 +12032,9 @@ Controller::run_asset_operation(AssetOpRequest req)
   if (op->name == "beats") {
     return track_beats_(req, *p, a);
   }
+  if (op->name == "depth" || op->name == "pose" || op->name == "edges") {
+    return guide_(req, *op, *p, a);
+  }
   return upscale_(req, *p, a);
 }
 
@@ -11596,19 +12158,28 @@ Controller::ready_(const models::ModelEntry& e) const
   // What it needs, with its weights: a FRAME (catalog `frame`: configs,
   // no DiT) is ready itself -- a DiT of Custom's runs it -- but serves
   // no model that needs it (a refiner, P-H3-Image read its DiT).
-  // A part it reads (catalog `shares`) counts where it is found for it:
-  // a ComfyUI file of it, a folder beside it (find_part_).
-  const auto ei = _store->info(e);
   const auto whole = [&](const models::ModelEntry& x) {
     const auto i = _store->info(x);
-    if (i.state == models::InstallState::Installed && !i.frame) {
-      return true;
-    }
-    return std::ranges::any_of(e.shares, [&](const auto& sh) {
-      return sh.model == x.id && !find_part_(e, ei.dir, &ei, sh).empty();
-    });
+    return (i.state == models::InstallState::Installed && !i.frame) ||
+           part_found_(e, x);
   };
   return installed(e) && models::needs_met(_catalog, e, whole);
+}
+
+// A part `e` reads (catalog `shares`) counts where it is found for it --
+// a ComfyUI file of it, the folder itself (a repack's text_encoders/ and
+// vae/), a folder beside it (find_part_) -- not only as its own row.
+bool
+Controller::part_found_(const models::ModelEntry& e,
+                        const models::ModelEntry& part) const
+{
+  if (e.shares.empty()) {
+    return false;
+  }
+  const auto ei = _store->info(e);
+  return std::ranges::any_of(e.shares, [&](const auto& sh) {
+    return sh.model == part.id && !find_part_(e, ei.dir, &ei, sh).empty();
+  });
 }
 
 std::pair<std::string, std::string>
@@ -12240,6 +12811,130 @@ Controller::separate_(const AssetOpRequest& req, const AssetOperation& op,
     made.push_back({std::format("{} {}", src.name, source),
                     project::AssetKind::Audio, r, source});
   }
+  return make_from_(req.project, p, src, std::move(made), true);
+}
+
+Result<Controller::AssetOpResult>
+Controller::guide_(const AssetOpRequest& req, const AssetOperation& op,
+                   project::Project& p, const project::Asset& src)
+{
+  // A picture or a clip -- a file, or a composition drawn whole (a
+  // timeline as it plays, a still as it shows) -- never a sound.
+  const bool clip = src.kind == project::AssetKind::Video;
+  const bool drawn = src.cls == project::AssetClass::Composition ||
+                     src.cls == project::AssetClass::Still ||
+                     src.cls == project::AssetClass::Markup;
+  if ((!clip && src.kind != project::AssetKind::Image) ||
+      (!drawn && src.head == 0)) {
+    return make_error(Code::InvalidArgument, msg::kGuideKind,
+                      {{"name", src.name}});
+  }
+  const AssetOpTake* take = asset_op_take(op, src.kind);
+  if (!take) {
+    return make_error(Code::InvalidArgument, msg::kGuideKind,
+                      {{"name", src.name}});
+  }
+  // EDGES: no model -- vpipe's Canny, wherever the engine has it.
+  if (!take->capability) {
+    if (!_engine || !_engine->supports(take->op)) {
+      return make_error(Code::Unsupported, msg::kEdgesNeedEngine);
+    }
+    const Json& o = req.options;
+    project::Recipe r;
+    r.op = std::string(take->op);
+    r.deterministic = true;
+    r.params = {{"name", src.name}, {"intermediate", intermediate_of(p)}};
+    r.params["short_side"] = std::clamp(
+        jget(o, "short_side", clip ? 768 : 0), 0, 4320);
+    // OpenCV's scale: ControlNet's annotator's 100 / 200 by default.
+    const double lo = std::clamp(jget(o, "low_threshold", 100.0), 0.0,
+                                 2000.0);
+    const double hi = std::clamp(jget(o, "high_threshold", 200.0), 0.0,
+                                 2000.0);
+    r.params["low_threshold"] = std::min(lo, hi);
+    r.params["high_threshold"] = std::max(lo, hi);
+    r.params["aperture"] = jget(o, "aperture", 3) == 5 ? 5 : 3;
+    r.params["l2_gradient"] = jget(o, "l2_gradient", false);
+    r.params["channels"] =
+        jget<std::string>(o, "channels", "color") == "luma" ? "luma"
+                                                            : "color";
+    r.params["invert"] = jget(o, "invert", false);
+    r.inputs.push_back({"source", src.id, drawn ? 0 : src.head});
+    std::vector<OpMade> made;
+    made.push_back({std::format("{} {}", src.name, op.makes.front()),
+                    src.kind, std::move(r), ""});
+    return make_from_(req.project, p, src, std::move(made), true);
+  }
+  const bool depth = *take->capability == models::Capability::EstimateDepth;
+  const models::ModelEntry* m =
+      operation_model_(*take->capability, req.model);
+  if (!m) {
+    return make_error(Code::NotFound,
+                      depth ? msg::kNoDepthModel : msg::kNoPoseModel);
+  }
+  const Json& o = req.options;
+  const Json vp = jget(m->engine, "vpipe", Json::object());
+  project::Recipe r;
+  r.op = std::string(take->op);
+  r.model = m->id;
+  r.deterministic = true;
+  r.params = {{"name", src.name}, {"intermediate", intermediate_of(p)}};
+  // The size it is read at: its short side at most this (0: its own; a
+  // picture then at 4 MP at most, as Depth Pro 2's examples read one).
+  r.params["short_side"] = std::clamp(
+      jget(o, "short_side", clip ? 768 : 0), 0, 4320);
+  if (depth) {
+    const auto look = jget<std::string>(o, "look", "gray");
+    r.params["look"] = look == "color" ? "color" : "gray";
+    const auto mode = jget<std::string>(o, "video_mode", "buffered");
+    r.params["video_mode"] = mode == "unbuffered" ? "unbuffered"
+                                                  : "buffered";
+    r.params["window"] = std::clamp(jget(o, "window", 16), 2, 64);
+  } else {
+    const Json pose = jget(vp, "pose", Json::object());
+    const auto detector = jget<std::string>(pose, "detector", "");
+    const auto* de = _catalog.find(detector);
+    if (!detector.empty() && (!de || !coming_(*de))) {
+      return make_error(Code::NotFound, msg::kNoPoseDetector,
+                        {{"model", m->name}});
+    }
+    if (!detector.empty()) {
+      r.params["detector"] = detector;
+    }
+    // The checkpoint by its file: the gated mirror's folder holds several.
+    if (!m->file.empty()) {
+      r.params["checkpoint"] = m->file;
+    }
+    // Its family's own: a model-config stage of its own, a batch its
+    // forward takes, and the flip test's default -- RTMW's is cheap,
+    // Sapiens' doubles a clip's work.
+    const auto family = jget<std::string>(pose, "family", "sapiens");
+    r.params["family"] = family;
+    const bool rtmw = family == "rtmw";
+    r.params["batch"] = jget(pose, "batch", rtmw ? 8 : 4);
+    r.params["flip_test"] = jget(o, "flip_test", rtmw || !clip);
+    const auto style = jget<std::string>(o, "style", "openpose");
+    r.params["style"] = style == "skeleton" ? "skeleton" : "openpose";
+    for (const auto& [k, on] : {std::pair{"body", true},
+                                std::pair{"hands", true},
+                                std::pair{"face", true},
+                                std::pair{"feet", false}}) {
+      r.params[k] = jget(o, k, on);
+    }
+    r.params["confidence"] = std::clamp(jget(o, "confidence", 0.3), 0.05,
+                                        0.95);
+    r.params["keypoint_score"] =
+        std::clamp(jget(o, "keypoint_score", 0.3), 0.0, 1.0);
+    r.params["line_scale"] = std::clamp(jget(o, "line_scale", 1.0), 0.25,
+                                        4.0);
+    const auto over = jget<std::string>(o, "over", "black");
+    r.params["over"] = over == "picture" ? "picture" : "black";
+  }
+  r.inputs.push_back({"source", src.id, drawn ? 0 : src.head});
+  stamp_origin(r, *m);
+  std::vector<OpMade> made;
+  made.push_back({std::format("{} {}", src.name, op.makes.front()),
+                  src.kind, std::move(r), ""});
   return make_from_(req.project, p, src, std::move(made), true);
 }
 
@@ -13727,7 +14422,9 @@ Controller::submit_build_(
   VALTZ_ASSIGN(auto inputs, p->resolve_inputs(r));
   // An op of no model (a sound's beats: vpipe's own arithmetic) runs
   // here, where the engine has it -- nothing to send, nothing to wait for.
-  const bool no_model = r.model.empty() && r.op == engine::kOpTrackBeats;
+  const bool no_model = r.model.empty() &&
+                        (r.op == engine::kOpTrackBeats ||
+                         r.op == engine::kOpExtractEdges);
   if (!no_model && !_catalog.find(r.model)) {
     return make_error(Code::NotFound, msg::kRecipeModelUnknown,
                       {{"model", r.model}});
@@ -13760,7 +14457,7 @@ Controller::submit_build_(
   }
   std::vector<std::string> needs = {r.model};
   for (const char* k : {"lora", "decoder", "encoder", "branch", "vad",
-                        "tagger", "dit_model"}) {
+                        "tagger", "dit_model", "controlnet", "detector"}) {
     if (const auto id = jget<std::string>(r.params, k, ""); !id.empty()) {
       needs.push_back(id);
     }
@@ -14287,6 +14984,22 @@ Controller::resolve_build_(const std::string& model, const Json& params,
     }
     helpers["regenerate_spec"] = spec;
   }
+  // DWD UltraFrame (Ref2VA's two stages): its LMS latent upscaler.
+  if (const auto up = jget<std::string>(rp, "ultraframe_upscaler", "");
+      !up.empty() && jget(jget(rp, "tuning", Json::object()), "ultraframe",
+                          false)) {
+    const auto* e = _catalog.find(up);
+    if (!e) {
+      return make_error(Code::NotFound, msg::kRecipeModelUnknown,
+                        {{"model", up}});
+    }
+    const auto info = _store->info(*e);
+    if (info.state != models::InstallState::Installed) {
+      return make_error(Code::NotFound, msg::kModelNotInstalled,
+                        {{"model", e->name}});
+    }
+    ref.latent_upscaler = info.path();
+  }
   // A helper at work on a build (a video summary): loaded as its chat
   // loads it -- the same drafter, sampler and warm hold -- so either finds
   // the model the other kept.
@@ -14377,7 +15090,8 @@ Controller::resolve_build_(const std::string& model, const Json& params,
   // tagger, CoreML packages unpacked beside their archives (catalog
   // `package`), by catalog id -- the stages are handed the package.
   for (const auto& [key, out] : {std::pair{"vad", "vad_path"},
-                                 std::pair{"tagger", "tagger_path"}}) {
+                                 std::pair{"tagger", "tagger_path"},
+                                 std::pair{"detector", "detector_path"}}) {
     const auto id = jget<std::string>(rp, key, "");
     if (id.empty()) {
       continue;
@@ -14461,6 +15175,21 @@ Controller::resolve_build_(const std::string& model, const Json& params,
                         {{"model", be->name}});
     }
     ref.branch = bi.path();
+  }
+  // A ControlNet beside the DiT (MiniMax H3's), by its file.
+  if (const auto cn = jget<std::string>(rp, "controlnet", "");
+      !cn.empty()) {
+    const auto* ce = _catalog.find(cn);
+    if (!ce) {
+      return make_error(Code::NotFound, msg::kRecipeModelUnknown,
+                        {{"model", cn}});
+    }
+    const auto ci = _store->info(*ce);
+    if (ci.state != models::InstallState::Installed) {
+      return make_error(Code::NotFound, msg::kModelNotInstalled,
+                        {{"model", ce->name}});
+    }
+    ref.controlnet = ci.path();
   }
   return ok_status();
 }
@@ -14711,6 +15440,7 @@ Controller::on_build_event_(const engine::JobEvent& ev)
       // Done before the cancel reached it: as far as anyone asked, it
       // was cancelled.
       finish_job_(ev.job, JobState::Cancelled, "");
+      drop_unmade_scratch_(ev.job);
       post_("job.cancelled", ev.job);
       break;
     }
@@ -14744,6 +15474,7 @@ Controller::on_build_event_(const engine::JobEvent& ev)
       std::lock_guard lk(_upscale_mu);
       _upscale_targets.erase(rec->asset);
     }
+    drop_unmade_scratch_(ev.job);
     Json d = {{"code", to_str(ev.error)}, {"message", ev.text}};
     // Worded for the person where it says how (a fleet member's refusal).
     if (const auto key = jget<std::string>(ev.data, "key", "");
@@ -14767,6 +15498,7 @@ Controller::on_build_event_(const engine::JobEvent& ev)
       std::lock_guard lk(_upscale_mu);
       _upscale_targets.erase(rec->asset);
     }
+    drop_unmade_scratch_(ev.job);
     post_("job.cancelled", ev.job);
     break;
   case engine::JobEventKind::Text:
@@ -15750,6 +16482,10 @@ Controller::fleet_self_() const
                              _catalog, *_store, _hw,
                              [this](models::Capability c) {
                                return engine_runs_(c);
+                             },
+                             [this](const models::ModelEntry& m,
+                                    const models::ModelEntry& need) {
+                               return part_found_(m, need);
                              })
                        : std::vector<models::CapabilityStatus>{};
   // A feature is the task it is done by: withheld, it is not offered.
@@ -15764,6 +16500,8 @@ Controller::fleet_self_() const
     case Capability::UpscaleImage: return engine::kOpUpscaleImage;
     case Capability::UpscaleVideo: return engine::kOpUpscaleVideo;
     case Capability::InterpolateVideo: return engine::kOpInterpolateVideo;
+    case Capability::EstimateDepth: return engine::kOpEstimateDepth;
+    case Capability::EstimatePose: return engine::kOpEstimatePose;
     case Capability::PromptEnhance:
     case Capability::Intent:
     case Capability::Caption:

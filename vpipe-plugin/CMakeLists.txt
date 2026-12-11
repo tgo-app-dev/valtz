@@ -19,6 +19,7 @@ vpipe_add_plugin(valtz-vpipe SOURCES
   src/sink-stage.cc
   src/source-stage.cc
   src/tap-stage.cc
+  src/depth-map-stage.cc
   src/scene-cut.cc
   src/summary-stage.cc
   src/tp-transport.cc

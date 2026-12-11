@@ -85,12 +85,16 @@ extension AppModel {
     }
 
     /// Started: where it lands -- the timeline holding the clip -- into
-    /// the Scratch Tray now; the continuation onto the stage, as any
-    /// generation of Gen's.
+    /// the Scratch Tray now, when Continue made it; the continuation onto
+    /// the stage, as any generation of Gen's. A timeline of the library
+    /// -- the project's own composition, say -- stays the project's: made
+    /// scratch it was hidden from Assets, cleared with the tray and left
+    /// out of every save.
     func genContinuationBegan(guide: String?) -> (onto: String, offset: Int)? {
         guard let guide, let land = continuationLandings[guide],
-              asset(id: land.onto)?.isTimeline == true else { return nil }
-        putInTray([land.onto])
+              let onto = asset(id: land.onto), onto.isTimeline
+        else { return nil }
+        if onto.isScratch { putInTray([land.onto]) }
         return (land.onto, land.offset)
     }
 
@@ -163,7 +167,11 @@ struct GenContinueButton: View {
             .titleBarCapsule()
     }
 
-    private func open() {
+    private func open() { Self.popUp(model: model, from: anchor) }
+
+    /// Continue's menu, under the view `anchor` holds (its button, or a
+    /// ">>" it folded into).
+    static func popUp(model: AppModel, from anchor: MenuAnchor) {
         let o = model.genContinueOptions
         guard !o.isEmpty else { return }
         let menu = ContinueMenu.make(

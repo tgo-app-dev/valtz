@@ -134,6 +134,10 @@ public:
   const std::string& name() const noexcept { return _name; }
   // The project's own name, in its meta.
   Status set_name(std::string name);
+  // An id of its own: a package holding the same project as one open
+  // (a Save As's original, a Finder copy) opened beside it. Unjournaled
+  // and not a change: its next save writes it.
+  Status set_id(ProjectId id);
   const std::filesystem::path& package() const noexcept { return _pkg; }
   BlobStore& blobs() noexcept { return _blobs; }
   const BlobStore& blobs() const noexcept { return _blobs; }
@@ -343,6 +347,8 @@ public:
   held_blobs(const std::set<AssetId>& skip) const;
   // The SCRATCH TRAY's (DESIGN §10a Gen; tag kScratchTag): made on the
   // Gen screen and not accepted -- in the working copy, never saved.
+  // Not what the project uses (its composition, a layer's source, an
+  // input of what it keeps), whatever its tag: that is saved.
   Result<std::set<AssetId>> scratch_assets() const;
   // The undo table's handle, and the journaled tables' (undo.h).
   db::Env& env() noexcept { return *_env; }

@@ -48,9 +48,17 @@ struct CapabilityStatus {
 // model on disk is not a feature until the engine has a graph for it.)
 using EngineSupport = std::function<bool(Capability)>;
 
+// `found(model, need)`: a model it needs is found for it where it is not
+// installed as itself -- a part MiniMax H3's partition reads (catalog
+// `shares`) in its own folder, a repack's text_encoders/ and vae/
+// (Controller::find_part_).
+using NeedFound =
+    std::function<bool(const ModelEntry& model, const ModelEntry& need)>;
+
 std::vector<CapabilityStatus>
 resolve_capabilities(const Catalog&, const ModelStore&, const HardwareInfo&,
-                     const EngineSupport& engine_runs);
+                     const EngineSupport& engine_runs,
+                     const NeedFound& found = {});
 
 // Whether `e` runs as the assistant here: the RAM it is offered from, and
 // what it reads every token resident in what the GPU keeps.

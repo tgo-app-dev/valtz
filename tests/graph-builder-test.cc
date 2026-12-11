@@ -1612,6 +1612,117 @@ TEST(graph_builder, fibo2_edits_at_its_trained_sizes)
              "megapixels", 0.0) == 4.0);
 }
 
+// IDEOGRAM 4.6 (DESIGN §4z; vpipe a3ad10eb): from words, its config
+// stage, sized as asked, 12 steps. An edit of a base AT ITS OWN SIZE: the
+// picture shrunk (never enlarged) under 16 MP, its sides floored to 32,
+// by Pillow's bicubic; generate-image unsized (made at the fitted base's
+// size, vae-decode resizing it back); the words' encoder told there are
+// pictures (the list on its port 6); then diff-snapback against the
+// picture itself. References without a base: the card's size, no
+// snapback.
+TEST(graph_builder, ideogram46_edits_at_the_pictures_own_size)
+{
+  auto t2i = job_for("ideogram46-dev", kOpGenerateImage);
+  REQUIRE(t2i.model.id == "ideogram46-dev");
+  t2i.params.erase("steps");
+  t2i.params["width"] = 1536;
+  t2i.params["height"] = 1024;
+  auto w = vp::build_text_to_image(t2i);
+  REQUIRE_OK(w);
+  const Json* wg = find_stage(w->spec, "generate-image");
+  REQUIRE(wg);
+  CHECK(src_of(wg, 7) == "ideogram46-model-config");
+  CHECK(jget(config_of(wg), "steps", 0) == 12);
+  CHECK(jget(config_of(wg), "width", 0) == 1536);
+  CHECK(!find_stage(w->spec, "snapback"));
+
+  // The picture's own size asked (the card's default, its sides
+  // rounded to the grid): made at it, snapped back.
+  auto job = job_for("ideogram46-dev", kOpEditImage);
+  job.params["width"] = 3008;
+  job.params["height"] = 2000;
+  auto e = vp::build_image_edit(job, {{"/a.jpg", {3000, 2000}, false, true},
+                                      {"/b.png", {6000, 4000}, false,
+                                       false}});
+  REQUIRE_OK(e);
+  CHECK(e->width == 3000 && e->height == 2000);
+  REQUIRE(e->references.size() == 2);
+  CHECK(e->references[0].fitted.width == 2976);
+  CHECK(e->references[0].fitted.height == 1984);
+  // 24 MP: under 16 MP, each side floored to the grid.
+  CHECK(e->references[1].fitted.width % 32 == 0);
+  CHECK(static_cast<double>(e->references[1].fitted.width) *
+            e->references[1].fitted.height <= 16777216.0);
+  for (int i = 0; i < 2; ++i) {
+    const Json f = config_of(find_stage(e->spec, std::format("ref-{}-fit",
+                                                             i)));
+    CHECK(jget<std::string>(f, "fit", "") == "shrink_to_grid");
+    CHECK(jget(f, "grid", 0) == 32);
+    CHECK(jget<std::int64_t>(f, "max_pixels", 0) == 16777216);
+    CHECK(jget<std::string>(f, "algorithm", "") == "bicubic");
+  }
+  check_lists(e->spec, /*to_cond=*/true);
+  const Json* gen = find_stage(e->spec, "generate-image");
+  REQUIRE(gen);
+  CHECK(!config_of(gen).contains("width"));
+  CHECK(!config_of(gen).contains("height"));
+  const Json* sb = find_stage(e->spec, "snapback");
+  REQUIRE(sb);
+  CHECK(jget<std::string>(*sb, "type", "") == "diff-snapback");
+  CHECK(src_of(sb, 0) == "vae-decode");
+  CHECK(src_of(sb, 1) == "ref-0");
+  CHECK(src_of(find_stage(e->spec, "save-image"), 0) == "snapback");
+
+  // Another size asked: the base RESIZED to it first (filled, centred,
+  // cut), then edited at its own size and snapped back against that
+  // resize; the pictures after it read as ever.
+  auto sized = job_for("ideogram46-dev", kOpEditImage);
+  sized.params["width"] = 1024;
+  sized.params["height"] = 1024;
+  auto z = vp::build_image_edit(sized, {{"/a.jpg", {3000, 2000}, false,
+                                         true},
+                                        {"/b.png", {800, 600}, false,
+                                         false}});
+  REQUIRE_OK(z);
+  CHECK(z->width == 1024 && z->height == 1024);
+  CHECK(z->references[0].presized.width == 1024);
+  CHECK(z->references[0].fitted.width == 1024);
+  CHECK(z->references[0].fitted.height == 1024);
+  CHECK(z->references[1].presized.width == 0);
+  const Json* size = find_stage(z->spec, "ref-0-size");
+  REQUIRE(size);
+  CHECK(src_of(size, 0) == "ref-0");
+  CHECK(jget<std::string>(config_of(size), "fit", "") == "crop");
+  CHECK(jget(config_of(size), "width", 0) == 1024);
+  CHECK(src_of(find_stage(z->spec, "ref-0-fit"), 0) == "ref-0-size");
+  CHECK(src_of(find_stage(z->spec, "ref-1-fit"), 0) == "ref-1");
+  const Json zc = config_of(find_stage(z->spec, "generate-image"));
+  CHECK(!zc.contains("width") && !zc.contains("height"));
+  const Json* zs = find_stage(z->spec, "snapback");
+  REQUIRE(zs);
+  CHECK(src_of(zs, 1) == "ref-0-size");
+  // Custom's Keep Unchanged Pixels off: made the same, not snapped back.
+  sized.params["tuning"] = {{"snapback", false}};
+  auto nz = vp::build_image_edit(sized, {{"/a.jpg", {3000, 2000}, false,
+                                          true}});
+  REQUIRE_OK(nz);
+  CHECK(nz->width == 1024 && nz->height == 1024);
+  CHECK(find_stage(nz->spec, "ref-0-size"));
+  CHECK(!find_stage(nz->spec, "snapback"));
+  CHECK(src_of(find_stage(nz->spec, "save-image"), 0) == "vae-decode");
+
+  auto refs = job_for("ideogram46-dev", kOpEditImage);
+  refs.params["width"] = 1024;
+  refs.params["height"] = 1024;
+  auto r = vp::build_image_edit(refs, {{"/a.jpg", {3000, 2000}, false,
+                                        false}});
+  REQUIRE_OK(r);
+  CHECK(r->width == 1024 && r->height == 1024);
+  CHECK(jget(config_of(find_stage(r->spec, "generate-image")), "width", 0) ==
+        1024);
+  CHECK(!find_stage(r->spec, "snapback"));
+}
+
 // P-H3-Image (DESIGN §4r; vpipe's p-h3-image graphs): ONE latent frame
 // of generate-video on FL2VA's DiT (`dit_dir`) under the adapter (the
 // config beat's first slot), decoded by its own one-frame decoder into a
@@ -2977,6 +3088,95 @@ TEST(graph_builder, a_clip_is_made_to_a_sound)
   CHECK(jget(config_of(rg), "keyframes_with_references", false));
 }
 
+// A clip FOLLOWING A CONTROL CLIP (param "controlnet", FL2VA's
+// ControlNet, vpipe 09df9cab): the control read, brought to the clip's
+// rate, CUT to its frames, fitted to the frame the denoise makes and
+// encoded by the model's VAE onto generate-video's port 15 -- the
+// ControlNet and its strength on the config stage. From words alone; a
+// 2K clip's draft follows it, its refine does not.
+TEST(graph_builder, a_clip_follows_a_control_clip)
+{
+  JobSpec j = job_for("minimax-h3-fl2va", kOpGenerateVideo);
+  j.params = {{"prompt", "a woman dances on a beach"}, {"width", 640},
+              {"height", 352}, {"frames", 73}, {"fps", 24.0},
+              {"steps", 8}, {"seed", 7},
+              {"controlnet", "minimax-h3-controlnet-union-2"},
+              {"tuning", {{"controlnet_scale", 0.75}}}};
+  j.model.controlnet = "/m/cn/MiniMax-H3-Fun-Controlnet-Union-2.0."
+                       "safetensors";
+  const vp::ControlMedia pose{"/p/pose.mov", {}};
+  auto g = vp::build_video(j, std::nullopt, {}, {}, nullptr, nullptr,
+                           &pose);
+  REQUIRE_OK(g);
+  const Json* gen = find_stage(g->spec, "generate-video");
+  REQUIRE(gen);
+  CHECK(src_of(gen, 15) == "control-latent");
+  CHECK(src_of(gen, 14).empty() && src_of(gen, 12).empty() &&
+        src_of(gen, 13).empty());
+  const Json cfg = config_of(find_stage(g->spec, "minimax-h3-model-config"));
+  CHECK(jget<std::string>(cfg, "controlnet", "") ==
+        j.model.controlnet.string());
+  CHECK(std::abs(jget(cfg, "controlnet_scale", 0.0) - 0.75) < 1e-9);
+  CHECK(jget<std::string>(config_of(find_stage(g->spec, "control-read")),
+                          "input_url", "") == "/p/pose.mov");
+  CHECK(jget(config_of(find_stage(g->spec, "control-rate")), "output_fps",
+             0.0) == 24.0);
+  // Cut to the clip's length, fitted to its frame.
+  const Json span = config_of(find_stage(g->spec, "control-span"));
+  CHECK(jget(span, "start", -1) == 0 && jget(span, "end", 0) == 73);
+  const Json fit = config_of(find_stage(g->spec, "control-fit"));
+  CHECK(jget(fit, "width", 0) == 640 && jget(fit, "height", 0) == 352);
+  const Json* enc = find_stage(g->spec, "control-latent");
+  REQUIRE(enc);
+  CHECK(jget<std::string>(*enc, "type", "") == "vae-encode");
+  CHECK(src_of(enc, 0) == "control-stack" && src_of(enc, 1) == "model-select");
+  // Its strength the release's where Custom says none.
+  j.params["tuning"] = Json::object();
+  auto d = vp::build_video(j, std::nullopt, {}, {}, nullptr, nullptr, &pose);
+  REQUIRE_OK(d);
+  CHECK(jget(config_of(find_stage(d->spec, "minimax-h3-model-config")),
+             "controlnet_scale", 0.0) == 1.0);
+  // Words alone: no keyframe, reference or guide beside it.
+  const vp::RefImage first{"/p/face.png", {640, 352}, false, true};
+  CHECK(!vp::build_video(j, first, {}, {}, nullptr, nullptr, &pose).ok());
+  std::vector<vp::RefMedia> refs(1);
+  refs[0].path = "/p/face.png";
+  refs[0].kind = "image";
+  CHECK(!vp::build_video(j, std::nullopt, refs, {}, nullptr, nullptr,
+                         &pose).ok());
+  // No ControlNet's file: refused, not run without it.
+  JobSpec bare = j;
+  bare.model.controlnet.clear();
+  CHECK(!vp::build_video(bare, std::nullopt, {}, {}, nullptr, nullptr,
+                         &pose).ok());
+  // Past 768P: the draft follows it, at the draft's frame; the refine's
+  // config names no ControlNet.
+  JobSpec big = j;
+  big.params.update({{"width", 1920}, {"height", 1088},
+                     {"draft", {{"width", 1376}, {"height", 768}}},
+                     {"regenerate", "open-h3-regenerate-2k"},
+                     {"regenerate_spec", {{"steps", 3}}}});
+  big.model.regenerate_lora = "/m/regen/lora.safetensors";
+  big.model.latent_upscaler = "/m/regen/up.safetensors";
+  auto r = vp::build_video(big, std::nullopt, {}, {}, nullptr, nullptr,
+                           &pose);
+  REQUIRE_OK(r);
+  const Json rfit = config_of(find_stage(r->spec, "control-fit"));
+  CHECK(jget(rfit, "width", 0) == 1376 && jget(rfit, "height", 0) == 768);
+  CHECK(src_of(find_stage(r->spec, "generate-video"), 15) ==
+        "control-latent");
+  CHECK(!config_of(find_stage(r->spec, "regenerate-config"))
+             .contains("controlnet"));
+  // Without a control, the graph as it always was: 14 ports at most.
+  JobSpec plain = j;
+  plain.params.erase("controlnet");
+  auto p0 = vp::build_video(plain, std::nullopt);
+  REQUIRE_OK(p0);
+  CHECK(!find_stage(p0->spec, "control-latent"));
+  CHECK(!config_of(find_stage(p0->spec, "minimax-h3-model-config"))
+             .contains("controlnet"));
+}
+
 // Ref2VA from the prompt alone (catalog `references.prompt_only`):
 // vpipe's prompt-only request -- the reference encoder with an EMPTY
 // list, never the diffusion-conditioner, whose conditioning the Ref2VA
@@ -3012,6 +3212,97 @@ TEST(graph_builder, minimax_h3_ref2va_from_the_prompt_alone)
   REQUIRE_OK(fg);
   CHECK(find_stage(fg->spec, "diffusion-conditioner"));
   CHECK(!find_stage(fg->spec, "video-ref-encoder"));
+}
+
+// DWD ULTRAFRAME (DESIGN §4c; vpipe 483e1b2a): Ref2VA under its adapter
+// in TWO STAGES -- the draft at 0.533 of the size (the release's 768 x
+// 1344 for 1440 x 2560) on the pruned DiT, its latent enlarged by the
+// LMS upscaler to the size, the refine (init_latent 11, the draft's
+// soundtrack on 14) at the size with the next seed, decoded by the pixel
+// head and its soundtrack decoded from the refine; the mode on the config
+// beat, nothing kept warm. References are read twice: the draft's at its
+// area, the refine's up to a 2048 short edge, never enlarged. No refiner
+// after it, no keyframes.
+TEST(graph_builder, ultraframe_drafts_then_refines_its_clip)
+{
+  JobSpec j = job_for("minimax-h3-ref2va", kOpGenerateVideo);
+  j.model.dit = "/m/Comfy-Org/MiniMax-H3/diffusion_models/"
+                "minimax_h3_ref2va_pruned_int8_convrot.safetensors";
+  j.model.lora = "/m/Relic-Studios/DWD-UltraFrame/DWD_Ultraframe.safetensors";
+  j.model.latent_upscaler = "/m/Alissonerdx/Minimax-H3-ComfyUI/"
+                            "latent_upscaler/h3_upscaler_lms_v0.1.safetensors";
+  j.params = {{"prompt", "A detective speaks in the rain"},
+              {"width", 1440}, {"height", 2560}, {"frames", 124},
+              {"fps", 24.0}, {"steps", 4}, {"seed", 7},
+              {"tuning", {{"ultraframe", true},
+                          {"ultraframe_mode", "cinema"},
+                          {"i8_gemm", true}, {"i8_gemm_tier", "token"},
+                          {"video_shift", 12}, {"audio_shift", 6}}}};
+  auto g = vp::build_video(j, std::nullopt, {});
+  REQUIRE_OK(g);
+  CHECK(g->width == 1440 && g->height == 2560);
+  const Json* draft = find_stage(g->spec, "generate-video");
+  const Json* refine = find_stage(g->spec, "refine");
+  const Json* up = find_stage(g->spec, "latent-upscale");
+  REQUIRE(draft);
+  REQUIRE(refine);
+  REQUIRE(up);
+  const Json dc = config_of(draft);
+  CHECK(jget(dc, "width", 0) == 768 && jget(dc, "height", 0) == 1376);
+  CHECK(!dc.contains("keep_loaded"));
+  CHECK(jget<std::string>(dc, "dit_dir", "") == j.model.dit.string());
+  const Json uc = config_of(up);
+  CHECK(jget<std::string>(uc, "hf_dir", "") ==
+        j.model.latent_upscaler.string());
+  CHECK(jget(uc, "width", 0) == 1440 && jget(uc, "height", 0) == 2560);
+  CHECK(jget<std::string>(uc, "i8_gemm_tier", "") == "token");
+  CHECK(src_of(up, 0) == "generate-video");
+  const Json rc = config_of(refine);
+  CHECK(jget(rc, "width", 0) == 1440 && jget(rc, "height", 0) == 2560);
+  CHECK(jget<std::int64_t>(rc, "seed", 0) == 8);
+  CHECK(jget<std::string>(rc, "dit_dir", "") == j.model.dit.string());
+  CHECK(jget<std::string>(rc, "i8_gemm_tier", "") == "token");
+  CHECK(src_of(refine, 11) == "latent-upscale");
+  CHECK(src_of(refine, 14) == "generate-video" && oport_of(refine, 14) == 1);
+  CHECK(src_of(refine, 9) == "minimax-h3-model-config");
+  CHECK(src_of(refine, 0) == "video-ref-encoder");
+  CHECK(src_of(refine, 7) == "video-ref-encoder");
+  const Json cfg = config_of(find_stage(g->spec, "minimax-h3-model-config"));
+  CHECK(jget<std::string>(cfg, "two_stage_mode", "") == "cinema");
+  CHECK(jget<std::string>(cfg, "lora", "") == j.model.lora.string());
+  CHECK(jget(cfg, "audio_shift", 0.0) == 6.0);
+  CHECK(src_of(find_stage(g->spec, "vae-decode"), 0) == "refine");
+  CHECK(jget<std::string>(config_of(find_stage(g->spec, "vae-decode")),
+                          "i8_gemm_tier", "") == "token");
+  CHECK(src_of(find_stage(g->spec, "audio-vae-decode"), 0) == "refine");
+  CHECK(!find_stage(g->spec, "regenerate"));
+
+  // References: read twice, at each stage's size.
+  std::vector<vp::RefMedia> refs(1);
+  refs[0].path = "/r/hero.png";
+  refs[0].kind = "image";
+  auto rg = vp::build_video(j, std::nullopt, refs);
+  REQUIRE_OK(rg);
+  const Json* de = find_stage(rg->spec, "video-ref-encoder");
+  const Json* re = find_stage(rg->spec, "refine-ref-encoder");
+  REQUIRE(de);
+  REQUIRE(re);
+  CHECK(jget(config_of(de), "reference_image_short_edge", -1) == 0);
+  CHECK(jget<std::int64_t>(config_of(de), "reference_image_max_pixels", 0) ==
+        768 * 1376);
+  CHECK(jget(config_of(re), "reference_image_short_edge", 0) == 2048);
+  CHECK(!jget(config_of(re), "reference_image_upscale", true));
+  const Json* rr = find_stage(rg->spec, "refine");
+  CHECK(src_of(rr, 0) == "refine-ref-encoder");
+  CHECK(src_of(rr, 7) == "refine-ref-encoder" && oport_of(rr, 7) == 1);
+  CHECK(src_of(rr, 8) == "refine-ref-encoder" && oport_of(rr, 8) == 2);
+  CHECK(src_of(find_stage(rg->spec, "generate-video"), 0) ==
+        "video-ref-encoder");
+
+  // Without its upscaler, or after a refiner: refused.
+  JobSpec bare = j;
+  bare.model.latent_upscaler.clear();
+  CHECK(!vp::build_video(bare, std::nullopt, {}).ok());
 }
 
 // A continuation's seam: its decoded frames matched to the tail it was
@@ -3285,6 +3576,129 @@ TEST(graph_builder, a_clip_is_interpolated_by_rife)
   CHECK(!vp::build_interpolate_video(j).ok());
 }
 
+// GUIDES (DESIGN §4e Guides): a clip's depth by Depth Pro 2, drawn grey
+// by the plugin's valtz-depth-map -- or vpipe's colours -- read 8-bit at
+// its short side asked; its people's poses found by YOLOX, tracked by
+// ByteTrack, posed by RTMW and drawn by skeleton-to-video.
+TEST(graph_builder, a_guide_is_a_clips_depth_or_its_poses)
+{
+  JobSpec j = job_for("depth-pro2-s", kOpEstimateDepth);
+  j.model.dir = "/m/apple/DepthPro2-S";
+  j.params = {{"short_side", 512}, {"look", "gray"},
+              {"video_mode", "buffered"}, {"window", 12},
+              {"intermediate", "prores422hq"}};
+  JobInput in;
+  in.role = "source";
+  in.path = "/p/clip.mov";
+  in.info.type = media::MediaType::Video;
+  in.info.frame.width = 1280;
+  in.info.frame.height = 720;
+  in.info.frame_rate = {24, 1};
+  in.info.frame_count = 96;
+  in.info.has_audio = true;
+  j.inputs = {in};
+  auto g = vp::build_guide(j);
+  REQUIRE_OK(g);
+  REQUIRE(g->movie);
+  CHECK(g->movie->sample == media::Sample::U8);
+  CHECK(g->movie->size.width == 910 && g->movie->size.height == 512);
+  CHECK(g->movie->count == 96);
+  CHECK(g->audio_part.empty());  // a guide has no sound
+  const Json* de = find_stage(g->spec, "depth");
+  REQUIRE(de != nullptr);
+  CHECK(jget<std::string>(*de, "type", "") == "depth-estimate");
+  CHECK(src_of(de, 0) == "read");
+  CHECK(src_of(de, 2) == "depth-config");
+  CHECK(jget<std::string>(config_of(de), "mode", "") == "video");
+  CHECK(jget<std::string>(config_of(de), "hf_dir", "") ==
+        "/m/apple/DepthPro2-S");
+  const Json dc = config_of(find_stage(g->spec, "depth-config"));
+  CHECK(jget<std::string>(dc, "focal_dir", "") == "none");
+  CHECK(jget(dc, "window", 0) == 12);
+  CHECK(jget(dc, "overlap", 0) == 3);
+  const Json* map = find_stage(g->spec, "map");
+  REQUIRE(map != nullptr);
+  CHECK(jget<std::string>(*map, "type", "") == ex::kDepthMapType);
+  CHECK(src_of(map, 0) == "depth");
+  CHECK(jget(map->at("iports").at(0), "oport", -1) == 1);  // inverse depth
+  CHECK(src_of(find_stage(g->spec, "write"), 0) == "map");
+  CHECK(jget(config_of(find_stage(g->spec, "write")), "frames", 0) == 96);
+  // Vpipe's colours: written from its third port, no map.
+  j.params["look"] = "color";
+  auto c = vp::build_guide(j);
+  REQUIRE_OK(c);
+  CHECK(find_stage(c->spec, "map") == nullptr);
+  const Json* w = find_stage(c->spec, "write");
+  CHECK(src_of(w, 0) == "depth");
+  CHECK(jget(w->at("iports").at(0), "oport", -1) == 2);
+
+  JobSpec p = job_for("rtmw-x-384x288", kOpEstimatePose);
+  p.model.dir = "/m/akore/rtmw-x-384x288";
+  p.params = {{"short_side", 0}, {"family", "rtmw"}, {"batch", 8},
+              {"flip_test", true}, {"detector_path", "/m/yolox.mlpackage"},
+              {"confidence", 0.4}, {"keypoint_score", 0.3},
+              {"style", "openpose"}, {"face", false}, {"over", "picture"},
+              {"intermediate", "prores422hq"}};
+  p.inputs = {in};
+  auto ps = vp::build_guide(p);
+  REQUIRE_OK(ps);
+  CHECK(ps->movie->size.width == 1280);
+  const Json* det = find_stage(ps->spec, "detect");
+  REQUIRE(det != nullptr);
+  CHECK(jget<std::string>(config_of(det), "model_path", "") ==
+        "/m/yolox.mlpackage");
+  CHECK(jget(config_of(det), "confidence_threshold", 0.0) == 0.4);
+  CHECK(src_of(find_stage(ps->spec, "track"), 0) == "detect");
+  const Json* po = find_stage(ps->spec, "pose");
+  CHECK(src_of(po, 1) == "track");
+  CHECK(src_of(po, 2) == "pose-config");
+  CHECK(jget<std::string>(*find_stage(ps->spec, "pose-config"), "type",
+                          "") == "rtmw-pose-model-config");
+  CHECK(!config_of(po).contains("i8_gemm"));
+  const Json* dr = find_stage(ps->spec, "draw");
+  CHECK(jget<std::string>(*dr, "type", "") == "skeleton-to-video");
+  CHECK(src_of(dr, 1) == "read");  // over the picture
+  CHECK(!jget(config_of(dr), "face", true));
+  CHECK(jget(config_of(dr), "width", 0) == 1280);
+  // Sapiens' gated mirror: its checkpoint by file. No detector: the
+  // picture one person.
+  p.params["family"] = "sapiens";
+  p.params.erase("detector_path");
+  p.params["checkpoint"] = "missing.pth";
+  auto sp = vp::build_guide(p);
+  REQUIRE_OK(sp);
+  CHECK(find_stage(sp->spec, "detect") == nullptr);
+  CHECK(jget<std::string>(*find_stage(sp->spec, "pose-config"), "type",
+                          "") == "sapiens-pose-model-config");
+  CHECK(src_of(find_stage(sp->spec, "pose"), 1).empty());
+
+  // Edges: no model -- edge-detect's Canny on the frames read 8-bit.
+  JobSpec e = job_for("", kOpExtractEdges);
+  e.model = {};
+  e.params = {{"short_side", 0}, {"low_threshold", 50.0},
+              {"high_threshold", 150.0}, {"aperture", 5},
+              {"l2_gradient", true}, {"channels", "luma"},
+              {"invert", true}, {"intermediate", "prores422hq"}};
+  e.inputs = {in};
+  auto eg = vp::build_guide(e);
+  REQUIRE_OK(eg);
+  const Json* ed = find_stage(eg->spec, "edges");
+  REQUIRE(ed != nullptr);
+  CHECK(jget<std::string>(*ed, "type", "") == "edge-detect");
+  CHECK(src_of(ed, 0) == "read");
+  const Json ec = config_of(ed);
+  CHECK(jget<std::string>(ec, "method", "") == "canny");
+  CHECK(jget(ec, "low_threshold", 0.0) == 50.0);
+  CHECK(jget(ec, "high_threshold", 0.0) == 150.0);
+  CHECK(jget(ec, "aperture", 0) == 5);
+  CHECK(jget(ec, "l2_gradient", false));
+  CHECK(jget<std::string>(ec, "channels", "") == "luma");
+  CHECK(jget(ec, "invert", false));
+  CHECK(jget(ec, "output_channels", 0) == 3);
+  CHECK(src_of(find_stage(eg->spec, "write"), 0) == "edges");
+  CHECK(eg->movie->sample == media::Sample::U8);
+}
+
 // A continuation's GUIDE CLEANED (DESIGN §4e): its two graphs of the
 // engine's own -- the kept latents' window decoded by the video VAE, its
 // frames stacked into one f16 tensor; the cleaned frames fed from memory
@@ -3550,6 +3964,62 @@ TEST(graph_builder, a_split_dits_rank_names_its_transport)
 // transport named on generate-video (its refine, inside it, on the same
 // channel), the conditioner and its negative on both; the member's rank
 // its denoise alone, the refined latent written.
+// A VIDU S3 clip split (DESIGN §11c, vpipe's tensor-parallel-vidu-s3/1):
+// its catalog widths -- 32 heads, the feed-forward following (`ffn` never
+// sent: the stage refuses it), Pro in whole quarters, Mini at any head --
+// the rank's share and the transport on its stage, its checkpoint
+// checked; this Mac's rank writes the clip, the member's writes its own
+// and lets it go, no preview.
+TEST(graph_builder, a_split_vidu_clip_has_its_two_ranks)
+{
+  for (const char* id : {"vidu-s3-avatar-pro", "vidu-s3-avatar-mini",
+                         "vidu-s3-editing-pro", "vidu-s3-editing-mini"}) {
+    const Json tp = jget(jget(job_for(id, kOpGenerateVideo).model.engine,
+                              "vpipe", Json()),
+                         "tensor_parallel", Json());
+    CHECK(jget(tp, "heads", 0) == 32 && jget(tp, "heads_only", false));
+    CHECK(jget<std::string>(tp, "needs", "") == "vidu-s3");
+    CHECK(jget(tp, "head_group", 0) ==
+          (std::string_view(id).ends_with("pro") ? 8 : 1));
+  }
+  JobSpec j = job_for("vidu-s3-avatar-mini", kOpGenerateVideo);
+  j.model.dir = "/m/GensPI/Vidu-S3/avatar-mini";
+  j.model.preview = "/m/madebyollin/taehv/taew2_2.safetensors";
+  j.params = {{"prompt", "She speaks."}, {"resolution", "384"},
+              {"tensor_parallel",
+               {{"rank", 0}, {"ranks", 2}, {"heads", {0, 20}},
+                {"ffn", {0, 20}}, {"checkpoint_id", true},
+                {"params", {{"role", "connect"}}}}}};
+  vp::ViduMedia a;
+  a.image = "/in/portrait.png";
+  a.audio = "/in/speech.wav";
+  a.duration = 2.0;
+  auto g = vp::build_vidu(j, a);
+  REQUIRE_OK(g);
+  const Json gtp =
+      jget(config_of(find_stage(g->spec, "generate")), "tensor_parallel",
+           Json());
+  CHECK(jget<std::string>(gtp, "transport", "") == "valtz-tp");
+  CHECK(jget(gtp, "heads", Json()) == Json({0, 20}));
+  CHECK(jget(gtp, "checkpoint_id", false));
+  CHECK(!gtp.contains("ffn"));
+  CHECK(find_stage(g->spec, "preview-sink") != nullptr);
+  CHECK(!g->video_part.empty() && g->denoised.empty());
+  j.params["denoise_only"] = true;
+  j.params["tensor_parallel"]["rank"] = 1;
+  auto d = vp::build_vidu(j, a);
+  REQUIRE_OK(d);
+  CHECK(!d->denoised.empty() && d->video_part.empty() &&
+        d->audio_part.empty());
+  const Json* save = find_stage(d->spec, "save-video");
+  REQUIRE(save);
+  CHECK(jget<std::string>(config_of(save), "path", "") ==
+        d->denoised.string());
+  CHECK(find_stage(d->spec, "save-audio") != nullptr);
+  CHECK(find_stage(d->spec, "preview-sink") == nullptr);
+  CHECK(!config_of(find_stage(d->spec, "generate")).contains("preview_vae"));
+}
+
 TEST(graph_builder, a_split_magi2_clip_has_its_two_ranks)
 {
   JobSpec j = job_for("magi2-preview", kOpGenerateVideo);
@@ -6254,4 +6724,122 @@ TEST(graph_builder, an_h3_partitions_parts_apart_reach_its_stages)
   for (const char* id : {"fast", "text-prompt", "model-select"}) {
     CHECK(!cfg(id).contains("text_encoder_dir"));
   }
+}
+
+// VIDU S3 (DESIGN §4y): one vidu-s3-generate stage -- the task's folder,
+// the supplements found apart, the area preset, Favor's tiers -- its
+// frames into the intermediate at 24 fps; Avatar's soundtrack the
+// stage's own, Editing's the clip's.
+TEST(graph_builder, vidu_s3_avatar_and_editing_are_one_stage)
+{
+  JobSpec j = job_for("vidu-s3-avatar-pro", kOpGenerateVideo);
+  j.model.dir = "/m/GensPI/Vidu-S3/avatar-pro";
+  j.model.parts = {{"text_encoder", "/m/google/t5gemma"},
+                   {"video_vae", "/m/Wan-AI/Wan2.2-TI2V-5B/Wan2.2_VAE.pth"},
+                   {"wav2vec", "/m/facebook/wav2vec2-base-960h"}};
+  j.params = {{"prompt", "She speaks warmly to the camera."},
+              {"resolution", "540p"}, {"seed", 7}, {"width", 1920},
+              {"height", 1088},
+              {"tuning", {{"sage_attn", true}, {"sage_pv8", true},
+                          {"sol_attn", true}, {"sol_tau", 1.0},
+                          {"i8_gemm", true}, {"i8_gemm_tier", "fast"},
+                          {"refine_sol_attn", true},
+                          {"refine_sol_tau", 1.5}}}};
+  vp::ViduMedia a;
+  a.image = "/in/portrait.png";
+  a.audio = "/in/speech.wav";
+  a.pictures = {"/in/hat.png"};
+  a.duration = 3.0;
+  auto g = vp::build_vidu(j, a);
+  REQUIRE_OK(g);
+  const Json* gen = find_stage(g->spec, "generate");
+  REQUIRE(gen);
+  CHECK(jget<std::string>(*gen, "type", "") == "vidu-s3-generate");
+  const Json c = config_of(gen);
+  CHECK(jget<std::string>(c, "hf_dir", "") ==
+        "/m/GensPI/Vidu-S3/avatar-pro");
+  CHECK(jget<std::string>(c, "text_encoder_dir", "") == "/m/google/t5gemma");
+  CHECK(jget<std::string>(c, "video_vae", "").ends_with("Wan2.2_VAE.pth"));
+  CHECK(jget<std::string>(c, "wav2vec_dir", "") ==
+        "/m/facebook/wav2vec2-base-960h");
+  CHECK(jget<std::string>(c, "image", "") == "/in/portrait.png");
+  CHECK(jget<std::string>(c, "audio", "") == "/in/speech.wav");
+  CHECK(jget(c, "duration", 0.0) == 3.0);
+  CHECK(jget<std::string>(c, "resolution", "") == "540p");
+  CHECK(jget<std::int64_t>(c, "seed", 0) == 7);
+  CHECK(c["reference_timeline"][0]["images"][0] == "/in/hat.png");
+  CHECK(jget(c, "sage_attn", false) && jget(c, "sage_pv8", false));
+  CHECK(jget(c, "sol_attn", false) && jget(c, "sol_tau", 0.0) == 1.0);
+  CHECK(jget<std::string>(c, "i8_gemm_tier", "") == "fast");
+  CHECK(jget(c, "refine_sol_attn", false));
+  CHECK(jget(c, "refine_sol_tau", 0.0) == 1.5);
+  CHECK(!c.contains("watermark"));
+  CHECK(!c.contains("video"));
+  // No TAE given: no preview.
+  CHECK(!c.contains("preview_vae"));
+  CHECK(!find_stage(g->spec, "preview-sink"));
+  const Json* save = find_stage(g->spec, "save-video");
+  REQUIRE(save);
+  CHECK(src_of(save, 0) == "generate");
+  CHECK(jget(config_of(save), "fps", 0.0) == 24.0);
+  const Json* sound = find_stage(g->spec, "save-audio");
+  REQUIRE(sound);
+  CHECK((*sound)["iports"][0]["oport"] == 1);
+  CHECK(!g->audio_is_source);
+
+  // Editing: the clip and its references, the clip's own sound kept.
+  JobSpec e = job_for("vidu-s3-editing-pro", kOpGenerateVideo);
+  e.model.dir = "/m/GensPI/Vidu-S3/editing-pro";
+  e.params = {{"prompt", "Replace the jacket with the blazer."},
+              {"resolution", "384"}, {"seed", 3}};
+  vp::ViduMedia ed;
+  ed.video = "/in/source.mov";
+  ed.video_sound = true;
+  ed.pictures = {"/in/blazer.png"};
+  ed.duration = 2.0;
+  auto eg = vp::build_vidu(e, ed);
+  REQUIRE_OK(eg);
+  const Json ec = config_of(find_stage(eg->spec, "generate"));
+  CHECK(jget<std::string>(ec, "video", "") == "/in/source.mov");
+  CHECK(ec["reference_images"][0] == "/in/blazer.png");
+  CHECK(!ec.contains("image") && !ec.contains("audio") &&
+        !ec.contains("wav2vec_dir"));
+  CHECK(!find_stage(eg->spec, "save-audio"));
+  CHECK(eg->audio_is_source);
+  CHECK(eg->audio_part == "/in/source.mov");
+  CHECK(eg->audio_duration == 2.0);
+  // ...a clip of no sound: none joined.
+  ed.video_sound = false;
+  auto quiet = vp::build_vidu(e, ed);
+  REQUIRE_OK(quiet);
+  CHECK(quiet->audio_part.empty());
+  // Its live preview: taew2_2 on the stage, port 2 into a sink -- and
+  // none with Live Preview off.
+  JobSpec pj = j;
+  pj.model.preview = "/m/madebyollin/taehv/taew2_2.safetensors";
+  auto pg = vp::build_vidu(pj, a);
+  REQUIRE_OK(pg);
+  const Json pc = config_of(find_stage(pg->spec, "generate"));
+  CHECK(jget<std::string>(pc, "preview_vae", "") ==
+        pj.model.preview.string());
+  CHECK(jget(pc, "preview_every", 0) == 1);
+  const Json* ps = find_stage(pg->spec, "preview-sink");
+  REQUIRE(ps);
+  CHECK(src_of(ps, 0) == "generate");
+  CHECK(oport_of(ps, 0) == 2);
+  CHECK(pg->preview_sink == "preview-sink");
+  // Paced, as each render decodes the whole clip so far: none sooner
+  // than the one before takes to play, 20 a clip at most.
+  CHECK(jget(pc, "preview_limit", 0) == 20);
+  CHECK(jget<std::string>(pc, "preview_pace", "") == "playback");
+  pj.params["preview"] = false;
+  auto off = vp::build_vidu(pj, a);
+  REQUIRE_OK(off);
+  CHECK(!find_stage(off->spec, "preview-sink"));
+  CHECK(!config_of(find_stage(off->spec, "generate"))
+             .contains("preview_vae"));
+  // An avatar with no sound is refused.
+  vp::ViduMedia mute = a;
+  mute.audio.clear();
+  CHECK(!vp::build_vidu(j, mute).ok());
 }

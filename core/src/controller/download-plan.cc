@@ -95,7 +95,8 @@ struct InPlace {
   std::string_view label;  // the switch, as the agent names options
 };
 constexpr InPlace kInPlace[] = {{"hyperflow_flash", "HyperFlow H3 Flash"},
-                                {"pi_h3", "pi-H3"}};
+                                {"pi_h3", "pi-H3"},
+                                {"ultraframe", "DWD UltraFrame"}};
 
 const InPlace*
 in_place_at(std::string_view at)
@@ -403,6 +404,37 @@ Controller::download_plan(const std::string& id, const PlanAsk& ask) const
       } else if (adapter) {
         need_one_of(m, dits,
                     std::format("{} runs only over pi-H3's pruned DiT",
+                                m.name),
+                    true);
+      }
+    }
+    // DWD UltraFrame's adapter runs over a pruned Ref2VA DiT with its LMS
+    // upscaler between its stages; the DiT only under the adapter.
+    for (const auto& h : _catalog.models()) {
+      const Json uf = jget(jget(h.engine, "vpipe", Json::object()),
+                           "ultraframe", Json());
+      if (!uf.is_object()) {
+        continue;
+      }
+      std::vector<std::string> dits;
+      for (const auto& d : jget(uf, "dits", Json::array())) {
+        if (d.is_string()) {
+          dits.push_back(d.get<std::string>());
+        }
+      }
+      const auto adapter = jget<std::string>(uf, "adapter", "");
+      if (m.id == adapter) {
+        need_one_of(m, dits,
+                    std::format("{} runs only over its pruned Ref2VA DiT",
+                                m.name),
+                    true);
+        need(jget<std::string>(uf, "upscaler", ""),
+             std::format("{}'s latent upscaler, between its draft and its "
+                         "refine", m.name));
+      } else if (std::ranges::find(dits, m.id) != dits.end() &&
+                 !adapter.empty()) {
+        need_one_of(m, {adapter},
+                    std::format("{} runs only under DWD UltraFrame",
                                 m.name),
                     true);
       }

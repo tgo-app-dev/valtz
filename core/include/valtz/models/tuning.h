@@ -68,6 +68,16 @@
 //                          default) its DWD one, the last step decoded to
 //                          frames by its pixel head, no VAE decoder (the
 //                          release's recommendation)
+//   ultraframe     bool    H3 Ref2VA: DWD UltraFrame -- its adapter in the
+//                          first slot, the Turbo LoRA off, over the PRUNED
+//                          Ref2VA DiT (catalog `ultraframe.dits`), the clip
+//                          made in TWO STAGES: drafted at `draft_scale` of
+//                          the size, its latent enlarged by the LMS
+//                          upscaler, refined at the size and decoded by its
+//                          pixel head; its grid its own; no preset
+//   ultraframe_mode
+//                  choice  "fast" (2 + 1 steps) | "cinema" (3 + 1) |
+//                          "draft" (1 + 1): the release's two-stage mode
 //   hyperflow_flash
 //                  bool    H3 FL2VA / Ref2VA: HyperFlow H3 Flash, Video
 //                          Rebirth's compressed few-step DiT (catalog
@@ -231,6 +241,9 @@ struct TuningContext {
   bool pi_dit_installed = false;
   std::set<std::string> pi_adapters;
   std::map<std::string, std::string> pi_adapter_ids;
+  // DWD UltraFrame (`ultraframe`, Ref2VA's): its adapter, a pruned DiT
+  // it runs over (`dits`) and its LMS latent upscaler, all three here.
+  bool ultraframe_installed = false;
   bool flash_installed = false;      // `hyperflow_flash.dit`
   bool taomate_installed = false;    // `taomate.lora`
   bool vdn_installed = false;        // `vdn.branch`
@@ -251,6 +264,9 @@ struct TuningContext {
   // `presets.<preference>` -- a few-step adapter that keeps a picture
   // well may not keep a clip's place.
   bool continuation = false;
+  // The request FOLLOWS A CONTROL CLIP (FL2VA's ControlNet): a declared
+  // option `"when": "control"` (its strength) is offered only then.
+  bool control = false;
   // Every LoRA of the model's family the catalog lists, by id: its name,
   // and its file when installed ("" when not) -- what a preset's table
   // picks its adapter from.

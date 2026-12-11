@@ -11,8 +11,10 @@
 
 #include <algorithm>
 #include <array>
+#include <deque>
 #include <format>
 #include <fstream>
+#include <map>
 #include <mutex>
 #include <set>
 #include <sstream>
@@ -259,6 +261,20 @@ Project::set_name(std::string name)
     return put_cbor(txn, _db.meta, db::as_bytes("project"), meta);
   }));
   _name = std::move(name);
+  return ok_status();
+}
+
+Status
+Project::set_id(ProjectId id)
+{
+  db::Env::Unjournaled quiet;
+  VALTZ_TRY(_env->write([&](db::Txn& txn) -> Status {
+    VALTZ_ASSIGN(auto m, get_cbor(txn, _db.meta, db::as_bytes("project")));
+    Json meta = m ? std::move(*m) : Json::object();
+    meta["id"] = id;
+    return put_cbor(txn, _db.meta, db::as_bytes("project"), meta);
+  }));
+  _id = id;
   return ok_status();
 }
 
@@ -1410,10 +1426,56 @@ Project::scratch_assets() const
 {
   VALTZ_ASSIGN(auto all, assets());
   std::set<AssetId> out;
+  std::map<AssetId, const Asset*> by_id;
   for (const auto& a : all) {
+    by_id[a.id] = &a;
     if (std::ranges::find(a.tags, std::string(kScratchTag)) !=
         a.tags.end()) {
       out.insert(a.id);
+    }
+  }
+  if (out.empty()) {
+    return out;
+  }
+  // What the project uses is the project's, whatever its tag says: its
+  // composition, and what any asset of its own shows on a layer or was
+  // made from -- through scratch ones too. A timeline of the project's
+  // once went to the tray (Gen's Continue) and was left out of every
+  // save, its nine clips' cut with it.
+  std::deque<AssetId> todo;
+  VALTZ_ASSIGN(const auto comp, composition());
+  if (comp) {
+    todo.push_back(*comp);
+  }
+  for (const auto& a : all) {
+    if (!out.contains(a.id)) {
+      todo.push_back(a.id);
+    }
+  }
+  std::set<AssetId> seen;
+  while (!todo.empty()) {
+    const AssetId id = todo.front();
+    todo.pop_front();
+    if (!seen.insert(id).second) {
+      continue;
+    }
+    auto it = by_id.find(id);
+    if (it == by_id.end()) {
+      continue;
+    }
+    out.erase(id);
+    const Asset& a = *it->second;
+    for (const auto& l : a.layers) {
+      if (l.source) {
+        todo.push_back(*l.source);
+      }
+    }
+    if (!a.recipe.is_nil()) {
+      if (auto r = recipe(a.recipe); r.ok()) {
+        for (const auto& in : r->inputs) {
+          todo.push_back(in.asset);
+        }
+      }
     }
   }
   return out;

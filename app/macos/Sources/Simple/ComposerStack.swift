@@ -37,6 +37,11 @@ struct ComposerStack: View {
     @Bindable var model: AppModel
     /// How tall the prompt card may grow: half the window.
     var maxPromptHeight: CGFloat = 240
+    /// The most the composer may stand, all of it: the box's words give
+    /// way first (never below three rows), so a short window keeps room
+    /// for the stage -- its picture and, on Gen, its tool row. Infinity:
+    /// no bound but `maxPromptHeight`.
+    var maxComposerHeight: CGFloat = .infinity
     /// The Prompt Editor (DESIGN §10c): the card alone, the height it is
     /// given, its top square against the prompt toolbar and its tabs
     /// down its left side; no modality tab, no tray.
@@ -48,6 +53,9 @@ struct ComposerStack: View {
     @State private var promptHeight: CGFloat = 60
     /// Its height not compact: what a tray closing grows it back to.
     @State private var promptFullHeight: CGFloat = 60
+    /// The composer's height as laid out, less the words': what the box's
+    /// row, tab, footer and tray take whatever the words.
+    @State private var chromeHeight: CGFloat = 0
     /// Each card's body as laid out, open or not: how much taller the
     /// composer stands with it open.
     @State private var panelHeights: [ComposerPanel: CGFloat] = [:]
@@ -156,6 +164,10 @@ struct ComposerStack: View {
                             .combined(with: .opacity))
                 }
             }
+        }
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: {
+            let c = max(0, $0 - (timeline ? 0 : promptHeight))
+            if !immersive, abs(c - chromeHeight) > 0.5 { chromeHeight = c }
         }
         .onChange(of: model.openPanel) { was, p in
             // Custom's panel belongs to the generation card.
@@ -560,11 +572,22 @@ struct ComposerStack: View {
         .shortcutHint("↩")
     }
 
+    /// The words' cap: half the window, and -- the window short -- what
+    /// the composer's bound leaves beside the rest of it, three rows at
+    /// least.
+    private var promptCap: CGFloat {
+        guard !immersive, maxComposerHeight.isFinite, chromeHeight > 0
+        else { return maxPromptHeight }
+        return min(maxPromptHeight,
+                   max(0, maxComposerHeight
+                           - chromeHeight))
+    }
+
     private var promptText: some View {
         PromptEditor(model: model, height: $promptHeight,
                      dropTargeted: $dropTargeted, lines: $promptLines,
                      compact: model.promptCompact,
-                     maxHeight: maxPromptHeight,
+                     maxHeight: promptCap,
                      fullHeight: $promptFullHeight,
                      highlight: model.searchText)
             // A voice-over takes no prompt: its words greyed, not typed
@@ -1307,6 +1330,15 @@ struct ComposerStack: View {
         // A RefMod made of the row (DESIGN §4s), not a clip.
         if model.makesRefMod {
             return String(localized: "Make a RefMod · \(model.modelName(model.modelChoice))")
+        }
+        // Vidu S3 (DESIGN §4y): a picture made to speak, or a clip
+        // edited -- the row read as the model reads it.
+        if model.activeModality == .video,
+           let task = model.runningModelInfo?.viduTask {
+            let name = model.modelName(model.modelChoice)
+            return task == "avatar"
+                ? String(localized: "Talking picture · \(name)")
+                : String(localized: "Edit a clip · \(name)")
         }
         // A clip from references (Ref2VA): continuing one, or drawing on
         // pictures, clips and sounds.

@@ -171,6 +171,9 @@ struct PromptBar: View {
                     Text("Stop")
                 }
             }
+            // A capsule, as Start's beside it.
+            .buttonStyle(.bordered)
+            .buttonBorderShape(.capsule)
             .keyboardShortcut(".", modifiers: .command)
             .help("Stop the task on the stage (⌘.)")
             .shortcutHint("⌘.")

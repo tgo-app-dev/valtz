@@ -18,6 +18,9 @@ struct GenStage: View {
     @State private var dropTargeted = false
     /// The stage's width: the scrubber's, its margins off.
     @State private var stageWidth: CGFloat = 0
+    /// The transport's width in the row under the stage: what the tools
+    /// beside it leave room for.
+    @State private var transportWidth: CGFloat = 0
 
     var body: some View {
         // Nothing sent there while a batch is made: its pictures, each a
@@ -116,6 +119,10 @@ struct GenStage: View {
                                          playback: model.genPlayback,
                                          compact: model.genCropShown != nil
                                              || model.genTrimShown != nil)
+                                .fixedSize()
+                                .onGeometryChange(for: CGFloat.self) {
+                                    $0.size.width
+                                } action: { transportWidth = $0 }
                         }
                         if let c = model.genCropShown {
                             GenCropTools(model: model, crop: c)
@@ -124,7 +131,9 @@ struct GenStage: View {
                             GenTrimTools(model: model, trim: t)
                                 .transition(.opacity)
                         } else if let a = model.genToolAsset {
-                            GenAssetTools(model: model, asset: a)
+                            GenAssetTools(
+                                model: model, asset: a,
+                                room: toolRoom)
                                 .transition(.opacity)
                         }
                     }
@@ -147,6 +156,14 @@ struct GenStage: View {
         .onDrop(of: DroppedMedia.dropTypes,
                 delegate: GenStageDrop(model: model,
                                        targeted: $dropTargeted))
+    }
+
+    /// What the tools of the row under the stage may take: the stage's
+    /// width less its margins and the transport beside them.
+    private var toolRoom: CGFloat {
+        guard stageWidth > 0 else { return .infinity }
+        let transport = model.genPlayback.isEmpty ? 0 : transportWidth + 10
+        return max(0, stageWidth - 2 * Self.shadowRoom - transport)
     }
 
     /// The items laid in the columns that make them largest.
@@ -206,6 +223,31 @@ private struct GenStageItem: View {
     /// preview, its progress and stop over it.
     private var making: Bool {
         asset.head == 0 && model.genTask(of: asset.id) != nil
+    }
+
+    /// "1920 × 1088 @ 24 fps", a picture's "1024 × 1024": a timeline's
+    /// canvas and rate, else the file's; nil for a sound or none known.
+    private var frameLine: String? {
+        guard asset.kind == "image" || asset.kind == "video" else {
+            return nil
+        }
+        var w = 0, h = 0
+        var rate: FrameRate?
+        if asset.isComposition {
+            let c = model.canvasSize(of: asset)
+            (w, h) = (c.width, c.height)
+            rate = asset.compositionRate
+        } else if let f = asset.info?.frame {
+            (w, h) = (f.w, f.h)
+            rate = asset.info?.frameRate
+        }
+        guard w > 0, h > 0 else { return nil }
+        var line = "\(String(w)) × \(String(h))"
+        if asset.kind == "video", let r = rate {
+            line += " @ " + OutputFields.rateLabel(
+                [Int64(r.num), Int64(r.den)]) + " fps"
+        }
+        return line
     }
 
     /// Its shape: what the overlays lie on is the picture, not its cell.
@@ -268,6 +310,25 @@ private struct GenStageItem: View {
                 .padding(.vertical, 3)
                 .background(Capsule().fill(.black.opacity(0.45)))
                 .padding(8)
+            }
+        }
+        // Its size -- a clip's rate after it -- in the buttons' row, at
+        // its left, as tall as they are.
+        .overlay(alignment: .topLeading) {
+            if !making, !cropping, model.genMarkupCopy == nil,
+               let line = frameLine {
+                Text(verbatim: line)
+                    .font(.system(size: 11, weight: .medium)
+                        .monospacedDigit())
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                    .padding(.horizontal, 9)
+                    .frame(height: 22)
+                    .background(Capsule().fill(.black.opacity(0.6)))
+                    .shadow(radius: 3)
+                    .padding(8)
+                    .allowsHitTesting(false)
+                    .transition(.opacity)
             }
         }
         .overlay(alignment: .topTrailing) {
@@ -471,6 +532,12 @@ private struct GenMakingTile: View {
             }
         }
         .clipShape(shape)
+        // Its step over the preview, as the editor's stage words the one
+        // it watches: "Step 3 of 8", "Low resolution pass", "Refining ·
+        // step 2 of 5".
+        .overlay(alignment: .top) {
+            StageLabel(text: model.previewStepLabel(asset: asset.id))
+        }
         .overlay(alignment: .bottom) {
             if let t = model.genTask(of: asset.id) {
                 GenTaskProgress(model: model, asset: asset.id, task: t,
@@ -532,12 +599,30 @@ private struct GenCompareCanvas: View {
     }
 }
 
+/// A tool of the one picture or clip on the stage, in the row under it.
+enum GenTool: Hashable {
+    case trim, crop, grabFrame, interpolate, useAsAudio, separate,
+         separateLead, editImage, beginning, end, reference, continueClip,
+         guideExtraction, superResolution
+}
+
 /// The tools of the one picture or clip on the stage, in the row under
 /// it: a clip's Grab Frame and Interpolate, either's Super Resolution.
-/// What they make goes to the Scratch Tray (DESIGN §10a Gen).
+/// What they make goes to the Scratch Tray (DESIGN §10a Gen). Short of
+/// `room` they fold from the right into a ">>" whose panel holds them, a
+/// row each -- as the title bar's groups fold.
 private struct GenAssetTools: View {
     @Bindable var model: AppModel
     let asset: AssetDTO
+    /// The width the row may take.
+    var room: CGFloat = .infinity
+    /// Each tool's width as last laid out.
+    @State private var widths: [GenTool: CGFloat] = [:]
+    @State private var moreOpen = false
+    @State private var moreAnchor = MenuAnchor()
+
+    private static let spacing: CGFloat = 10
+    private static let more: CGFloat = 36
 
     /// The box on clips and something to offer: Continue (GenContinue).
     private var continues: Bool {
@@ -545,80 +630,238 @@ private struct GenAssetTools: View {
             && !model.genContinueOptions.isEmpty
     }
 
+    /// Those it has, in the row's order.
+    private var all: [GenTool] {
+        // A timeline (a continuation's): carried on again, no more -- the
+        // tools of a file are not its.
+        if asset.isComposition { return continues ? [.continueClip] : [] }
+        var t: [GenTool] = []
+        if model.genCanTrim, asset.kind == "audio" { t.append(.trim) }
+        if model.genCanCrop { t.append(.crop) }
+        if asset.kind == "video" {
+            if model.genCanTrim { t.append(.trim) }
+            t += [.grabFrame, .interpolate]
+        }
+        if asset.kind == "audio" {
+            // A clip made to it: MiniMax H3 FL2VA's audio guide.
+            if model.activeModality == .video { t.append(.useAsAudio) }
+            return t + [.separate, .separateLead]
+        }
+        if asset.kind == "image" {
+            switch model.activeModality {
+            case .image: t += [.editImage, .reference]
+            case .video: t += [.beginning, .end, .reference]
+            default: break
+            }
+        }
+        if continues { t.append(.continueClip) }
+        return t + [.guideExtraction, .superResolution]
+    }
+
+    /// A tool's width before it was laid out: its glyph and words.
+    private func width(_ t: GenTool) -> CGFloat {
+        if let w = widths[t] { return w }
+        return 44 + 7.5 * CGFloat(title(t).count)
+    }
+
+    /// Those shown: every one while the room holds them, else folding
+    /// from the right, a ">>" holding the rest.
+    private var fit: [GenTool] {
+        let tools = all
+        func span(_ ts: [GenTool]) -> CGFloat {
+            ts.reduce(0) { $0 + width($1) }
+                + Self.spacing * CGFloat(max(0, ts.count - 1))
+        }
+        guard room.isFinite, span(tools) > room else { return tools }
+        var keep = tools
+        while !keep.isEmpty,
+              span(keep) + Self.spacing + Self.more > room {
+            keep.removeLast()
+        }
+        return keep
+    }
+
     var body: some View {
-        if asset.isComposition {
-            // A timeline (a continuation's): carried on again, no more --
-            // the tools of a file are not its.
-            if continues { GenContinueButton(model: model) }
-        } else {
-            tools
+        let tools = all
+        let shown = fit
+        let folded = tools.filter { !shown.contains($0) }
+        HStack(spacing: Self.spacing) {
+            ForEach(shown, id: \.self) { t in
+                button(t)
+                    .onGeometryChange(for: CGFloat.self) {
+                        $0.size.width
+                    } action: {
+                        if abs((widths[t] ?? 0) - $0) > 0.5 { widths[t] = $0 }
+                    }
+            }
+            if !folded.isEmpty {
+                TitleBarButton(symbol: "chevron.right.2", title: "More",
+                               help: "More tools", on: moreOpen) {
+                    moreOpen.toggle()
+                }
+                .background(MenuAnchorView(anchor: moreAnchor))
+                .titleBarCapsule()
+                .appKitPopover(isPresented: $moreOpen, arrowEdge: .top) {
+                    overflow(folded)
+                }
+                // Super Resolution or Guide Extraction folded: its panel
+                // from the ">>".
+                .popover(isPresented: folded.contains(.superResolution)
+                             ? $model.genResolveOpen : .constant(false),
+                         arrowEdge: .top) {
+                    SuperResolutionPanel(model: model, asset: asset) {
+                        model.genResolveOpen = false
+                    }
+                }
+                .background(Color.clear.popover(
+                    isPresented: folded.contains(.guideExtraction)
+                        ? $model.genGuideOpen : .constant(false),
+                    arrowEdge: .top) {
+                    GuideExtractionPanel(model: model, asset: asset) {
+                        model.genGuideOpen = false
+                    }
+                })
+            }
+        }
+        .fixedSize()
+    }
+
+    private func symbol(_ t: GenTool) -> String {
+        switch t {
+        case .trim: "timeline.selection"
+        case .crop: "crop"
+        case .grabFrame: "camera.viewfinder"
+        case .interpolate: "film.stack"
+        case .useAsAudio: "waveform.and.mic"
+        case .separate: "person.wave.2"
+        case .separateLead: "music.mic"
+        case .editImage: "pencil"
+        case .beginning: "backward.end"
+        case .end: "forward.end"
+        case .reference: "plus.rectangle.on.rectangle"
+        case .continueClip: "arrow.right.to.line"
+        case .guideExtraction: "figure.walk.motion"
+        case .superResolution: "arrow.up.left.and.arrow.down.right"
         }
     }
 
-    private var tools: some View {
-        HStack(spacing: 10) {
-            if model.genCanTrim, asset.kind == "audio" {
-                trimButton
+    /// Its words, as the row shows them.
+    private func title(_ t: GenTool) -> String {
+        switch t {
+        case .trim: String(localized: "Trim")
+        case .crop: String(localized: "Crop")
+        case .grabFrame: String(localized: "Grab Frame")
+        case .interpolate: String(localized: "Interpolate")
+        case .useAsAudio: String(localized: "Use as Audio")
+        case .separate: String(localized: "Vocals and Accompaniment")
+        case .separateLead: String(localized: "Lead and Backing Vocals")
+        case .editImage: String(localized: "Edit Image")
+        case .beginning: String(localized: "Use as the Beginning")
+        case .end: String(localized: "Use as the End")
+        case .reference: String(localized: "Use as Reference")
+        case .continueClip: String(localized: "Continue")
+        case .guideExtraction: String(localized: "Guide Extraction")
+        case .superResolution: String(localized: "Super Resolution")
+        }
+    }
+
+    /// (Words already in the UI's language: shown as they are.)
+    private func key(_ t: GenTool) -> LocalizedStringKey {
+        LocalizedStringKey(title(t))
+    }
+
+    private func help(_ t: GenTool) -> LocalizedStringKey {
+        switch t {
+        case .trim:
+            "Mark where it begins and ends: what lies between, a new one into the Scratch Tray and onto the stage"
+        case .crop:
+            "Drag a rectangle on it: what it holds, a new picture or clip into the Scratch Tray and onto the stage"
+        case .grabFrame:
+            "The frame where the clock is, as a picture in the Scratch Tray"
+        case .interpolate:
+            model.genCanInterpolate
+                ? "The clip at twice its frame rate, its frames between made by RIFE, into the Scratch Tray"
+                : "Interpolate: download a RIFE in Settings › Temporal Resampling"
+        case .useAsAudio:
+            "The sound the clip is made to — its picture follows it, lips with a voice — kept as its sound: MiniMax H3 FL2VA"
+        case .separate:
+            model.genCanSeparate("separate")
+                ? "Its voice and its accompaniment, each a sound into the Scratch Tray"
+                : "Separating: download a BS-RoFormer in Settings › Capabilities › Stem Separation"
+        case .separateLead:
+            model.genCanSeparate("separate-lead")
+                ? "A voice's lead and its backing, each a sound into the Scratch Tray — best on vocals already separated"
+                : "Lead and backing: download BS-RoFormer Karaoke in Settings › Capabilities › Stem Separation"
+        case .editImage:
+            "The picture the prompt edits — in place of the one it edited"
+        case .beginning:
+            "The picture the clip opens on — MiniMax H3 FL2VA"
+        case .end:
+            "The picture the clip ends on — MiniMax H3 FL2VA"
+        case .reference:
+            model.activeModality != .video
+                ? "At the end of the prompt's row, a reference the picture draws on"
+                : model.catalog.first { $0.id == model.modelChoice }?
+                    .referencesBeside == true
+                ? "At the end of the prompt's row, a reference the clip draws on beside its first and last frames — MiniMax H3 FL2VA"
+                : "At the end of the prompt's row, a reference the clip draws on — MiniMax H3 Ref2VA"
+        case .continueClip:
+            "Continue the clip from its end — its picture and sound, or the latents it kept — into a timeline in the Scratch Tray holding the clip and what carries it on"
+        case .guideExtraction:
+            "Its depth, its people's poses or its edges, drawn as a guide a clip can follow — MiniMax H3 FL2VA's ControlNet — into the Scratch Tray"
+        case .superResolution:
+            "Restore it larger, into the Scratch Tray"
+        }
+    }
+
+    private func off(_ t: GenTool) -> Bool {
+        switch t {
+        case .interpolate: !model.genCanInterpolate
+        case .separate: !model.genCanSeparate("separate")
+        case .separateLead: !model.genCanSeparate("separate-lead")
+        default: false
+        }
+    }
+
+    private func act(_ t: GenTool) {
+        switch t {
+        case .trim: model.beginGenTrim()
+        case .crop: model.beginGenCrop()
+        case .grabFrame: model.genGrabFrame()
+        case .interpolate: model.genInterpolate()
+        case .useAsAudio: model.genUseAsAudio()
+        case .separate: model.genSeparate("separate")
+        case .separateLead: model.genSeparate("separate-lead")
+        case .editImage: model.genEditImage()
+        case .beginning: model.genUseAsKeyframe(.first)
+        case .end: model.genUseAsKeyframe(.last)
+        case .reference: model.genUseAsReference()
+        case .continueClip:
+            GenContinueButton.popUp(model: model, from: moreAnchor)
+        case .guideExtraction: model.genGuideOpen.toggle()
+        case .superResolution: model.genResolveOpen.toggle()
+        }
+    }
+
+    @ViewBuilder private func button(_ t: GenTool) -> some View {
+        switch t {
+        case .continueClip:
+            GenContinueButton(model: model)
+        case .guideExtraction:
+            TitleBarButton(symbol: symbol(t), title: key(t), help: help(t),
+                           on: model.genGuideOpen, labeled: true) {
+                act(t)
             }
-            if model.genCanCrop {
-                TitleBarButton(symbol: "crop", title: "Crop",
-                               help: "Drag a rectangle on it: what it holds, a new picture or clip into the Scratch Tray and onto the stage",
-                               labeled: true) {
-                    model.beginGenCrop()
+            .titleBarCapsule()
+            .popover(isPresented: $model.genGuideOpen, arrowEdge: .top) {
+                GuideExtractionPanel(model: model, asset: asset) {
+                    model.genGuideOpen = false
                 }
-                .titleBarCapsule()
             }
-            if asset.kind == "video" {
-                if model.genCanTrim { trimButton }
-                TitleBarButton(symbol: "camera.viewfinder",
-                               title: "Grab Frame",
-                               help: "The frame where the clock is, as a picture in the Scratch Tray",
-                               labeled: true) {
-                    model.genGrabFrame()
-                }
-                .titleBarCapsule()
-                TitleBarButton(symbol: "film.stack",
-                               title: "Interpolate",
-                               help: model.genCanInterpolate
-                                   ? "The clip at twice its frame rate, its frames between made by RIFE, into the Scratch Tray"
-                                   : "Interpolate: download a RIFE in Settings › Temporal Resampling",
-                               labeled: true) {
-                    model.genInterpolate()
-                }
-                .disabled(!model.genCanInterpolate)
-                .titleBarCapsule()
-            }
-            if asset.kind == "audio" {
-                // A clip made to it: MiniMax H3 FL2VA's audio guide.
-                if model.activeModality == .video {
-                    TitleBarButton(symbol: "waveform.and.mic",
-                                   title: "Use as Audio",
-                                   help: "The sound the clip is made to — its picture follows it, lips with a voice — kept as its sound: MiniMax H3 FL2VA",
-                                   labeled: true) {
-                        model.genUseAsAudio()
-                    }
-                    .titleBarCapsule()
-                }
-                separate("separate", symbol: "person.wave.2",
-                         title: "Vocals and Accompaniment",
-                         help: "Its voice and its accompaniment, each a sound into the Scratch Tray",
-                         missing: "Separating: download a BS-RoFormer in Settings › Capabilities › Stem Separation")
-                separate("separate-lead", symbol: "music.mic",
-                         title: "Lead and Backing Vocals",
-                         help: "A voice's lead and its backing, each a sound into the Scratch Tray — best on vocals already separated",
-                         missing: "Lead and backing: download BS-RoFormer Karaoke in Settings › Capabilities › Stem Separation")
-            } else {
-            if asset.kind == "image" {
-                intoPrompt
-            }
-            if continues {
-                GenContinueButton(model: model)
-            }
-            TitleBarButton(symbol: "arrow.up.left.and.arrow.down.right",
-                           title: "Super Resolution",
-                           help: "Restore it larger, into the Scratch Tray",
+        case .superResolution:
+            TitleBarButton(symbol: symbol(t), title: key(t), help: help(t),
                            on: model.genResolveOpen, labeled: true) {
-                model.genResolveOpen.toggle()
+                act(t)
             }
             .titleBarCapsule()
             .popover(isPresented: $model.genResolveOpen, arrowEdge: .top) {
@@ -626,79 +869,45 @@ private struct GenAssetTools: View {
                     model.genResolveOpen = false
                 }
             }
-            }
-        }
-        .fixedSize()
-    }
-
-    private var trimButton: some View {
-        TitleBarButton(symbol: "timeline.selection", title: "Trim",
-                       help: "Mark where it begins and ends: what lies between, a new one into the Scratch Tray and onto the stage",
-                       labeled: true) {
-            model.beginGenTrim()
-        }
-        .titleBarCapsule()
-    }
-
-    /// The picture into the prompt's row, as the box below makes use of
-    /// it: an image prompt's picture to EDIT or a reference; a clip's
-    /// first or last frame, or a reference (DESIGN §10a Gen).
-    @ViewBuilder private var intoPrompt: some View {
-        switch model.activeModality {
-        case .image:
-            TitleBarButton(symbol: "pencil", title: "Edit Image",
-                           help: "The picture the prompt edits — in place of the one it edited",
-                           labeled: true) {
-                model.genEditImage()
-            }
-            .titleBarCapsule()
-            useAsReference
-        case .video:
-            TitleBarButton(symbol: "backward.end", title: "Use as the Beginning",
-                           help: "The picture the clip opens on — MiniMax H3 FL2VA",
-                           labeled: true) {
-                model.genUseAsKeyframe(.first)
-            }
-            .titleBarCapsule()
-            TitleBarButton(symbol: "forward.end", title: "Use as the End",
-                           help: "The picture the clip ends on — MiniMax H3 FL2VA",
-                           labeled: true) {
-                model.genUseAsKeyframe(.last)
-            }
-            .titleBarCapsule()
-            useAsReference
         default:
-            EmptyView()
+            TitleBarButton(symbol: symbol(t), title: key(t), help: help(t),
+                           labeled: true) {
+                act(t)
+            }
+            .disabled(off(t))
+            .titleBarCapsule()
         }
     }
 
-    private var useAsReference: some View {
-        TitleBarButton(symbol: "plus.rectangle.on.rectangle",
-                       title: "Use as Reference",
-                       help: model.activeModality != .video
-                           ? "At the end of the prompt's row, a reference the picture draws on"
-                           : model.catalog.first { $0.id == model.modelChoice }?
-                               .referencesBeside == true
-                           ? "At the end of the prompt's row, a reference the clip draws on beside its first and last frames — MiniMax H3 FL2VA"
-                           : "At the end of the prompt's row, a reference the clip draws on — MiniMax H3 Ref2VA",
-                       labeled: true) {
-            model.genUseAsReference()
+    /// The ">>" panel: the tools folded out of the row, a row each.
+    private func overflow(_ folded: [GenTool]) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            ForEach(folded, id: \.self) { t in
+                Button {
+                    moreOpen = false
+                    // A popover or a menu of its own: once the panel goes.
+                    if t == .continueClip || t == .superResolution
+                        || t == .guideExtraction {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+                            act(t)
+                        }
+                    } else {
+                        act(t)
+                    }
+                } label: {
+                    Label(key(t), systemImage: symbol(t))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.vertical, 4)
+                        .padding(.horizontal, 6)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(off(t))
+                .help(help(t))
+            }
         }
-        .titleBarCapsule()
-    }
-
-    private func separate(_ op: String, symbol: String,
-                          title: LocalizedStringKey,
-                          help: LocalizedStringKey,
-                          missing: LocalizedStringKey) -> some View {
-        let ready = model.genCanSeparate(op)
-        return TitleBarButton(symbol: symbol, title: title,
-                              help: ready ? help : missing,
-                              labeled: true) {
-            model.genSeparate(op)
-        }
-        .disabled(!ready)
-        .titleBarCapsule()
+        .padding(10)
+        .frame(minWidth: 220)
     }
 }
 
@@ -793,6 +1002,257 @@ private struct SuperResolutionPanel: View {
 
     private static func even(_ x: Double) -> Int {
         max(2, Int((x / 2).rounded()) * 2)
+    }
+}
+
+/// Guide Extraction's popover (DESIGN §4e Guides): what the guide is of --
+/// Depth, Pose, Edges (Canny: no model) -- the model that extracts it
+/// here, its own settings, then Extract. Its result, a picture or a clip
+/// of the same length, goes to the Scratch Tray and the stage: a CONTROL
+/// CLIP a MiniMax H3 FL2VA clip follows.
+struct GuideExtractionPanel: View {
+    @Bindable var model: AppModel
+    let asset: AssetDTO
+    let done: () -> Void
+    @State private var chosen: [GuideKind: String] = [:]
+    // Read at: its short side at most (0 its own).
+    @State private var shortSide = 768
+    // Depth's.
+    @State private var gray = true
+    @State private var buffered = true
+    @State private var window = 16
+    // Pose's.
+    @State private var openpose = true
+    @State private var body_ = true
+    @State private var hands = true
+    @State private var face = true
+    @State private var feet = false
+    @State private var overPicture = false
+    // Set by the person, else the model's own (RTMW's on; Sapiens' on a
+    // picture, off on a clip, where it doubles the work).
+    @State private var flipTest: Bool?
+    @State private var confidence = 0.3
+    // Edges' (Canny, OpenCV's scale: ControlNet's annotator's 100 / 200).
+    @State private var lowThreshold = 100.0
+    @State private var highThreshold = 200.0
+    @State private var sobel5 = false
+    @State private var l2 = false
+    @State private var luma = false
+    @State private var invert = false
+
+    private var clip: Bool { asset.kind == "video" }
+    private var kind: GuideKind { model.genGuideKind }
+
+    var body: some View {
+        let models = model.genGuideModels(kind)
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Guide Extraction")
+                .font(.headline)
+            Picker("Guide", selection: $model.genGuideKind) {
+                ForEach(GuideKind.allCases) { k in
+                    Text(verbatim: k.title).tag(k)
+                }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            if kind == .edges {
+                if model.genGuideRuns(.edges) {
+                    Text("Canny, as ControlNet's annotator draws edges: no model to download.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    settings
+                } else {
+                    Text("This engine has no edge detector: update Valtz for a newer vpipe.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            } else if models.isEmpty {
+                Text(kind == .depth
+                     ? "No depth model here: download Depth Pro 2 in Settings › Capabilities › Depth Estimation."
+                     : "No pose model here: download Sapiens or RTMW, and the YOLOX person detector beside it, in Settings › Capabilities › Pose Estimation.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                Picker("Model", selection: Binding(
+                    get: { chosen[kind] ?? models.first?.model ?? "" },
+                    set: { chosen[kind] = $0 })) {
+                    ForEach(models, id: \.model) { m in
+                        Text(verbatim: m.name).tag(m.model)
+                    }
+                }
+                .pickerStyle(.menu)
+                settings
+            }
+            HStack {
+                Spacer()
+                Button {
+                    model.genExtractGuide(kind, model: modelId(models),
+                                          options: options)
+                    done()
+                } label: {
+                    Text("Extract").padding(.horizontal, 8)
+                }
+                .buttonStyle(.borderedProminent)
+                .buttonBorderShape(.capsule)
+                .keyboardShortcut(.defaultAction)
+                .disabled((kind != .edges && models.isEmpty)
+                          || !model.genGuideRuns(kind))
+            }
+        }
+        .padding(16)
+        .frame(width: 360)
+        .onAppear {
+            shortSide = clip ? 768 : 0
+        }
+    }
+
+    private func modelId(_ models: [ModelOption]) -> String {
+        kind == .edges ? "" : chosen[kind] ?? models.first?.model ?? ""
+    }
+
+    /// The chosen model's family: RTMW's flip test is cheap, Sapiens'
+    /// doubles a clip's work.
+    private var rtmw: Bool {
+        modelId(model.genGuideModels(.pose)).hasPrefix("rtmw")
+    }
+
+    private var flips: Bool { flipTest ?? (rtmw || !clip) }
+
+    private func threshold(_ title: LocalizedStringKey,
+                           _ v: Binding<Double>) -> some View {
+        HStack(spacing: 10) {
+            Text(title)
+                .frame(width: 40, alignment: .leading)
+            // No step: a step of 5 draws a hundred ticks under it.
+            Slider(value: Binding(get: { v.wrappedValue },
+                                  set: { v.wrappedValue = ($0 / 5).rounded() * 5 }),
+                   in: 0...500)
+                .frame(width: 200)
+            Text(verbatim: String(Int(v.wrappedValue)))
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(.secondary)
+                .frame(width: 32, alignment: .trailing)
+        }
+    }
+
+    @ViewBuilder private var settings: some View {
+        Picker("Read at", selection: $shortSide) {
+            Text("Its Own Size").tag(0)
+            Text(verbatim: "512").tag(512)
+            Text(verbatim: "768").tag(768)
+            Text(verbatim: "1080").tag(1080)
+        }
+        .pickerStyle(.menu)
+        .help("Its short side at most, in pixels: a clip it is to guide is fitted to its frame anyway, and smaller is faster")
+        if kind == .edges {
+            threshold("Low", $lowThreshold)
+                .help("A gradient past this is an edge where it joins a strong one: lower finds more texture")
+            threshold("High", $highThreshold)
+                .help("A gradient past this is a strong edge: ControlNet's examples use 100 and 200")
+            Picker("Sobel", selection: $sobel5) {
+                Text(verbatim: "3 × 3").tag(false)
+                Text(verbatim: "5 × 5").tag(true)
+            }
+            .pickerStyle(.segmented)
+            .help("The derivative's size: 5 × 5 gives gradients four to eight times larger, so it wants higher thresholds")
+            Picker("Read", selection: $luma) {
+                Text("Every Colour").tag(false)
+                Text("Brightness").tag(true)
+            }
+            .pickerStyle(.segmented)
+            .help("Every colour: each pixel's strongest channel, as cv2.Canny reads a colour picture. Brightness alone loses edges between colours of one brightness")
+            HStack(spacing: 12) {
+                Toggle("L2 Magnitude", isOn: $l2)
+                    .help("The gradient's length, √(dx² + dy²), in place of |dx| + |dy|")
+                Toggle("Black on White", isOn: $invert)
+                    .help("Black edges on white: a ControlNet reads white on black")
+            }
+            .toggleStyle(.checkbox)
+        } else if kind == .depth {
+            Picker("Look", selection: $gray) {
+                Text("Grey (for ControlNet)").tag(true)
+                Text("Colour").tag(false)
+            }
+            .pickerStyle(.segmented)
+            .help("Grey, near light and far dark, is what a depth ControlNet reads; colour is to look at")
+            if clip {
+                Picker("Frames", selection: $buffered) {
+                    Text("Steadier").tag(true)
+                    Text("As They Come").tag(false)
+                }
+                .pickerStyle(.segmented)
+                .help("Steadier: each frame sees the frames after it too, in overlapping windows. As They Come: from the frames before alone")
+                Stepper(value: $window, in: 4...64, step: 4) {
+                    Text("Window: \(String(window)) frames")
+                }
+                .help("Frames read together: more is steadier and holds more memory")
+            }
+        } else {
+            Picker("Style", selection: $openpose) {
+                Text("OpenPose").tag(true)
+                Text("Model's Skeleton").tag(false)
+            }
+            .pickerStyle(.segmented)
+            .help("OpenPose is drawn as DWPose draws it: what pose ControlNets were trained on")
+            if openpose {
+                HStack(spacing: 12) {
+                    Toggle("Body", isOn: $body_)
+                    Toggle("Hands", isOn: $hands)
+                    Toggle("Face", isOn: $face)
+                    Toggle("Feet", isOn: $feet)
+                }
+                .toggleStyle(.checkbox)
+            }
+            Picker("Drawn on", selection: $overPicture) {
+                Text("Black").tag(false)
+                Text("The Picture").tag(true)
+            }
+            .pickerStyle(.segmented)
+            HStack(spacing: 10) {
+                Text("Find people at")
+                Slider(value: $confidence, in: 0.1...0.9, step: 0.05)
+                    .frame(width: 140)
+                Text(verbatim: String(format: "%.2f", confidence))
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+            .help("The person detector's confidence: lower finds more people, and more that are not")
+            Toggle("Flip Test", isOn: Binding(
+                get: { flips },
+                set: { flipTest = $0 }))
+                .help(rtmw ? "Each person also read mirrored and the two averaged: steadier, and cheap with RTMW"
+                           : "Each person also read mirrored and the two averaged: steadier, twice the work with Sapiens")
+        }
+    }
+
+    private var options: [String: Any] {
+        var o: [String: Any] = ["short_side": shortSide]
+        switch kind {
+        case .depth:
+            o["look"] = gray ? "gray" : "color"
+            o["video_mode"] = buffered ? "buffered" : "unbuffered"
+            o["window"] = window
+        case .pose:
+            o["style"] = openpose ? "openpose" : "skeleton"
+            o["body"] = body_
+            o["hands"] = hands
+            o["face"] = face
+            o["feet"] = feet
+            o["over"] = overPicture ? "picture" : "black"
+            o["flip_test"] = flips
+            o["confidence"] = confidence
+        case .edges:
+            o["low_threshold"] = lowThreshold
+            o["high_threshold"] = highThreshold
+            o["aperture"] = sobel5 ? 5 : 3
+            o["l2_gradient"] = l2
+            o["channels"] = luma ? "luma" : "color"
+            o["invert"] = invert
+        }
+        return o
     }
 }
 

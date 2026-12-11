@@ -49,6 +49,8 @@ enum class Capability : std::uint8_t {
   MicroAgent,      // short text tasks of Valtz's own (LFM3-VL 2B)
   MakeRefMod,      // MiniMax H3 reference latents made (DESIGN §4s)
   InterpolateVideo,  // a clip's frames between frames made (RIFE, §4u)
+  EstimateDepth,   // a picture's or clip's depth (Depth Pro 2): a guide
+  EstimatePose,    // its people's poses (Sapiens, RTMW): a guide
 };
 
 inline constexpr Capability kAllCapabilities[] = {
@@ -64,6 +66,7 @@ inline constexpr Capability kAllCapabilities[] = {
   Capability::AudioSeparateLead,
   Capability::MicroAgent,    Capability::MakeRefMod,
   Capability::InterpolateVideo,
+  Capability::EstimateDepth, Capability::EstimatePose,
 };
 
 const char* to_str(Capability);

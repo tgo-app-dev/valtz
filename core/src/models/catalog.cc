@@ -22,7 +22,7 @@ struct CapName {
   const char* label;
 };
 
-constexpr std::array<CapName, 22> kCapNames = {{
+constexpr std::array<CapName, 24> kCapNames = {{
   {Capability::TextToImage, "text-to-image", "Text to image"},
   {Capability::ImageEdit, "image-edit", "Image edit"},
   {Capability::TextToVideo, "text-to-video", "Text to video"},
@@ -47,6 +47,8 @@ constexpr std::array<CapName, 22> kCapNames = {{
   {Capability::MakeRefMod, "make-refmod", "Make a RefMod"},
   {Capability::InterpolateVideo, "interpolate-video",
    "Frame interpolation"},
+  {Capability::EstimateDepth, "depth-estimate", "Depth estimation"},
+  {Capability::EstimatePose, "pose-estimate", "Pose estimation"},
 }};
 
 }
@@ -704,6 +706,8 @@ feature_capabilities(std::string_view f)
   if (f == "video-upscale") { return {C::UpscaleVideo}; }
   if (f == "image-upscale") { return {C::UpscaleImage}; }
   if (f == "frame-interpolation") { return {C::InterpolateVideo}; }
+  if (f == "depth-estimate") { return {C::EstimateDepth}; }
+  if (f == "pose-estimate") { return {C::EstimatePose}; }
   return {};
 }
 
@@ -872,7 +876,19 @@ to_json(Json& j, const ModelEntry& e)
           "with_keyframes", false)},
     {"audio_guide",
      jget(jget(e.engine, "vpipe", Json::object()), "audio_guide", false)},
+    // A clip model that follows a CONTROL CLIP (FL2VA's ControlNet): its
+    // ControlNet's catalog id, "" for none.
+    {"controlnet",
+     jget<std::string>(jget(jget(e.engine, "vpipe", Json::object()),
+                            "controlnet", Json::object()),
+                       "model", "")},
   };
+  // A Vidu S3 task (DESIGN §4y): "avatar" (a picture made to speak its
+  // sound) or "editing" (a clip edited) -- the card says which.
+  if (const Json vp = jget(e.engine, "vpipe", Json::object());
+      jget<std::string>(vp, "shape", "") == "vidu-s3") {
+    j["vidu_task"] = jget<std::string>(vp, "task", "");
+  }
   // How many references the prompt's row may hold for it: an edit's
   // pictures (`edit.max_references`, the base among them), a clip's
   // references by kind and in all (`references`). The app fills the row

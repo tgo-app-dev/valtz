@@ -414,7 +414,7 @@ declared_offers(const Json& vp, const TuningContext& ctx,
   static const std::set<std::string> kOwn = {
     "steps", "loras", "dits", "vaes", "hyperflow", "pika_flex", "pi_h3",
     "pi_h3_steps", "pi_h3_vae", "hyperflow_flash", "hyperflow_flash_steps",
-    "taomate", "vdn", "vdn_range",
+    "ultraframe", "ultraframe_mode", "taomate", "vdn", "vdn_range",
     "sol_attn", "sol_threshold",
     "sol_tau", "sage_attn", "sage_pv8", "sage_pv8_all_rows", "i8_gemm",
     "i8_gemm_tier", "vae_i8_gemm",
@@ -429,6 +429,11 @@ declared_offers(const Json& vp, const TuningContext& ctx,
                                    [&](const Offer& o) {
                                      return o.key == key;
                                    });
+    // Offered only where its request is (`when`: "control", a clip
+    // following a control clip).
+    if (jget<std::string>(d, "when", "") == "control" && !ctx.control) {
+      continue;
+    }
     if (!snake(key) || kOwn.contains(key) || taken ||
         (type != "bool" && type != "int" && type != "real" &&
          type != "choice")) {
@@ -657,6 +662,47 @@ offers(const ModelEntry& m, const TuningContext& ctx,
     d.preset = false;
     d.needs = "pi_h3";
     out.push_back(std::move(d));
+  }
+  // DWD UltraFrame (Relic Studios, Ref2VA's): a pi-Flow-like adapter on
+  // the PRUNED Ref2VA DiT -- which the controller names as generate-
+  // video's dit_dir -- that makes the clip in TWO STAGES, a draft at
+  // about half the size, its latent enlarged by the LMS upscaler and
+  // refined at the size (the graph builder lays both), decoded by its
+  // pixel head. Its grid is the mode's (vpipe's `two_stage_mode`), so the
+  // steps are its own. Custom's alone: not beside another sampler of its
+  // own, MotionCache or VDN; not for a clip continued (no extend in its
+  // release: the draft would re-noise the clip's tail).
+  if (const Json uf = jget(vp, "ultraframe", Json()); uf.is_object()) {
+    const auto asked = [&](const char* k, const Json& d) {
+      return overrides.is_object() && overrides.contains(k)
+                 ? overrides[k] : d;
+    };
+    const Json md = asked("ultraframe_mode", Json("fast"));
+    const std::string mode = md.is_string() ? md.get<std::string>()
+                                            : "fast";
+    const Json modes = jget(uf, "modes", Json::object());
+    Offer o{"ultraframe", Kind::Bool};
+    o.available = ctx.ultraframe_installed && !edit && !ctx.continuation;
+    o.why = edit || ctx.continuation ? "not-for-model"
+            : o.available ? "" : "not-installed";
+    o.preset = false;
+    o.fixes = {{"steps", jget(modes, mode.c_str(), 3)}};
+    const Json fx = jget(uf, "fixes", Json::object());
+    for (auto it = fx.begin(); it != fx.end(); ++it) {
+      o.fixes[it.key()] = it.value();
+    }
+    o.excludes = Json::array({"hyperflow", "pika_flex", "pi_h3", "taomate",
+                              "motion_cache", "vdn", "hyperflow_flash"});
+    const bool available = o.available;
+    const std::string why = o.why;
+    out.push_back(std::move(o));
+    Offer s{"ultraframe_mode", Kind::Choice};
+    s.available = available;
+    s.why = why;
+    s.choices = Json::array({"fast", "cinema", "draft"});
+    s.preset = "fast";
+    s.needs = "ultraframe";
+    out.push_back(std::move(s));
   }
   // HyperFlow H3 Flash: Video Rebirth's compressed few-step H3, a DiT of
   // its own (blocks left out, low-rank projections, the two-time
@@ -1033,6 +1079,8 @@ offers(const ModelEntry& m, const TuningContext& ctx,
         taken.insert(
             jget<std::string>(jget(vp, own, Json::object()), "lora", ""));
       }
+      taken.insert(jget<std::string>(jget(vp, "ultraframe", Json::object()),
+                                     "adapter", ""));
       const Json pi_adapters = jget(jget(vp, "pi_h3", Json::object()),
                                     "adapters", Json::object());
       for (const auto& [k, id] : pi_adapters.items()) {
@@ -1205,7 +1253,8 @@ offers(const ModelEntry& m, const TuningContext& ctx,
         if (c != "euler") { jumps.push_back(c); }
       }
       o.withheld = {{"hyperflow", jumps}, {"hyperflow_flash", jumps},
-                    {"pi_h3", all}, {"taomate", all}};
+                    {"pi_h3", all}, {"ultraframe", all},
+                    {"taomate", all}};
     }
     out.push_back(std::move(o));
   }
@@ -1565,6 +1614,7 @@ settle_loras(const Offer& o, Json& values, const Json& overrides)
   const bool adapter = jget(values, "hyperflow", false) ||
                        jget(values, "pika_flex", false) ||
                        jget(values, "pi_h3", false) ||
+                       jget(values, "ultraframe", false) ||
                        jget(values, "taomate", false);
   if (adapter) {
     --slots;
@@ -1877,6 +1927,11 @@ missing_loras(const ModelEntry& m, const TuningContext& ctx,
                               key.c_str(), "");
       return id.empty() ? Json::array() : Json::array({id});
     }
+    return Json::array();
+  }
+  // DWD UltraFrame: offered only with its adapter here.
+  if (overrides.is_object() && jget(overrides, "ultraframe", false) &&
+      ctx.ultraframe_installed) {
     return Json::array();
   }
   // HyperFlow H3 Flash: a DiT of its own, no LoRA over it.

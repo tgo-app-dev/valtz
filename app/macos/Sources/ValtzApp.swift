@@ -1891,7 +1891,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // its end), "move=2:0" (along the row), "remove=1",
             // "base=1" (its pencil badge), "whole=1" (a clip's or a
             // sound's scissors badge), "alone=1" (a RefMod's Latents
-            // Only), "key=1:last" (its menu's First
+            // Only), "control=1" (a clip's Control Clip: printing
+            // `snapshot: refs control control= model= running= unread=
+            // cut=`), "key=1:last" (its menu's First
             // Frame, Last Frame, Not a Keyframe: first | last | none --
             // printing `snapshot: refs key=... keyframes=a>b roles=`)
             if let spec = env["VALTZ_SNAPSHOT_REFS"] {
@@ -1958,6 +1960,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     case "base": m.toggleBase(id)
                     case "whole": m.toggleWhole(id)
                     case "alone": m.toggleLatentsOnly(id)
+                    // "control=n": the n-th, a clip, the one the new clip
+                    // follows (its menu's Control Clip).
+                    case "control":
+                        m.toggleControl(id)
+                        try? await Task.sleep(for: .milliseconds(100))
+                        FileHandle.standardError.write(Data(
+                            "snapshot: refs control control=\(m.controlItem?.url.lastPathComponent ?? "-") offered=\(m.offersControl(row[n])) model=\(m.controlModel) running=\(m.runningModel) refs=\(m.usesReferences) unread=\(m.unreadVideoMedia.map(\.url.lastPathComponent).joined(separator: ",")) cut=\(String(format: "%.2f", m.controlCutSeconds))\n".utf8))
                     case "move" where args.count > 1:
                         m.moveReference(id, to: args[1])
                     // "cursor=n:at": the words' caret put at `at`, then
@@ -3019,6 +3028,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     case "stop": m.stopCapture()
                     case "capture":
                         m.captureStage(selectedOnly: arg == "selected")
+                    // "flatten:<id>|project": Assets' Flatten on it,
+                    // waited for (its new asset in the list).
+                    case "flatten":
+                        let id = arg == "project"
+                            ? (m.projectViews.first?.id ?? "") : arg
+                        if let a = m.assets.first(where: { $0.id == id }) {
+                            let n = m.assets.count
+                            m.flattenAsset(a)
+                            for _ in 0..<600 where m.assets.count == n {
+                                try? await Task.sleep(for: .milliseconds(100))
+                            }
+                        }
+                    // "listall": what the panel shows -- the project's
+                    // compositions pinned, then the list -- and every
+                    // asset the project holds, each `name:kind:op`.
+                    case "listall":
+                        func tag(_ a: AssetDTO) -> String {
+                            let p = a.isProject ? ":P" : ""
+                            let h = a.isHidden ? ":H" : ""
+                            return "\(a.name):\(a.kind):\(a.op ?? "-")\(p)\(h)"
+                        }
+                        func tags(_ l: [AssetDTO]) -> String {
+                            l.map(tag).joined(separator: ",")
+                        }
+                        let views = tags(m.projectViews)
+                        let listed = tags(m.listedAssets)
+                        let all = tags(m.assets)
+                        FileHandle.standardError.write(Data(
+                            ("snapshot: assets-all views=\(views) "
+                             + "listed=\(listed) all=\(all)\n").utf8))
                     case "folder":
                         if let id = m.createFolder() {
                             m.renameFolder(id, arg)
@@ -6245,6 +6284,66 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                                 scale: parts.count > 2
                                     ? Double(parts[2]) ?? 2 : 2)
                         case "srpanel": m.genResolveOpen = true
+                        // GUIDE EXTRACTION (DESIGN §4e Guides):
+                        // "gen:guidepanel[:depth|pose|edges]" its popover
+                        // opened on that kind, printing `snapshot:
+                        // gen-guide kind= models= runs=`;
+                        // "gen:guide:<depth|pose>:<model|auto>[:k=v,...]"
+                        // Extract as its panel sends it.
+                        case "guidepanel":
+                            if parts.count > 1,
+                               let k = GuideKind(rawValue: parts[1]) {
+                                m.genGuideKind = k
+                            }
+                            m.genGuideOpen = true
+                            let k = m.genGuideKind
+                            FileHandle.standardError.write(Data(
+                                "snapshot: gen-guide kind=\(k.rawValue) models=\(m.genGuideModels(k).map(\.model).joined(separator: ",")) runs=\(m.genGuideRuns(k)) tool=\(m.genToolAsset?.name.replacingOccurrences(of: " ", with: "_") ?? "-")\n".utf8))
+                            // Drawn by ImageRenderer to <snapshot>-guide-
+                            // <kind>.png: a popover is a window of its own.
+                            if let snap = ProcessInfo.processInfo
+                                .environment["VALTZ_SNAPSHOT"],
+                               let a = m.genToolAsset {
+                                let r = ImageRenderer(content:
+                                    GuideExtractionPanel(model: m, asset: a)
+                                    {}
+                                    .background(Color(nsColor:
+                                        .windowBackgroundColor)))
+                                r.scale = 2
+                                if let img = r.nsImage,
+                                   let tiff = img.tiffRepresentation,
+                                   let rep = NSBitmapImageRep(data: tiff),
+                                   let png = rep.representation(
+                                       using: .png, properties: [:]) {
+                                    try? png.write(to: URL(fileURLWithPath:
+                                        snap.replacingOccurrences(
+                                            of: ".png", with: "")
+                                        + "-guide-\(k.rawValue).png"))
+                                }
+                            }
+                        case "guide":
+                            let k = parts.count > 1
+                                ? GuideKind(rawValue: parts[1]) ?? .depth
+                                : .depth
+                            let id = parts.count > 2 && parts[2] != "auto"
+                                ? parts[2]
+                                : m.genGuideModels(k).first?.model ?? ""
+                            var o: [String: Any] = [:]
+                            if parts.count > 3 {
+                                for kv in parts[3].split(separator: ",") {
+                                    let p = kv.split(separator: "=",
+                                                     maxSplits: 1)
+                                    guard p.count == 2 else { continue }
+                                    let v = String(p[1])
+                                    let any: Any = if let i = Int(v) { i }
+                                        else if let d = Double(v) { d }
+                                        else if v == "true" { true }
+                                        else if v == "false" { false }
+                                        else { v }
+                                    o[String(p[0])] = any
+                                }
+                            }
+                            m.genExtractGuide(k, model: id, options: o)
                         // THE CROP: "gen:crop" its row's Crop;
                         // "gen:cropratio:<free|original|43|32|169>",
                         // "gen:croporient:<landscape|portrait>",
@@ -9240,7 +9339,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             var tuneValues = "-"
             if let t = m.tuningInfo?.tuning {
                 let nums: [String] = ["steps", "video_shift", "audio_shift",
-                                      "sol_tau", "regenerate_sol_tau"]
+                                      "sol_tau", "regenerate_sol_tau",
+                                      "controlnet_scale"]
                     .compactMap { k in
                         t.numbers[k].map {
                             "\(k):\(String(format: "%g", $0))"

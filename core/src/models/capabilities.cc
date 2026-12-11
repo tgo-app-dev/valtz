@@ -20,7 +20,8 @@ to_str(Availability a)
 
 std::vector<CapabilityStatus>
 resolve_capabilities(const Catalog& cat, const ModelStore& store,
-                     const HardwareInfo& hw, const EngineSupport& engine_runs)
+                     const HardwareInfo& hw, const EngineSupport& engine_runs,
+                     const NeedFound& found)
 {
   std::vector<CapabilityStatus> out;
   for (auto cap : kAllCapabilities) {
@@ -50,7 +51,8 @@ resolve_capabilities(const Catalog& cat, const ModelStore& store,
       // configs, no DiT -- serves none.)
       const bool met = needs_met(cat, *o.entry, [&](const ModelEntry& r) {
         const auto ri = store.info(r);
-        return ri.state == InstallState::Installed && !ri.frame;
+        return (ri.state == InstallState::Installed && !ri.frame) ||
+               (found && found(*o.entry, r));
       });
       if (o.install.state == InstallState::Installed && met) {
         // A whole model before a FRAME (configs alone: it runs only with

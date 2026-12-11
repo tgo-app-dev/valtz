@@ -840,6 +840,10 @@ struct PromptAttachment: Identifiable, Hashable, Sendable {
     /// at all. The one it opens on is the base (`isBase`); nil, as the
     /// row's order gives it (AppModel.keyframes).
     var keyframe: KeyframeMark?
+    /// A clip the new one FOLLOWS (FL2VA's ControlNet): an edge map, a
+    /// depth map, a pose -- cut to the clip's length by the core. At most
+    /// one; the clip is then made from words alone.
+    var control = false
     /// What its copy was made from.
     var original: String?
 }
@@ -954,7 +958,8 @@ struct JobPhase: Equatable {
     static let order = ["prepare", "references", "score", "song", "speech",
                         "transcribe", "summarize", "separate", "clean",
                         "denoise", "enlarge", "regenerate", "decode",
-                        "sound", "restore", "interpolate", "finish"]
+                        "sound", "restore", "interpolate", "extract",
+                        "finish"]
 
     /// A phase's name, as the inspector lists how long each took -- a
     /// song's sound rendered and decoded, a clip's soundtrack.
@@ -976,6 +981,8 @@ struct JobPhase: Equatable {
         case "restore": String(localized: "Restoring detail")
         // A clip's frames made between its frames (DESIGN §4u).
         case "interpolate": String(localized: "Interpolating")
+        // A guide extracted -- a depth map, poses (DESIGN §4e Guides).
+        case "extract": String(localized: "Extracting")
         // A continuation's guide cleaned before its denoise (DESIGN §4e).
         case "clean": String(localized: "Cleaning the guide")
         // A clip regenerated (DESIGN §4q): its draft's latent enlarged,
@@ -1067,6 +1074,7 @@ struct JobPhase: Equatable {
                 : String(localized: "Making the soundtrack")
         case "restore": name = String(localized: "Restoring detail")
         case "interpolate": name = String(localized: "Interpolating frames")
+        case "extract": name = String(localized: "Extracting the guide")
         // A continuation's guide cleaned (DESIGN §4e): its frames decoded,
         // then each restored by an image edit -- counted a frame at a time.
         case "clean":
@@ -1216,6 +1224,10 @@ final class AppModel: TuningHost {
     var genViewer = ViewerState()
     /// Super Resolution's popover open, under the stage's one item.
     var genResolveOpen = false
+    /// Guide Extraction's popover open, under the stage's one picture or
+    /// clip, and the kind it opens on (DESIGN §4e Guides).
+    var genGuideOpen = false
+    var genGuideKind: GuideKind = .depth
     /// The Gen stage's CROP being set on its one picture or clip (the
     /// row's Crop), and its cut being made.
     var genCrop: GenCrop?
@@ -1604,7 +1616,11 @@ final class AppModel: TuningHost {
     /// The operations done to `a` itself (not to a layer of it): its
     /// menu's, in the core's order.
     func operations(for a: AssetDTO) -> [AssetOperationDTO] {
-        assetOperations.filter { !$0.onLayer && $0.take(a.kind) != nil }
+        // Edges: listed once an engine extracts them (a placeholder now).
+        assetOperations.filter {
+            !$0.onLayer && $0.take(a.kind) != nil
+                && ($0.name != "edges" || $0.take(a.kind)?.ready == true)
+        }
     }
 
     /// An ASSET OPERATION asked for (core run_asset_operation): what it
@@ -2967,12 +2983,39 @@ final class AppModel: TuningHost {
     /// The stage's words over a live preview: its step of the preview's
     /// own, and -- a refined clip's -- the refine's to come.
     var liveStepLabel: String {
-        let s = String(liveStep), n = String(liveSteps)
-        guard liveRefineSteps > 0 else {
+        Self.stepLabel(liveStep, of: liveSteps, refine: liveRefineSteps)
+    }
+
+    /// "Step 3 of 8"; a refined clip's "..., then 5 refine steps".
+    static func stepLabel(_ step: Int, of steps: Int,
+                          refine: Int) -> String {
+        let s = String(step), n = String(steps)
+        guard refine > 0 else {
             return String(localized: "Step \(s) of \(n)")
         }
-        let r = String(liveRefineSteps)
+        let r = String(refine)
         return String(localized: "Step \(s) of \(n), then \(r) refine steps")
+    }
+
+    /// The words over a task's live preview, as the editor's stage says
+    /// them over the one it watches -- by the asset it makes (Gen's tile
+    /// being made, each task its own): a regenerated clip's decoded draft
+    /// "Low resolution pass", a refine's "Refining · step 2 of 5", else
+    /// the preview's step; "" before any step.
+    func previewStepLabel(asset: String) -> String {
+        guard let job = tasks.first(where: {
+            $0.asset == asset || ($0.assets ?? []).contains(asset)
+        })?.job, let ctx = taskContexts[job] else { return "" }
+        if ctx.clip?.draft == true {
+            return String(localized: "Low resolution pass")
+        }
+        if let ph = jobs[job]?.phase, ph.phase == "refine", ph.steps > 0 {
+            let d = String(ph.step), n = String(ph.steps)
+            return String(localized: "Refining · step \(d) of \(n)")
+        }
+        guard ctx.steps > 0 else { return "" }
+        return Self.stepLabel(ctx.step, of: ctx.steps,
+                              refine: ctx.refineSteps)
     }
 
     var stage = ViewerState()
@@ -3354,6 +3397,7 @@ final class AppModel: TuningHost {
         // not (MiniMax H3 FL2VA's): its demo window's alone.
         if let t = tourModel { return t }
         if activeModality == .audio { return audioModel }
+        if controlItem != nil { return controlModel }
         if usesReferences { return videoReferenceModel }
         return willEdit ? editModel : imageModel
     }
@@ -3482,6 +3526,61 @@ final class AppModel: TuningHost {
                 .contains("reference-to-video") == false
     }
 
+    /// The model a clip FOLLOWING A CONTROL CLIP runs (catalog
+    /// `controlnet`: FL2VA's ControlNet): the one chosen, if it follows
+    /// one, else Auto's clip-from-words pick, if it does; "" for none.
+    var controlModel: String {
+        let id = modelChoice.isEmpty ? autoPick("generate", .video)
+                                     : modelChoice
+        let cn = catalog.first { $0.id == id }?.controlnet ?? ""
+        return cn.isEmpty ? "" : id
+    }
+
+    /// The row's clip marked CONTROL CLIP: the new clip follows it -- its
+    /// edges, depth or pose -- cut to the clip's length by the core, and
+    /// is made from the words alone. Nil where no model follows one.
+    var controlItem: PromptAttachment? {
+        guard activeModality == .video, !makesRefMod,
+              !controlModel.isEmpty else { return nil }
+        return promptAttachments.first { $0.control && $0.kind == "video" }
+    }
+
+    /// A row item's menu offers Control Clip: a clip, under Video, where
+    /// the model Start would run for it follows one.
+    func offersControl(_ item: PromptAttachment) -> Bool {
+        activeModality == .video && item.kind == "video" && !makesRefMod
+            && !controlModel.isEmpty
+    }
+
+    /// The clip marked -- or unmarked -- as the one the new clip follows:
+    /// one at a time, so marking it lets any other go.
+    func toggleControl(_ id: UUID) {
+        guard let i = promptAttachments.firstIndex(where: { $0.id == id }),
+              promptAttachments[i].kind == "video" else { return }
+        let on = !promptAttachments[i].control
+        withAnimation(Self.motion) {
+            for j in promptAttachments.indices {
+                promptAttachments[j].control = false
+            }
+            promptAttachments[i].control = on
+            if on {
+                promptAttachments[i].continues = false
+            }
+        }
+        // Custom offers its strength only beside one.
+        refreshTuning()
+        if on, promptAttachments.contains(where: {
+            $0.isMedia && $0.id != id
+        }) {
+            flash(String(localized: "A clip following a control clip is made from the words alone: the rest of the row is left out."), level: .info)
+        }
+    }
+
+    /// The control clip's length as it is cut: the clip's, in seconds.
+    var controlCutSeconds: Double {
+        Double(clipFrames) / max(1, clipFPS)
+    }
+
     /// The pictures a clip opens and ends on (FL2VA's keyframes): the
     /// one marked to edit -- or, with such a model chosen, the row's
     /// first picture not marked otherwise -- and, for a model that ends
@@ -3490,7 +3589,8 @@ final class AppModel: TuningHost {
     /// alone (L2VA, vpipe 4a4a1f3a). Nil when the clip is made from
     /// words or from references.
     var keyframes: (first: PromptAttachment?, last: PromptAttachment?)? {
-        guard activeModality == .video, !usesReferences, opensOnPicture
+        guard activeModality == .video, !usesReferences, opensOnPicture,
+              controlItem == nil
         else { return nil }
         let pics = promptAttachments.filter { $0.kind == "image" }
         let ends = runningModelInfo?.lastFrame == true
@@ -3543,7 +3643,7 @@ final class AppModel: TuningHost {
     /// The row's pictures FL2VA reads as references: those that are not
     /// its first or last frame, in the row's order.
     var besideReferences: [PromptAttachment] {
-        guard readsReferencesBeside else { return [] }
+        guard readsReferencesBeside, controlItem == nil else { return [] }
         let k = keyframes
         return promptAttachments.filter {
             $0.kind == "image" && $0.id != k?.first?.id
@@ -3557,7 +3657,8 @@ final class AppModel: TuningHost {
     /// continued through its end (it keeps that clip's).
     var audioGuideItem: PromptAttachment? {
         guard videoChoicePinned, runningModelInfo?.audioGuide == true,
-              guidedContinuation == nil else { return nil }
+              guidedContinuation == nil, controlItem == nil
+        else { return nil }
         return promptAttachments.first { $0.kind == "audio" }
     }
 
@@ -3624,6 +3725,10 @@ final class AppModel: TuningHost {
     /// model's keyframes -- or the clip it continues through its tail --
     /// the rest of its media.
     var unreadVideoMedia: [PromptAttachment] {
+        // Following a control clip: the words alone, beside it.
+        if let c = controlItem {
+            return promptAttachments.filter { $0.isMedia && $0.id != c.id }
+        }
         guard videoChoicePinned else { return [] }
         let k = keyframes
         let g = guidedContinuation
@@ -3643,7 +3748,8 @@ final class AppModel: TuningHost {
     /// are pinned over the new clip's first, which redo them; the clip
     /// is made at its size, the Length after them.
     var guidedContinuation: PromptAttachment? {
-        guard videoChoicePinned, runningModelInfo?.continuesThrough != nil
+        guard videoChoicePinned, runningModelInfo?.continuesThrough != nil,
+              controlItem == nil
         else { return nil }
         return promptAttachments.first { $0.continues && $0.kind == "video" }
     }
@@ -3665,7 +3771,7 @@ final class AppModel: TuningHost {
     /// model chosen that reads none never does.
     var usesReferences: Bool {
         guard activeModality == .video, !videoChoicePinned, !makesRefMod,
-              !promptAttachments.isEmpty,
+              !promptAttachments.isEmpty, controlItem == nil,
               !videoReferenceModel.isEmpty else { return false }
         let media = promptAttachments.filter(\.isMedia)
         // (The generate model's own ability, not opensOnPicture: that
@@ -5796,6 +5902,7 @@ final class AppModel: TuningHost {
                                preference: customBase.rawValue,
                                edit: tuningIsEdit,
                                continues: tuningContinues,
+                               controls: controlItem != nil,
                                overrides: kept?.json ?? [:])
         tuningInfo = info
         if let info, customTunings[tuningKey] == nil
@@ -5838,6 +5945,7 @@ final class AppModel: TuningHost {
                                      preference: customBase.rawValue,
                                      edit: tuningIsEdit,
                                      continues: tuningContinues,
+                               controls: controlItem != nil,
                                      overrides: json) else { return }
         tuningInfo = next
         customTunings[tuningKey] = next.tuning
@@ -5869,6 +5977,7 @@ final class AppModel: TuningHost {
                                        preference: p.rawValue,
                                        edit: tuningIsEdit,
                                        continues: tuningContinues,
+                               controls: controlItem != nil,
                                        overrides: [:]) else { return }
         var t = preset.tuning
         for var l in before?.loras ?? []
@@ -5881,7 +5990,8 @@ final class AppModel: TuningHost {
         }
         let info = core.tuning(model: runningModel, preference: p.rawValue,
                                edit: tuningIsEdit,
-                               continues: tuningContinues, overrides: t.json)
+                               continues: tuningContinues,
+                               controls: controlItem != nil, overrides: t.json)
             ?? preset
         tuningInfo = info
         customTunings[tuningKey] = info.tuning
@@ -5916,6 +6026,7 @@ final class AppModel: TuningHost {
             ("hyperflow", String(localized: "HyperFlow")),
             ("pika_flex", String(localized: "Pika H3 Flex")),
             ("pi_h3", String(localized: "pi-H3")),
+            ("ultraframe", String(localized: "UltraFrame")),
             ("hyperflow_flash", String(localized: "HyperFlow H3 Flash")),
             ("taomate", String(localized: "TaoMate")),
             ("taomate_lora", String(localized: "LoRA only")),
@@ -7962,6 +8073,16 @@ final class AppModel: TuningHost {
             if let l = k.last { req["last"] = assetId(of: l) }
             req["inline"] = inlineAssets
         }
+        // FOLLOWING A CONTROL CLIP (FL2VA's ControlNet): the clip, cut to
+        // the clip's length by the core; the words alone beside it.
+        if let c = controlItem {
+            guard let id = assetId(of: c) else {
+                flash(String(localized: "Still importing \(c.url.lastPathComponent)…"), level: .warning)
+                return
+            }
+            req["control"] = id
+            if modelChoice.isEmpty { req["model"] = controlModel }
+        }
         // FL2VA reads the rest of its pictures as references (Ref2VA-
         // like), and makes the clip to the row's sound.
         if !usesReferences {
@@ -7980,7 +8101,9 @@ final class AppModel: TuningHost {
         // A chosen model reads its keyframes only: the rest is said --
         // but a picture the person said is no keyframe.
         let unread = unreadVideoMedia.filter { $0.keyframe != .neither }
-        if let skipped = unread.first {
+        if controlItem != nil, !unread.isEmpty {
+            flash(String(localized: "A clip following a control clip is made from the words alone: \(String(unread.count)) items of the row are left out."), level: .warning)
+        } else if let skipped = unread.first {
             let name = modelName(imageModel)
             flash(unread.count == 1
                 ? String(localized: "\(name) does not read \(skipped.url.lastPathComponent): it is left out.")
@@ -11082,8 +11205,9 @@ final class AppModel: TuningHost {
         if c.isComposition, let n = c.length { return c.timeline ?? n }
         // A sound's, in milliseconds: the units its marks count in.
         if stageIsAudio {
-            return c.info?.seconds.map {
-                Int(($0 * stageFrameRate.fps).rounded())
+            return c.info?.seconds.flatMap {
+                let n = ($0 * stageFrameRate.fps).rounded()
+                return n.isFinite && abs(n) < 1e15 ? Int(n) : nil
             }
         }
         return c.timeline ?? c.info?.frames
@@ -11097,8 +11221,10 @@ final class AppModel: TuningHost {
                   .flatMap({ source(of: $0) }) else { return stageClipLength }
         if let n = src.length, src.isComposition { return n }
         // A clip's, counted over its picture.
-        return runSeconds(of: src, asSound: stageIsAudio)
-            .map { Int(($0 * trimRate.fps).rounded()) }
+        guard let secs = runSeconds(of: src, asSound: stageIsAudio)
+        else { return nil }
+        let n = (secs * trimRate.fps).rounded()
+        return n.isFinite && abs(n) < 1e15 ? Int(n) : nil
     }
 
     /// The Trim panel's transport: play at 1× forward or backward, pause,
@@ -11160,11 +11286,23 @@ final class AppModel: TuningHost {
     }
 
     /// The frames the marks keep, when either is set.
+    /// Unknown without a mark-out while the source's length is (the
+    /// stage between two clips): it counted from Int.max, which a
+    /// mark-in at 0 took past the end -- a trap, Valtz 40.
     var trimmedFrames: Int? {
         guard !trim.isIdentity else { return nil }
-        let last = sourceLength.map { $0 - 1 } ?? Int.max
-        let n = min(trim.markOut ?? last, last) - (trim.markIn ?? 0) + 1
-        return n > 0 && n < Int.max / 2 ? n : nil
+        let first = max(0, trim.markIn ?? 0)
+        let length = sourceLength
+        let last: Int
+        switch (trim.markOut, length) {
+        case let (o?, n?): last = min(o, n - 1)
+        case let (o?, nil): last = o
+        case let (nil, n?): last = n - 1
+        case (nil, nil): return nil
+        }
+        guard last >= first else { return nil }
+        let (n, over) = (last - first).addingReportingOverflow(1)
+        return over ? nil : n
     }
 
     /// "48 frames · 2.0 s"; a sound's "12.345 s".
@@ -13082,6 +13220,9 @@ final class AppModel: TuningHost {
         case "bookmarks.attach": String(localized: "Attach Bookmarks")
         case "upscale": String(localized: "Render Upscaled")
         case "interpolate": String(localized: "Render Interpolated")
+        case "depth": String(localized: "Extract Depth")
+        case "pose": String(localized: "Extract Pose")
+        case "edges": String(localized: "Extract Edges")
         case "layer.group": String(localized: "Group Layers")
         case "layer.ungroup": String(localized: "Ungroup Layers")
         case "layer.folder-rename": String(localized: "Rename Layer Folder")

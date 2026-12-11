@@ -67,6 +67,7 @@ extension AppModel {
         let rate = genFrameRate
         let n = max(1, Int((genPlayback.duration * rate.fps).rounded()))
         genResolveOpen = false
+        genGuideOpen = false
         genCrop = nil
         withAnimation(Self.motion) {
             genTrim = GenTrim(asset: a.id, kind: a.kind, rate: rate,

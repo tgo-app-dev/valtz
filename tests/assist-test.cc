@@ -10,6 +10,7 @@
 #include "valtz/assist/segments.h"
 #include "valtz/assist/transcript.h"
 #include "valtz/assist/video-summary.h"
+#include "valtz/assist/vidu.h"
 #include "valtz/base/text.h"
 #include "valtz/models/catalog.h"
 
@@ -263,6 +264,80 @@ TEST(assist, flux3_klein_is_written_a_caption)
       "\"title\": \"Night\"}");
   REQUIRE_OK(r);
   CHECK(r->title == "Night");
+}
+
+// IDEOGRAM 4.6's prompt writer (skills/ideogram46-t2i.md, after
+// Ideogram's prompting guide): prose, or its JSON caption given back as
+// an object -- the prompt that object's text, streamed as it is written.
+TEST(assist, ideogram46_is_written_prose_or_a_json_caption)
+{
+  const std::string_view t2i = rewrite_prompt("ideogram46-t2i");
+  CHECK(t2i.find("\"high_level_description\"") != std::string_view::npos);
+  CHECK(t2i.find("[y_min, x_min, y_max, x_max]") != std::string_view::npos);
+  CHECK(t2i.find("WORDS IN THE PICTURE") != std::string_view::npos);
+  auto cat = models::Catalog::builtin();
+  REQUIRE_OK(cat);
+  const auto* m = cat->find("ideogram46-dev");
+  REQUIRE(m);
+  const Json en = jget(m->prompting, "enhance", Json::object());
+  CHECK(jget<std::string>(en, "generate", "") == "ideogram46-t2i");
+  CHECK(jget<std::string>(en, "edit", "") == "ideogram46-edit");
+  const std::string_view ed = rewrite_prompt("ideogram46-edit");
+  CHECK(ed.find("\"instruction_caption\"") != std::string_view::npos);
+  CHECK(ed.find("\"image 1\", \"image 2\"") != std::string_view::npos);
+  // An edit's instruction caption comes back as written.
+  auto ic = parse_enhance_reply(
+      "{\"json_prompt\": {\"instruction_caption\": "
+      "{\"high_level_instruction\": \"The same photo as image 1.\", "
+      "\"content_change_instructions\": [], "
+      "\"content_that_stay_the_same\": [], "
+      "\"style_change_instructions\": [], "
+      "\"style_that_stay_the_same\": []}}, \"title\": \"Sharper\"}");
+  REQUIRE_OK(ic);
+  CHECK(ic->prompt.find("\"instruction_caption\"") != std::string::npos);
+  // A title written inside the caption (a small helper's slip) is lifted
+  // out of it.
+  auto nested = parse_enhance_reply(
+      "{\"json_prompt\": {\"instruction_caption\": "
+      "{\"high_level_instruction\": \"x\"}, \"title\": \"Inside\"}}");
+  REQUIRE_OK(nested);
+  CHECK(nested->title == "Inside");
+  CHECK(nested->prompt.find("Inside") == std::string::npos);
+  CHECK(ic->prompt.find("high_level_instruction") <
+        ic->prompt.find("content_change_instructions"));
+  auto prose = parse_enhance_reply(
+      "{\"prompt\": \"A watercolor painting of a fox.\", "
+      "\"title\": \"Fox\"}");
+  REQUIRE_OK(prose);
+  CHECK(prose->prompt == "A watercolor painting of a fox.");
+  const std::string reply =
+      "{\"json_prompt\": {\"high_level_description\": \"A jazz poster.\", "
+      "\"compositional_deconstruction\": {\"background\": \"navy\", "
+      "\"elements\": [{\"type\": \"text\", \"text\": \"BLUE NOTE\", "
+      "\"desc\": \"bold condensed sans-serif\", "
+      "\"bbox\": [80, 100, 250, 900]}]}}, \"title\": \"Jazz Night\"}";
+  auto r = parse_enhance_reply(reply);
+  REQUIRE_OK(r);
+  CHECK(r->title == "Jazz Night");
+  const Json back = Json::parse(r->prompt, nullptr, false);
+  CHECK(jget<std::string>(back, "high_level_description", "") ==
+        "A jazz poster.");
+  // In the writer's order, laid out.
+  CHECK(r->prompt.find("high_level_description") <
+        r->prompt.find("compositional_deconstruction"));
+  CHECK(r->prompt.find('\n') != std::string::npos);
+  // A misspelt required block is put right.
+  std::string slip = reply;
+  slip.replace(slip.find("deconstruction"), 14, "decomposition");
+  auto fixed = parse_enhance_reply(slip);
+  REQUIRE_OK(fixed);
+  CHECK(fixed->prompt.find("\"compositional_deconstruction\"") !=
+        std::string::npos);
+  // Streamed: the caption so far, then whole.
+  const std::string part = partial_enhance_reply(reply.substr(0, 60));
+  CHECK(part.starts_with("{\"high_level_description\""));
+  CHECK(partial_enhance_reply(reply).find("BLUE NOTE") !=
+        std::string::npos);
 }
 
 // MOSS-IMAGE's prompt (assist/moss-image.h): a draft as its makers'
@@ -1777,4 +1852,67 @@ TEST(assist, a_reply_with_a_key_folded_into_a_value_is_mended)
   auto k = extract_json_object("text {\"a\": \"b: c\", \"n\": 1} more");
   REQUIRE_OK(k);
   CHECK((*k)["a"] == "b: c");
+}
+
+// VIDU S3's skills (assist/vidu.h): the helper told the clip's length,
+// which picture is which label and how to reply -- one segment up to
+// six seconds, a timeline past them -- and its reply read as the prompt
+// itself: a timeline checked and written an entry a line, sections from
+// their first heading, a fence or a preamble dropped; neither refused.
+// What Start makes of either is the words as written.
+TEST(assist, a_vidu_prompt_is_written_by_its_makers_skill)
+{
+  ViduBrief b;
+  b.avatar = true;
+  b.seconds = 3;
+  b.first_shown = true;
+  b.references = 2;
+  b.request = "She waves, then puts on <the hat>.";
+  const std::string one = vidu_request("SKILL TEXT\n", b);
+  CHECK(one.find("SKILL TEXT\n\n=== This request ===") !=
+        std::string::npos);
+  CHECK(one.find("<Image1> (picture 2 shown), <Image2> (picture 3 "
+                 "shown).") != std::string::npos);
+  CHECK(one.find("ONE segment of 3 seconds") != std::string::npos);
+  CHECK(one.find("no one to ask") != std::string::npos);
+  CHECK(one.ends_with("She waves, then puts on <the hat>.\n"));
+  CHECK(vidu_one_segment(5.5));
+  CHECK(!vidu_one_segment(6));
+  b.seconds = 11.5;
+  b.references = 0;
+  const std::string tl = vidu_request("S", b);
+  CHECK(tl.find("JSON timeline ONLY") != std::string::npos);
+  CHECK(tl.find("from 0 to 11.5") != std::string::npos);
+  CHECK(tl.find("I2V, None") != std::string::npos);
+  b.avatar = false;
+  b.seconds = 4;
+  b.references = 1;
+  const std::string ed = vidu_request("S", b);
+  CHECK(ed.find("Vidu S3 Editing") != std::string::npos);
+  CHECK(ed.find("<Video1> is the source clip; the first picture shown")
+        != std::string::npos);
+  CHECK(ed.find("<Image1> (picture 2 shown).") != std::string::npos);
+  CHECK(ed.find("six sections") != std::string::npos);
+
+  const std::string sections =
+      "# Multimodal Input Description\nNone\n\n# Visual Style\nWarm.";
+  auto a = vidu_prompt("Here it is:\n\n" + sections + "\n", true);
+  REQUIRE_OK(a);
+  CHECK(*a == sections);
+  auto f = vidu_prompt("```markdown\n" + sections + "\n```", false);
+  REQUIRE_OK(f);
+  CHECK(*f == sections);
+  auto t = vidu_prompt(
+      "```json\n[{\"time_range\": [0, 4], \"prompt\": \"# Multimodal "
+      "Input Description\\nNone \"}, {\"time_range\": [4.0, 7.5], "
+      "\"prompt\": \"# B\"}]\n```", true);
+  REQUIRE_OK(t);
+  CHECK(*t == "[\n{\"prompt\":\"# Multimodal Input Description\\nNone\","
+              "\"time_range\":[0.0,4.0]},\n{\"prompt\":\"# B\","
+              "\"time_range\":[4.0,7.5]}\n]");
+  CHECK(prompt_words(*t) == *t);
+  CHECK(prompt_words(sections) == sections);
+  CHECK(!vidu_prompt(R"([{"time_range": [4, 2], "prompt": "x"}])", true)
+             .ok());
+  CHECK(!vidu_prompt("A fox in snow.", true).ok());
 }

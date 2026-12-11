@@ -63,7 +63,26 @@ constexpr std::array<AssetOpTake, 2> kBeats = {{
 }};
 constexpr std::array<std::string_view, 1> kBeatTimes = {"beats"};
 
-constexpr std::array<AssetOperation, 7> kOperations = {{
+// GUIDES (§4e): a picture's or a clip's depth, its people's poses -- what
+// a ControlNet follows -- and, reserved for an engine that has it, its
+// edges (no model: an engine op alone).
+constexpr std::array<AssetOpTake, 2> kDepth = {{
+  {AssetKind::Image, engine::kOpEstimateDepth, Capability::EstimateDepth},
+  {AssetKind::Video, engine::kOpEstimateDepth, Capability::EstimateDepth},
+}};
+constexpr std::array<std::string_view, 1> kDepthMade = {"depth"};
+constexpr std::array<AssetOpTake, 2> kPose = {{
+  {AssetKind::Image, engine::kOpEstimatePose, Capability::EstimatePose},
+  {AssetKind::Video, engine::kOpEstimatePose, Capability::EstimatePose},
+}};
+constexpr std::array<std::string_view, 1> kPoseMade = {"pose"};
+constexpr std::array<AssetOpTake, 2> kEdges = {{
+  {AssetKind::Image, engine::kOpExtractEdges, std::nullopt},
+  {AssetKind::Video, engine::kOpExtractEdges, std::nullopt},
+}};
+constexpr std::array<std::string_view, 1> kEdgesMade = {"edges"};
+
+constexpr std::array<AssetOperation, 10> kOperations = {{
   {"transcribe", "Transcribe", kTranscribe, false, kTranscript},
   {"summarize", "Summarize Video", kSummarize, false, kSummary},
   {"separate", "Separate Vocals and Accompaniment", kSeparate, false,
@@ -74,6 +93,9 @@ constexpr std::array<AssetOperation, 7> kOperations = {{
   {"upscale", "Render Upscaled", kUpscale, true, kUpscaled},
   {"interpolate", "Render Interpolated", kInterpolate, true,
    kInterpolated},
+  {"depth", "Extract Depth", kDepth, false, kDepthMade},
+  {"pose", "Extract Pose", kPose, false, kPoseMade},
+  {"edges", "Extract Edges", kEdges, false, kEdgesMade},
 }};
 
 }

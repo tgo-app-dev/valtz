@@ -343,6 +343,7 @@ usage()
       "        [--tune k=v,...]\n"
       "        [--ref <file|asset-id> [--whole|--latents-only]]...\n"
       "        [--continue <clip>] [--audio-guide <sound>]\n"
+      "        [--control <clip>]  (followed: FL2VA's ControlNet)\n"
       "        [--tail-seconds s] [--latents | --clean] [--through]\n"
       "        [--song-sound]\n"
       "        [--keep-latents] [--regenerate | --no-regenerate]\n"
@@ -485,6 +486,19 @@ usage()
       "         vocals -- best -- or a whole song split into its lead\n"
       "         vocals and its backing vocals, the accompaniment with the\n"
       "         backing: two sounds made from it, their files printed)\n"
+      "  depth <project.valtz> <picture|clip-id> [--model ID]\n"
+      "         [--option look=gray|color,short_side=768,video_mode=\n"
+      "         buffered|unbuffered,window=16]  (a GUIDE: its depth by\n"
+      "         Depth Pro 2, grey -- near light, far dark -- as a depth\n"
+      "         ControlNet reads it: a picture or clip made from it)\n"
+      "  pose <project.valtz> <picture|clip-id> [--model ID]\n"
+      "         [--option style=openpose|skeleton,body=,hands=,face=,feet=,\n"
+      "         flip_test=,confidence=0.3,keypoint_score=0.3,line_scale=1,\n"
+      "         over=black|picture,short_side=768]  (a GUIDE: its\n"
+      "         people's poses -- YOLOX finds them, Sapiens or RTMW poses\n"
+      "         them -- drawn as DWPose draws them, on black)\n"
+      "  edges <project.valtz> <picture|clip-id>  (reserved: refused until\n"
+      "         an engine extracts them)\n"
       "  beats <project.valtz> <sound|clip-id>  (its beats found -- vpipe's\n"
       "         beat-track, librosa's tracker, no model -- a text asset\n"
       "         of them, printed, ATTACHED to it: its timelines' layers\n"
@@ -1450,6 +1464,19 @@ follow(Controller& c, JobId job, std::string* made = nullptr)
       std::fprintf(stderr, "  preview step %d/%d (%s)\n",
                    jget(ev.data, "step", 0), jget(ev.data, "steps", 0),
                    shape.c_str());
+      // Dev aid: VALTZ_PREVIEW_OUT=<file> keeps the latest step's preview
+      // as it came -- [F, 3, H, W] (or [3, H, W]) u8 -- to look at.
+      if (const char* out = std::getenv("VALTZ_PREVIEW_OUT");
+          out && *out && ev.tensor && ev.tensor->data) {
+        std::size_t n = ev.tensor->element_size();
+        for (auto d : ev.tensor->shape) {
+          n *= static_cast<std::size_t>(d);
+        }
+        if (FILE* f = std::fopen(out, "wb")) {
+          std::fwrite(ev.tensor->data, 1, n, f);
+          std::fclose(f);
+        }
+      }
       continue;
     }
     std::cout << ev.to_json() << "\n";
@@ -5913,6 +5940,31 @@ main(int argc, char** argv)
         req.options["prompt"] = args[++i];
       } else if (args[i] == "--fps") {
         req.options["fps"] = std::atof(args[++i].c_str());
+      } else if (args[i] == "--option") {
+        // key=value[,key=value...]: a number, true / false, else words
+        // (a guide's look, style, short side ...).
+        std::string all = args[++i];
+        for (std::size_t at = 0; at <= all.size();) {
+          const std::size_t end = std::min(all.find(',', at), all.size());
+          const std::string kv = all.substr(at, end - at);
+          at = end + 1;
+          const auto eq = kv.find('=');
+          if (eq == std::string::npos) {
+            continue;
+          }
+          const std::string k = kv.substr(0, eq), v = kv.substr(eq + 1);
+          char* rest = nullptr;
+          const double d = std::strtod(v.c_str(), &rest);
+          if (v == "true" || v == "false") {
+            req.options[k] = v == "true";
+          } else if (!v.empty() && rest && *rest == '\0') {
+            req.options[k] = v.find('.') == std::string::npos
+                                 ? Json(std::atoll(v.c_str()))
+                                 : Json(d);
+          } else {
+            req.options[k] = v;
+          }
+        }
       }
     }
     auto made = c.run_asset_operation(std::move(req));
@@ -6645,7 +6697,8 @@ main(int argc, char** argv)
                  a == "--vae" || a == "--dial") {
         lora_arg(req.tuning, a, next());
       } else if (a == "--first" || a == "--last" || a == "--ref" ||
-                 a == "--continue" || a == "--audio-guide") {
+                 a == "--continue" || a == "--audio-guide" ||
+                 a == "--control") {
         auto r = reference_asset(c, *pid, next());
         if (!r.ok()) {
           return fail(r.error());
@@ -6659,6 +6712,9 @@ main(int argc, char** argv)
         } else if (a == "--audio-guide") {
           // The sound the clip is made to (FL2VA): lips follow a voice.
           req.audio_guide = *r;
+        } else if (a == "--control") {
+          // The clip it follows (FL2VA's ControlNet): cut to its length.
+          req.control = *r;
         } else {
           req.continue_from = *r;
         }

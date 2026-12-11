@@ -19,6 +19,8 @@ extern const char kQwenImageT2iSkill[];
 extern const char kQwenImageEditSkill[];
 extern const char kFlux3KleinT2iSkill[];
 extern const char kFlux3KleinEditSkill[];
+extern const char kIdeogram46T2iSkill[];
+extern const char kIdeogram46EditSkill[];
 extern const char kMinimaxH3ImageT2iSkill[];
 extern const char kMinimaxH3ImageEditSkill[];
 extern const char kYue2SongSkill[];
@@ -71,6 +73,12 @@ rewrite_prompt(std::string_view name)
   }
   if (name == "flux3-klein-edit") {
     return resources::kFlux3KleinEditSkill;
+  }
+  if (name == "ideogram46-t2i") {
+    return resources::kIdeogram46T2iSkill;
+  }
+  if (name == "ideogram46-edit") {
+    return resources::kIdeogram46EditSkill;
   }
   if (name == "minimax-h3-image-t2i") {
     return resources::kMinimaxH3ImageT2iSkill;

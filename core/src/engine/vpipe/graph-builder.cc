@@ -555,7 +555,21 @@ picture_doc(const ContentHash& hash, const RefFeed& f, const Json& fit)
           {"fed", Json::array({f.size.width, f.size.height})},
           {"channels", f.channels},
           {"linear", f.linear},
+          {"presized", Json::array({f.presized.width, f.presized.height})},
           {"fit", fit}};
+}
+
+// A base resized to the size an edit is asked for (RefFeed::presized):
+// filled, centred and cut, as a base is fitted to the output's frame.
+void
+add_presize(Json& stages, const RefFeed& f)
+{
+  stages.push_back(stage(f.stage + "-size", "image-resample",
+                         Json::array({port(f.stage)}),
+                         {{"width", f.presized.width},
+                          {"height", f.presized.height},
+                          {"fit", "crop"},
+                          {"algorithm", "lanczos"}}));
 }
 
 // A family config beat as an encoder reads it: the live preview's keys
@@ -916,6 +930,8 @@ build_image(const JobSpec& job, const std::vector<RefImage>& refs,
   const bool has_base = edit && refs[0].base;
   int width = jget(job.params, "width", 0);
   int height = jget(job.params, "height", 0);
+  const int asked_w = width;
+  const int asked_h = height;
   if (width <= 0 || height <= 0) {
     const int dw = jget(defaults, "width", 1024);
     const int dh = jget(defaults, "height", 1024);
@@ -995,12 +1011,26 @@ build_image(const JobSpec& job, const std::vector<RefImage>& refs,
     // area, each side cut down to the grid, centred).
     const bool crop_grid =
         jget<std::string>(ed, "reference_fit", "pad") == "crop_to_grid";
+    // Or as Ideogram's pipeline fits each picture to edit
+    // ("shrink_to_grid"): scaled DOWN (never up) under the area, its sides
+    // FLOORED to the grid (`reference_grid`), by the reference's own
+    // resampler (`reference_algorithm`: Pillow's bicubic) -- a base too:
+    // the picture made at its size (`size_from_first`).
+    const bool shrink_grid =
+        jget<std::string>(ed, "reference_fit", "pad") == "shrink_to_grid";
+    const int ref_grid = std::max(1, jget(ed, "reference_grid", align));
     // The base's area at most (catalog `base_area`: FLUX.3's 4 MP, as
     // BFL fits one): a reference is tokens beside the picture made, and
     // a 4096-pixel square made from a base its size doubles a sequence
     // whose attention grows with its square. Without one, the base is
     // fitted at the output's own size.
     const double base_area = jget(ed, "base_area", 0.0);
+    // A base edited at its own size (`size_from_first`) asked for another
+    // (beyond the grid's rounding) is RESIZED to it first: filled,
+    // centred, cut -- as a base is fitted to the output's frame for the
+    // other models -- so the edit is made, returned to and snapped back
+    // at the size asked. The pictures after it are read as ever.
+    const bool size_from_first = jget(ed, "size_from_first", false);
     for (std::size_t i = 0; i < nref; ++i) {
       const auto& r = refs[i];
       RefFeed f;
@@ -1019,8 +1049,29 @@ build_image(const JobSpec& job, const std::vector<RefImage>& refs,
       f.channels = 3;
       const double own = static_cast<double>(pic.width) * pic.height;
       f.size = own > kMaxFeedArea ? fit_area(pic, kMaxFeedArea, 1) : pic;
+      if (f.base && size_from_first && asked_w > 0 && asked_h > 0) {
+        const int slack = std::max(ref_grid, align);
+        if (std::abs(asked_w - pic.width) >= slack ||
+            std::abs(asked_h - pic.height) >= slack) {
+          f.presized = {width, height};
+        }
+      }
+      // What the grid fit reads: the picture, or its resize.
+      const media::PixelSize in =
+          f.presized.width > 0 ? f.presized : f.size;
       Json fit;
-      if (f.base) {
+      if (shrink_grid) {
+        const double area = static_cast<double>(in.width) * in.height;
+        const double k = area > budget ? std::sqrt(budget / area) : 1.0;
+        const int nw = std::max(ref_grid, static_cast<int>(in.width * k));
+        const int nh = std::max(ref_grid, static_cast<int>(in.height * k));
+        f.fitted = {nw / ref_grid * ref_grid, nh / ref_grid * ref_grid};
+        fit = {{"fit", "shrink_to_grid"},
+               {"max_pixels", static_cast<std::int64_t>(budget)},
+               {"grid", ref_grid},
+               {"algorithm",
+                jget<std::string>(ed, "reference_algorithm", "bicubic")}};
+      } else if (f.base) {
         // The base becomes the output's frame: fill it, centre-crop the
         // (alignment-sized) difference -- at the output's shape, under
         // the model's base area where it has one.
@@ -1071,6 +1122,33 @@ build_image(const JobSpec& job, const std::vector<RefImage>& refs,
   const bool ref_to_cond = edit && jget(ed, "reference_to_conditioner",
                                         false);
   const bool have_refs = !feeds.empty();
+  // A base EDITED AT ITS OWN SIZE (catalog `size_from_first`: Ideogram
+  // 4.6's) -- the picture, or its resize to the size asked (`presized`):
+  // generate-image left unsized makes it at the fitted base's size and
+  // vae-decode resizes it back to the size it came in at. Then
+  // (`snapback`) every pixel the edit left alone is put back from that
+  // picture: vpipe's diff-snapback, the reference pipeline's own last
+  // step.
+  const bool own_size = have_refs && feeds[0].base &&
+                        jget(ed, "size_from_first", false);
+  // Custom's Keep Unchanged Pixels off (catalog option `snapback`): not
+  // snapped back -- a restore, slight everywhere, reads as unchanged and
+  // would be undone.
+  const bool keep_pixels =
+      jget(jget(job.params, "tuning", Json::object()), "snapback", true);
+  const Json snapback = own_size && keep_pixels ? jget(ed, "snapback", Json())
+                                                : Json();
+  // The picture the edit is made from, as snapback restores it.
+  const std::string base_pic =
+      have_refs && feeds[0].presized.width > 0 ? feeds[0].stage + "-size"
+      : have_refs                              ? feeds[0].stage
+                                               : std::string();
+  if (own_size) {
+    const auto& b = feeds[0].presized.width > 0 ? feeds[0].presized
+                                                : feeds[0].size;
+    width = b.width;
+    height = b.height;
+  }
 
   // The family's config source carries the preview keys.
   std::string cfg_stage = jget<std::string>(vp, "config_stage", "");
@@ -1183,12 +1261,26 @@ build_image(const JobSpec& job, const std::vector<RefImage>& refs,
       const auto& f = feeds[i];
       stages.push_back(stage(f.stage, ex::kSourceType, Json::array(),
                              Json::object()));
+      std::string from = f.stage;
+      if (f.presized.width > 0) {
+        add_presize(stages, f);
+        from = f.stage + "-size";
+      }
       stages.push_back(stage(f.stage + "-fit", "image-resample",
-                             Json::array({port(f.stage)}), fits[i]));
+                             Json::array({port(from)}), fits[i]));
       items.push_back(port(f.stage + "-fit"));
     }
     stages.push_back(stage(kRefList, "tensor-list", items, Json::object()));
     g.references = feeds;
+  } else if (snapback.is_object()) {
+    // Its encodings kept, the picture is still read: snapback restores
+    // from it.
+    stages.push_back(stage(feeds[0].stage, ex::kSourceType, Json::array(),
+                           Json::object()));
+    if (feeds[0].presized.width > 0) {
+      add_presize(stages, feeds[0]);
+    }
+    g.references = {feeds[0]};
   }
   // The latents: vae-encode's (0 image, unwired; 1 model; 2 images, the
   // list; its oport 1 the latents list) -- tapped -- or kept.
@@ -1299,8 +1391,12 @@ build_image(const JobSpec& job, const std::vector<RefImage>& refs,
       gen_in.push_back(latents);
     }
   }
-  Json gen_cfg = {{"height", height}, {"width", width}, {"steps", steps},
-                  {"seed", seed}, {"keep_loaded", keep_models_s(job)}};
+  Json gen_cfg = {{"steps", steps}, {"seed", seed},
+                  {"keep_loaded", keep_models_s(job)}};
+  if (!own_size) {
+    gen_cfg["height"] = height;
+    gen_cfg["width"] = width;
+  }
   // A BATCH: its pictures stepped together (one mosaic previewing them,
   // any stopped by the stage's stop_images), picture b at the seed + b.
   const int batch = std::clamp(jget(job.params, "batch_size", 1), 1, 64);
@@ -1365,10 +1461,18 @@ build_image(const JobSpec& job, const std::vector<RefImage>& refs,
                                           {"keep_loaded", keep_models_s(job)}},
                                          codec_accel_of(job)),
                                   job)));
+  std::string picture = "vae-decode";
+  if (snapback.is_object()) {
+    stages.push_back(stage("snapback", "diff-snapback",
+                           Json::array({port("vae-decode"),
+                                        port(base_pic)}),
+                           snapback));
+    picture = "snapback";
+  }
   // save-image: 0 the image, 1 metadata -- the base's EXIF, carried to
   // the result. Software names Valtz and its build, with vpipe's own line
   // in brackets (base/version.h).
-  Json save_in = Json::array({port("vae-decode")});
+  Json save_in = Json::array({port(picture)});
   for (const auto& f : feeds) {
     if (f.base) {
       g.exif_from = f.path;
@@ -1726,7 +1830,8 @@ Result<BuiltGraph>
 build_video(const JobSpec& job, const std::optional<RefImage>& first,
             const std::vector<RefMedia>& refs,
             const std::optional<RefImage>& last,
-            const EncodingCache* cache, const GuideMedia* guide)
+            const EncodingCache* cache, const GuideMedia* guide,
+            const ControlMedia* control)
 {
   const Json vp = jget(job.model.engine, "vpipe", Json::object());
   std::string cfg_stage = jget<std::string>(vp, "config_stage", "");
@@ -1780,6 +1885,26 @@ build_video(const JobSpec& job, const std::optional<RefImage>& first,
     return make_error(Code::InvalidArgument,
                       "a draft regenerated needs its latent upscaler");
   }
+  // DWD UltraFrame (Ref2VA's, catalog `ultraframe`; vpipe 483e1b2a): the
+  // clip made in TWO STAGES under its adapter -- this generate-video the
+  // DRAFT, at `draft_scale` of the size, its latent enlarged by the LMS
+  // upscaler and REFINED at the size by a second, its soundtrack carried
+  // (ultraframe_stages) -- decoded by the adapter's pixel head.
+  const Json uf_spec = jget(vp, "ultraframe", Json());
+  const Json tuned = jget(job.params, "tuning", Json::object());
+  const bool ultra = uf_spec.is_object() &&
+                     jget(tuned, "ultraframe", false);
+  if (ultra && (regen || job.model.latent_upscaler.empty())) {
+    return make_error(Code::InvalidArgument,
+                      regen ? "DWD UltraFrame is a draft and a refine of "
+                              "its own: no refiner after it"
+                            : "DWD UltraFrame needs its latent upscaler");
+  }
+  if (ultra && (first || last || guide)) {
+    return make_error(Code::InvalidArgument,
+                      "DWD UltraFrame makes a clip from words or "
+                      "references here");
+  }
   // Keyframes and a guide BESIDE references (param
   // "keyframes_with_references", vpipe's minimax-h3-keyframes-with-
   // references/1): FL2VA reading references as Ref2VA does, a picture
@@ -1790,6 +1915,19 @@ build_video(const JobSpec& job, const std::optional<RefImage>& first,
       (first || (!refs.empty() && !beside_refs))) {
     return make_error(Code::InvalidArgument,
                       "a clip guided through a tail opens on nothing else");
+  }
+  // A control clip from words alone: vpipe runs a request carrying
+  // keyframes, references or a guide WITHOUT the condition (the release
+  // trained on text to video), so such a graph is refused here.
+  if (control && (control->clip.empty() || job.model.controlnet.empty())) {
+    return make_error(Code::InvalidArgument,
+                      "a clip following a control clip needs the clip "
+                      "and the ControlNet's file");
+  }
+  if (control && (first || last || guide || !refs.empty() || ultra)) {
+    return make_error(Code::InvalidArgument,
+                      "a clip following a control clip is made from "
+                      "words alone");
   }
   if (guide && guide->sound_only && !refs.empty() && !beside_refs) {
     return make_error(Code::InvalidArgument,
@@ -1819,12 +1957,21 @@ build_video(const JobSpec& job, const std::optional<RefImage>& first,
     return ceil_to(static_cast<int>(std::lround((along_w ? w : h) * s)),
                    align);
   };
+  // UltraFrame's draft: the clip's shape at `draft_scale` (the release's
+  // 768 x 1344 for 1440 x 2560), on the grid.
+  const double uf_scale = jget(uf_spec, "draft_scale", 0.5333333);
+  const auto uf_draft = [&](int side) {
+    return std::max(align, static_cast<int>(std::lround(
+                               side * uf_scale / align)) * align);
+  };
   // The size the model makes: the draft's, the preview refined, or the
   // clip's.
   const int gen_w = regen ? ceil_to(jget(draft, "width", width), align)
+                    : ultra ? uf_draft(width)
                     : refined ? preview_of(width, height, true)
                               : width;
   const int gen_h = regen ? ceil_to(jget(draft, "height", height), align)
+                    : ultra ? uf_draft(height)
                     : refined ? preview_of(width, height, false)
                               : height;
   // The clip as written: a refined one at the refine's size and rate.
@@ -1946,6 +2093,15 @@ build_video(const JobSpec& job, const std::optional<RefImage>& first,
   if (negative) {
     cache = nullptr;
   }
+  // UltraFrame reads its references twice -- the draft's at the draft's
+  // area, the refine's up to a short edge (`refine_short_edge`) -- so
+  // nothing of them is kept: one encoding would stand for two.
+  if (ultra && !refs.empty()) {
+    cache = nullptr;
+  }
+  // The refine's conditioning and reference rows (UltraFrame): the
+  // draft's, unless the references are read again at its size.
+  Json refine_cond, refine_ref_video, refine_ref_audio;
   if (refs.empty() && !prompt_only) {
     // The prompt encoder (Qwen3-VL-32B for H3) streams, and is dropped
     // before the denoise: the two never share the machine. KEPT
@@ -2250,6 +2406,26 @@ build_video(const JobSpec& job, const std::optional<RefImage>& first,
           stages.push_back(std::move(st));
         }
       }
+      // UltraFrame: the draft's references at its area, scaled to it
+      // (the release's 'match'); the refine's read again by an encoder
+      // of their own, up to a short edge and never scaled UP (its 'max':
+      // a picture under it kept at its size).
+      if (ultra && !refs.empty()) {
+        Json renc = enc;
+        renc["reference_image_short_edge"] =
+            jget(uf_spec, "refine_short_edge", 2048);
+        renc["reference_image_upscale"] = false;
+        enc["reference_image_short_edge"] = 0;
+        enc["reference_image_max_pixels"] =
+            static_cast<std::int64_t>(gen_w) * gen_h;
+        stages.push_back(stage("refine-ref-encoder", "video-ref-encoder",
+                               enc_in,
+                               with_vae(with_encoder(std::move(renc), job),
+                                        job)));
+        refine_cond = port("refine-ref-encoder", 0);
+        refine_ref_video = port("refine-ref-encoder", 1);
+        refine_ref_audio = port("refine-ref-encoder", 2);
+      }
       stages.push_back(stage("video-ref-encoder", "video-ref-encoder",
                              std::move(enc_in),
                              with_vae(with_encoder(std::move(enc), job),
@@ -2311,6 +2487,17 @@ build_video(const JobSpec& job, const std::optional<RefImage>& first,
   }
   if (!job.model.branch.empty()) {
     cfg["linear_branch"] = job.model.branch.string();
+  }
+  // The ControlNet beside the DiT, at Custom's strength (the release's
+  // `control_context_scale`, 1 its own).
+  if (control) {
+    cfg["controlnet"] = job.model.controlnet.string();
+    cfg["controlnet_scale"] = jget(tuned, "controlnet_scale", 1.0);
+  }
+  // UltraFrame's mode (vpipe's `two_stage_mode`): its steps and grid.
+  if (ultra) {
+    cfg["two_stage_mode"] =
+        jget<std::string>(tuned, "ultraframe_mode", "fast");
   }
   // A config stage that takes the steps over generate-video's (catalog
   // `config_steps`: MAGI-2's, its default 100 otherwise) and the flow
@@ -2467,6 +2654,41 @@ build_video(const JobSpec& job, const std::optional<RefImage>& first,
     guide_audio = port("guide-audio");
   }
 
+  // The CONTROL CLIP (ControlNet): read, at the clip's rate, CUT to the
+  // frames made, fitted to the frame the denoise makes (a 2K draft's),
+  // stacked into one clip and encoded by the model's own video VAE.
+  Json control_latent = unwired();
+  if (control) {
+    stages.push_back(stage("control-read", "load-video", Json::array(),
+                           {{"input_url", control->clip.string()},
+                            {"enable_audio", false}}));
+    stages.push_back(stage("control-rgb", "video-to-rgb",
+                           Json::array({port("control-read")}),
+                           {{"output_dtype", "u8"}}));
+    stages.push_back(stage("control-rate", "temporal-resample",
+                           Json::array({port("control-rgb")}),
+                           {{"output_fps", fps}, {"method", "nearest"}}));
+    stages.push_back(stage("control-span", "temporal-slice",
+                           Json::array({port("control-rate")}),
+                           {{"start", 0}, {"end", frames}}));
+    stages.push_back(stage("control-fit", "image-resample",
+                           Json::array({port("control-span")}),
+                           {{"width", gen_w}, {"height", gen_h},
+                            {"fit", "crop"}, {"algorithm", "bilinear"}}));
+    const double mb = static_cast<double>(std::max(frames, 1)) * 3.0 *
+                      gen_w * gen_h / (1024.0 * 1024.0);
+    stages.push_back(stage("control-stack", "temporal-stack",
+                           Json::array({port("control-fit")}),
+                           {{"mode", "video"}, {"group_size", 0},
+                            {"max_mb", std::max(256, static_cast<int>(mb) +
+                                                         64)}}));
+    stages.push_back(stage("control-latent", "vae-encode",
+                           Json::array({port("control-stack"),
+                                        port("model-select")}),
+                           with_vae({{"unload_when_idle", "always"}}, job)));
+    control_latent = port("control-latent");
+  }
+
   // generate-video: 0 cond, 1 neg (inert: H3 is guidance-distilled),
   // 2 model, 3 sampler (the person's, else its own; the re-noise seed
   // the clip's), 4 scheduler (H3 brings its own), 5 / 6 first / last
@@ -2479,10 +2701,16 @@ build_video(const JobSpec& job, const std::optional<RefImage>& first,
   Json gen_in = Json::array({cond, neg, port("model-select"),
                              sampler, unwired(), anchor, anchor_last,
                              ref_video, ref_audio, port(cfg_stage)});
-  if (guide) {
+  if (guide || control) {
     for (const Json& j : {unwired(), unwired(), guide_video, guide_audio}) {
       gen_in.push_back(j);
     }
+  }
+  // ...14 a two-stage refine's soundtrack (UltraFrame's own), 15 the
+  // control's latent.
+  if (control) {
+    gen_in.push_back(unwired());
+    gen_in.push_back(control_latent);
   }
   Json gen_cfg = {{"width", gen_w}, {"height", gen_h}, {"frames", frames},
                   {"fps", fps}, {"steps", steps}, {"seed", seed}};
@@ -2521,7 +2749,8 @@ build_video(const JobSpec& job, const std::optional<RefImage>& first,
   // rule -- a split rank's share too -- where vpipe finds room beside the
   // decode. Not a draft a 2K refine follows: the refine builds a DiT of
   // its own, which the draft's must make room for.
-  if (const double keep = keep_models_s(job); keep > 0 && !regen) {
+  if (const double keep = keep_models_s(job);
+      keep > 0 && !regen && !ultra) {
     gen_cfg["keep_loaded"] = keep;
   }
   stages.push_back(stage("generate-video", "generate-video", gen_in,
@@ -2624,7 +2853,60 @@ build_video(const JobSpec& job, const std::optional<RefImage>& first,
   // draft is not decoded: its latent is regenerated at the size asked,
   // and that is decoded.
   std::string decoded = "vae-decode";
-  if (regen) {
+  // UltraFrame's refine: the draft's latent (written for no decode)
+  // enlarged by its LMS upscaler, then denoised again at the size on the
+  // rest of the mode's grid -- generate-video's init_latent (11), its
+  // soundtrack carried from the draft (14, init_audio_latent) -- and
+  // decoded by the adapter's pixel head. The same config beat, DiT and
+  // conditioning (the refine's own references where they are read
+  // again); its seed the next. The int8 tier, past Accurate, on the
+  // upscaler and the head too, as vpipe's M5 graphs run them.
+  std::string sound_from = "generate-video";
+  Json tiered = Json::object();
+  if (jget(tuned, "i8_gemm", false) &&
+      jget<std::string>(tuned, "i8_gemm_tier", "accurate") != "accurate") {
+    tiered = {{"i8_gemm", true},
+              {"i8_gemm_tier", tuned["i8_gemm_tier"]}};
+  }
+  if (ultra) {
+    stages.push_back(stage("latent-upscale", "latent-upscale",
+                           Json::array({port("generate-video")}),
+                           merged({{"hf_dir",
+                                    job.model.latent_upscaler.string()},
+                                   {"width", width},
+                                   {"height", height},
+                                   {"frames", frames}},
+                                  tiered)));
+    Json rgen = gen_cfg;
+    rgen["width"] = width;
+    rgen["height"] = height;
+    rgen["seed"] = seed + 1;
+    rgen["unload_when_idle"] = "always";
+    rgen.erase("keep_loaded");
+    const Json rc = refine_cond.is_null() ? cond : refine_cond;
+    const Json rvid = refine_cond.is_null() ? ref_video : refine_ref_video;
+    const Json raud = refine_cond.is_null() ? ref_audio : refine_ref_audio;
+    Json rin = Json::array();
+    for (int k = 0; k < 15; ++k) {
+      rin.push_back(k == 0    ? rc
+                    : k == 2  ? port("model-select")
+                    : k == 3  ? sampler
+                    : k == 7  ? rvid
+                    : k == 8  ? raud
+                    : k == 9  ? port(cfg_stage)
+                    : k == 11 ? port("latent-upscale")
+                    : k == 14 ? port("generate-video", 1)
+                              : unwired());
+    }
+    stages.push_back(stage("refine", "generate-video", std::move(rin),
+                           std::move(rgen)));
+    sound_from = "refine";
+    const std::string vae = vae_source(job, stages);
+    stages.push_back(stage("vae-decode", "vae-decode",
+                           Json::array({port("refine"), port(vae)}),
+                           with_vae(merged({{"dtype", "f16"}}, tiered),
+                                    job)));
+  } else if (regen) {
     const Json draft_clip = draft_clip_of();
     decoded = regenerate_stages(job, cond, port("generate-video"), width,
                                 height, frames, fps,
@@ -2695,7 +2977,7 @@ build_video(const JobSpec& job, const std::optional<RefImage>& first,
   } else {
     // The soundtrack (32 kHz stereo for H3), as a 16-bit WAV.
     stages.push_back(stage("audio-vae-decode", "audio-vae-decode",
-                           Json::array({port("generate-video", 1),
+                           Json::array({port(sound_from, 1),
                                         port("model-select")}),
                            with_vae(Json::object(), job)));
     stages.push_back(stage("save-audio", "save-audio",
@@ -2704,6 +2986,216 @@ build_video(const JobSpec& job, const std::optional<RefImage>& first,
                             {"format", "wav"}}));
   }
 
+  g.spec = {{"id", "valtz-" + jid},
+            {"stages", stages},
+            {"subpipelines", Json::array()}};
+  return g;
+}
+
+// vpipe's docs/pipelines/vidu-s3-avatar / vidu-s3-editing, written
+// Apple-native:
+//
+//   vidu-s3-generate -0-> avf-save-video (the intermediate, 24 fps)
+//                    -1-> save-audio (Avatar: its soundtrack, WAV)
+//                    -2-> preview-sink (taew2_2's, its TAE here)
+//
+// The task's folder is the model's (GensPI/Vidu-S3/avatar-pro, its
+// refiner and LightVAE beside it); the text encoder, Wan2.2's VAE and
+// wav2vec2 the supplements the controller found (ModelRef::parts).
+Result<BuiltGraph>
+build_vidu(const JobSpec& job, const ViduMedia& media)
+{
+  const Json vp = jget(job.model.engine, "vpipe", Json::object());
+  const auto task = jget<std::string>(vp, "task", "");
+  if (task != "avatar" && task != "editing") {
+    return make_error(Code::Unsupported, std::format(
+        "{} has no Vidu S3 task", job.model.id));
+  }
+  const bool avatar = task == "avatar";
+  const std::string prompt = jget<std::string>(job.params, "prompt", "");
+  if (prompt.empty()) {
+    return make_error(Code::InvalidArgument, "prompt is empty");
+  }
+  if (avatar && (media.image.empty() || media.audio.empty())) {
+    return make_error(Code::InvalidArgument,
+                      "a Vidu S3 avatar needs a picture and a sound");
+  }
+  if (!avatar && media.video.empty()) {
+    return make_error(Code::InvalidArgument,
+                      "a Vidu S3 edit needs a clip");
+  }
+  const auto part = [&](const char* key) {
+    const auto it = job.model.parts.find(key);
+    return it == job.model.parts.end() ? std::string()
+                                       : it->second.string();
+  };
+  Json cfg = {{"hf_dir", job.model.dir.string()},
+              {"prompt", prompt},
+              {"resolution",
+               jget<std::string>(job.params, "resolution", "512")},
+              {"seed", jget<std::int64_t>(job.params, "seed", 42)}};
+  if (const auto te = part("text_encoder"); !te.empty()) {
+    cfg["text_encoder_dir"] = te;
+  }
+  if (const auto vae = part("video_vae"); !vae.empty()) {
+    cfg["video_vae"] = vae;
+  }
+  if (const auto w = part("wav2vec"); avatar && !w.empty()) {
+    cfg["wav2vec_dir"] = w;
+  }
+  Json pictures = Json::array();
+  for (const auto& p : media.pictures) {
+    pictures.push_back(p.string());
+  }
+  if (avatar) {
+    cfg["image"] = media.image.string();
+    cfg["audio"] = media.audio.string();
+    cfg["duration"] = media.duration;
+    // Its pictures brought in from the first frame (up to three: the
+    // release's reference timeline, one entry).
+    if (!pictures.empty()) {
+      cfg["reference_timeline"] =
+          Json::array({{{"start", 0.0}, {"images", pictures}}});
+    }
+  } else {
+    cfg["video"] = media.video.string();
+    if (media.duration > 0) {
+      cfg["duration"] = media.duration;
+    }
+    if (!pictures.empty()) {
+      cfg["reference_images"] = pictures;
+    }
+  }
+  // Favor's tiers as the stage spells them: Sage (and its int8 P·V) on
+  // the backbone's and the refiner's attention, Sol-Attn on the
+  // backbone's, T5Gemma's int8 tier -- each only on.
+  const Json t = jget(job.params, "tuning", Json::object());
+  const Json acc = accel_of(job);
+  for (const char* k : {"sage_attn", "sage_pv8", "i8_gemm", "i8_gemm_tier",
+                        "sol_tau_steps", "sol_threshold"}) {
+    if (acc.contains(k)) {
+      cfg[k] = acc[k];
+    }
+  }
+  if (jget(t, "sol_attn", false)) {
+    cfg["sol_attn"] = true;
+    if (t.contains("sol_tau") && t["sol_tau"].is_number()) {
+      cfg["sol_tau"] = t["sol_tau"].get<double>();
+    } else if (acc.contains("sol_tau")) {
+      cfg["sol_tau"] = acc["sol_tau"];
+    }
+  }
+  // Its own (catalog `options`): the refine's Sol-Attn, the mark.
+  const Json own = declared_of(job, "generate");
+  if (jget(own, "refine_sol_attn", false)) {
+    cfg["refine_sol_attn"] = true;
+    if (own.contains("refine_sol_tau")) {
+      cfg["refine_sol_tau"] = own["refine_sol_tau"];
+    }
+  }
+  if (own.contains("watermark") && !jget(own, "watermark", true)) {
+    cfg["watermark"] = false;
+  }
+  // One RANK of a clip split with another Mac (DESIGN §11c): its share
+  // of the backbone's and the refiner's heads, the partials through the
+  // plugin's transport. Every rank makes the whole clip; the other Mac's
+  // is written and let go (`denoise_only`).
+  const bool rank_only = jget(job.params, "denoise_only", false);
+  if (const Json tp = jget(job.params, "tensor_parallel", Json());
+      tp.is_object()) {
+    Json t = merged(tp, {{"transport", ex::kTpTransport}});
+    t.erase("ffn");
+    t.erase("decode_share");
+    cfg["tensor_parallel"] = std::move(t);
+  }
+  // Its live preview: the backbone's clip so far, decoded by taew2_2 (the
+  // backbone's latent is Wan2.2's, whitened) -- off by Custom's Live
+  // Preview. Each render decodes the WHOLE clip so far, so they are
+  // paced: none sooner than the one before takes to play, 20 a clip at
+  // most, the last always (vidu-s3-generate's `preview_pace`,
+  // `preview_limit`; a vpipe without them renders every step).
+  const bool previews = !rank_only && !job.model.preview.empty() &&
+                        jget(job.params, "preview", true);
+  if (previews) {
+    cfg["preview_vae"] = job.model.preview.string();
+    cfg["preview_every"] = jget(job.params, "preview_every", 1);
+    cfg["preview_limit"] = jget(job.params, "preview_limit", 20);
+    cfg["preview_pace"] =
+        jget<std::string>(job.params, "preview_pace", "playback");
+    cfg["preview_max_edge"] = jget(job.params, "preview_max_edge", 512);
+  }
+
+  BuiltGraph g;
+  const std::string jid = job.id.str();
+  const ClipFormat kept = clip_format(job);
+  g.output = job.output_dir / std::format("{}.{}", jid, kept.ext);
+  g.video_part = job.output_dir / std::format("{}-picture.{}", jid,
+                                              kept.ext);
+  g.audio_part = job.output_dir / std::format("{}-sound.wav", jid);
+  g.sound = kept.sound;
+  g.width = jget(job.params, "width", 0);
+  g.height = jget(job.params, "height", 0);
+
+  Json stages = Json::array();
+  stages.push_back(stage("generate", "vidu-s3-generate", Json::array(),
+                         std::move(cfg)));
+  // The other rank: its clip written as the proof it ran, then let go --
+  // nothing joined or handed over (the clip is this request's sender's).
+  if (rank_only) {
+    g.denoised = job.output_dir / std::format("{}-rank.mp4", jid);
+    g.video_part.clear();
+    g.audio_part.clear();
+    g.output.clear();
+    stages.push_back(stage("save-video", "avf-save-video",
+                           Json::array({port("generate")}),
+                           {{"path", g.denoised.string()},
+                            {"codec", "hevc"},
+                            {"alpha", "drop"},
+                            {"fps", 24.0},
+                            {"quality", 0.5}}));
+    if (avatar) {
+      stages.push_back(stage(
+          "save-audio", "save-audio", Json::array({port("generate", 1)}),
+          {{"output_path",
+            (job.output_dir / std::format("{}-rank.wav", jid)).string()},
+           {"format", "wav"}}));
+    }
+    g.spec = {{"id", "valtz-" + jid},
+              {"stages", stages},
+              {"subpipelines", Json::array()}};
+    return g;
+  }
+  Json save = {{"path", g.video_part.string()},
+               {"codec", kept.codec},
+               {"alpha", "drop"},
+               {"fps", 24.0},
+               {"color_primaries", 1},
+               {"color_transfer", 1},
+               {"color_matrix", 1}};
+  if (!media::is_prores(kept.codec)) {
+    save["quality"] = jget(vp, "quality", 0.8);
+  }
+  stages.push_back(stage("save-video", "avf-save-video",
+                         Json::array({port("generate")}), save));
+  if (previews) {
+    g.preview_sink = "preview-sink";
+    stages.push_back(sink(g.preview_sink, port("generate", 2),
+                          /*latest_only=*/true));
+  }
+  if (avatar) {
+    stages.push_back(stage("save-audio", "save-audio",
+                           Json::array({port("generate", 1)}),
+                           {{"output_path", g.audio_part.string()},
+                            {"format", "wav"}}));
+  } else if (media.video_sound) {
+    // The clip's own sound over the part edited.
+    g.audio_part = media.video;
+    g.audio_is_source = true;
+    g.audio_start = 0;
+    g.audio_duration = media.duration;
+  } else {
+    g.audio_part.clear();
+  }
   g.spec = {{"id", "valtz-" + jid},
             {"stages", stages},
             {"subpipelines", Json::array()}};
@@ -4232,6 +4724,220 @@ build_interpolate_video(const JobSpec& job)
                           {"alpha", "drop"},
                           {"fps", out_fps},
                           {"frames", made}}));
+  g.spec = {{"id", "valtz-" + jid},
+            {"stages", stages},
+            {"subpipelines", Json::array()}};
+  return g;
+}
+
+Result<BuiltGraph>
+build_guide(const JobSpec& job)
+{
+  if (job.inputs.size() != 1 ||
+      (job.inputs.front().info.type != media::MediaType::Video &&
+       job.inputs.front().info.type != media::MediaType::Image)) {
+    return make_error(Code::InvalidArgument,
+                      "a guide takes one picture or clip (role \"source\")");
+  }
+  const bool depth = job.op == kOpEstimateDepth;
+  const bool edges = job.op == kOpExtractEdges;
+  if (!depth && !edges && job.op != kOpEstimatePose) {
+    return make_error(Code::InvalidArgument, "not a guide's op");
+  }
+  if (!edges && job.model.dir.empty()) {
+    return make_error(Code::InvalidArgument, "a guide needs its model");
+  }
+  const JobInput& in = job.inputs.front();
+  const bool clip = in.info.type == media::MediaType::Video;
+  media::PixelSize own{in.info.frame.width, in.info.frame.height};
+  if (!clip) {
+    VALTZ_ASSIGN(own, media::oriented_size(in.path));
+  }
+  if (own.width <= 0 || own.height <= 0) {
+    return make_error(Code::InvalidArgument, "a guide's source has no size");
+  }
+  // The size it is read at -- and made: a short side asked for, or, a
+  // picture at its own, 4 MP at most (Depth Pro 2's working set grows
+  // with the pixels); never enlarged; even.
+  const int short_side = jget(job.params, "short_side", 0);
+  double k = 1.0;
+  if (short_side > 0) {
+    k = std::min(1.0, static_cast<double>(short_side) /
+                          std::min(own.width, own.height));
+  } else if (!clip) {
+    k = std::min(1.0, std::sqrt(4194304.0 / (static_cast<double>(
+                                                own.width) * own.height)));
+  }
+  const auto even = [](double x) {
+    return std::max(2, static_cast<int>(std::lround(x / 2)) * 2);
+  };
+  const media::PixelSize size{even(own.width * k), even(own.height * k)};
+
+  BuiltGraph g;
+  const std::string jid = job.id.str();
+  const ClipFormat kept = clip_format(job);
+  g.output = job.output_dir /
+             (clip ? std::format("{}.{}", jid, kept.ext)
+                   : std::format("{}.png", jid));
+  g.width = size.width;
+  g.height = size.height;
+  const Rational rate = in.info.frame_rate.num > 0 ? in.info.frame_rate
+                                                   : Rational{24, 1};
+  const double fps = rate.to_double();
+  if (clip) {
+    const std::int64_t count = in.info.frame_count;
+    if (count <= 0) {
+      return make_error(Code::InvalidArgument, "the clip has no frames");
+    }
+    g.frames = count;
+    MovieFeed m;
+    m.stage = "read";
+    m.path = in.path;
+    m.rate = rate;
+    m.first = 0;
+    m.count = count;
+    m.size = size;
+    m.sample = media::Sample::U8;
+    m.tags = {{"color_primaries", 1},
+              {"color_transfer", 13},
+              {"color_matrix", 0},
+              {"color_full_range", true},
+              {"fps", fps},
+              {"fps_num", rate.num},
+              {"fps_den", rate.den}};
+    g.movie = std::move(m);
+  } else {
+    RefFeed f;
+    f.stage = "read";
+    f.path = in.path;
+    f.size = size;
+    f.fitted = size;
+    f.channels = 3;
+    f.sample = media::Sample::U8;
+    g.references.push_back(f);
+  }
+
+  Json stages = Json::array();
+  stages.push_back(stage("read", ex::kSourceType, Json::array(),
+                         Json::object()));
+  std::string last;
+  int last_port = 0;
+  if (edges) {
+    // Canny, as OpenCV's cv2.Canny -- what ControlNet's annotator calls --
+    // on the GPU: white edges on black, three planes.
+    stages.push_back(stage(
+        "edges", "edge-detect", Json::array({port("read")}),
+        {{"method", "canny"},
+         {"low_threshold", jget(job.params, "low_threshold", 100.0)},
+         {"high_threshold", jget(job.params, "high_threshold", 200.0)},
+         {"aperture", jget(job.params, "aperture", 3)},
+         {"l2_gradient", jget(job.params, "l2_gradient", false)},
+         {"channels", jget<std::string>(job.params, "channels", "color")},
+         {"invert", jget(job.params, "invert", false)},
+         {"output_channels", 3}}));
+    last = "edges";
+  } else if (depth) {
+    // No focal length estimated: a guide is the depth's shape, and a
+    // relative depth draws the same grey (scaled by its own near end).
+    const int window = std::clamp(jget(job.params, "window", 16), 2, 64);
+    stages.push_back(stage(
+        "depth-config", "depth-pro2-model-config", Json::array(),
+        {{"focal_dir", "none"},
+         {"video_mode", jget<std::string>(job.params, "video_mode",
+                                          "buffered")},
+         {"window", window},
+         {"overlap", std::max(1, window / 4)}}));
+    stages.push_back(stage(
+        "depth", "depth-estimate",
+        Json::array({port("read"), unwired(), port("depth-config")}),
+        merged({{"hf_dir", job.model.dir.string()},
+                {"mode", clip ? "video" : "picture"}},
+               accel_of(job))));
+    if (jget<std::string>(job.params, "look", "gray") == "color") {
+      // Turbo's colours, vpipe's own (port 2): to look at, not to guide.
+      last = "depth";
+      last_port = 2;
+    } else {
+      stages.push_back(stage("map", ex::kDepthMapType,
+                             Json::array({port("depth", 1)}),
+                             Json::object()));
+      last = "map";
+    }
+  } else {
+    const auto detector = jget<std::string>(job.params, "detector_path", "");
+    const bool rtmw = jget<std::string>(job.params, "family", "") == "rtmw";
+    const double conf = jget(job.params, "confidence", 0.3);
+    std::string boxes;
+    if (!detector.empty()) {
+      stages.push_back(stage("detect", "yolo-detection",
+                             Json::array({port("read")}),
+                             {{"model_path", detector},
+                              {"confidence_threshold", conf}}));
+      boxes = "detect";
+      if (clip) {
+        stages.push_back(stage("track", "byte-track",
+                               Json::array({port("detect")}),
+                               Json::object()));
+        boxes = "track";
+      }
+    }
+    stages.push_back(stage(
+        "pose-config",
+        rtmw ? "rtmw-pose-model-config" : "sapiens-pose-model-config",
+        Json::array(),
+        {{"flip_test", jget(job.params, "flip_test", rtmw)},
+         {"batch", std::clamp(jget(job.params, "batch", 4), 1, 16)}}));
+    // A folder of several checkpoints (the gated mirror): its file.
+    fs::path at = job.model.dir;
+    if (const auto f = jget<std::string>(job.params, "checkpoint", "");
+        !f.empty() && fs::exists(at / f)) {
+      at /= f;
+    }
+    const double kp = jget(job.params, "keypoint_score", 0.3);
+    Json pose_cfg = {{"hf_dir", at.string()},
+                     {"min_box_score", conf},
+                     {"min_keypoint_score", kp}};
+    if (!rtmw) {
+      pose_cfg.update(accel_of(job));
+    }
+    stages.push_back(stage(
+        "pose", "pose-estimate",
+        Json::array({port("read"), boxes.empty() ? unwired() : port(boxes),
+                     port("pose-config")}),
+        std::move(pose_cfg)));
+    Json draw_in = Json::array({port("pose")});
+    if (jget<std::string>(job.params, "over", "black") == "picture") {
+      draw_in.push_back(port("read"));
+    }
+    stages.push_back(stage(
+        "draw", "skeleton-to-video", std::move(draw_in),
+        {{"style", jget<std::string>(job.params, "style", "openpose")},
+         {"width", size.width},
+         {"height", size.height},
+         {"background", "#000000"},
+         {"min_keypoint_score", kp},
+         {"body", jget(job.params, "body", true)},
+         {"hands", jget(job.params, "hands", true)},
+         {"face", jget(job.params, "face", true)},
+         {"feet", jget(job.params, "feet", false)},
+         {"line_scale", jget(job.params, "line_scale", 1.0)}}));
+    last = "draw";
+  }
+  if (clip) {
+    stages.push_back(stage("write", "avf-save-video",
+                           Json::array({port(last, last_port)}),
+                           {{"path", g.output.string()},
+                            {"codec", kept.codec},
+                            {"alpha", "drop"},
+                            {"fps", fps},
+                            {"frames", g.frames}}));
+  } else {
+    stages.push_back(stage("write", "save-image",
+                           Json::array({port(last, last_port)}),
+                           {{"path", g.output.string()},
+                            {"format", "png"},
+                            {"bit_depth", 8}}));
+  }
   g.spec = {{"id", "valtz-" + jid},
             {"stages", stages},
             {"subpipelines", Json::array()}};

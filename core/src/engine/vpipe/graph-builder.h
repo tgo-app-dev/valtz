@@ -134,6 +134,18 @@ struct GuideMedia {
   bool kept() const { return !latent.empty(); }
 };
 
+// A CONTROL CLIP the clip follows (param "controlnet", input "control":
+// MiniMax H3's ControlNet, vpipe 09df9cab) -- an edge map, a depth map, a
+// pose -- read from its file, brought to the clip's rate, CUT to its
+// frames, fitted to the frame it is made at (filled, centre-cropped: the
+// control's geometry kept, not stretched) and encoded by the model's own
+// video VAE into generate-video's `control_latent` (port 15). A clip
+// shorter than the one made has its last latent frame held by vpipe.
+struct ControlMedia {
+  std::filesystem::path clip;
+  ContentHash           hash = {};
+};
+
 // A picture the engine must feed after launch: decode `path` into a
 // lease of `valtz-source` stage `stage` as F16 [channels, h, w] at `size`
 // (its own size, capped for memory). The graph then fits it with
@@ -146,6 +158,8 @@ struct GuideMedia {
 //               than the model's `reference_area`.
 struct RefFeed {
   std::string           stage;
+  // 8-bit for a stage that reads bytes (a guide's detector).
+  media::Sample         sample = media::Sample::F16;
   std::filesystem::path path;
   media::PixelSize      size;
   int                   channels = 3;
@@ -162,6 +176,11 @@ struct RefFeed {
   // modifier "crop"): laid on after the adjustments, so what is fed is
   // the crop's CANVAS -- `size` is that shape.
   media::Crop           crop;
+  // Resized to this size first -- filled, centred, cut -- where an edit
+  // made at its picture's own size is asked for another (Ideogram 4.6's
+  // `size_from_first`): the picture IS then that size, the edit made and
+  // snapped back at it. 0 x 0: not resized.
+  media::PixelSize      presized;
 };
 
 // An edit's two lists: the fitted pictures (vpipe's tensor-list) and the
@@ -396,6 +415,19 @@ struct BuiltGraph {
 // 8-bit, as the stage takes them; written in the project's intermediate.
 Result<BuiltGraph> build_interpolate_video(const JobSpec& job);
 
+// estimate-depth / -pose, extract-edges (DESIGN §4e Guides): a picture or a clip
+// -- input "source", read 8-bit at its short side `short_side` at most (0:
+// its own; a picture then at 4 MP at most) -- made a GUIDE of that size:
+// its depth by Depth Pro 2's depth-estimate (one focal length a clip, none
+// estimated: a ControlNet reads the shape), drawn grey by valtz-depth-map
+// (`look` gray) or through vpipe's colour map (`look` color); or its
+// people's poses -- YOLOX's boxes (yolo-detection, `detector_path`),
+// byte-track's ids on a clip, Sapiens or RTMW (`family`) -- drawn by
+// skeleton-to-video as DWPose draws them, on black or over the picture;
+// or its EDGES, no model: vpipe's edge-detect, Canny as cv2.Canny.
+// A picture's a PNG; a clip's in the project's intermediate, no sound.
+Result<BuiltGraph> build_guide(const JobSpec& job);
+
 // A continuation's GUIDE CLEANED (DESIGN §4e, guide-clean.h): its two
 // graphs, ops of the engine's own run inside the continuation's job.
 // CLEAN-DECODE: the kept latents' window -- param "latent" their file,
@@ -496,13 +528,36 @@ Result<BuiltGraph> build_image_edit(const JobSpec&,
 // Ref2VA continuation from them CARRIES the clip's own
 // (RefMedia::latent); an FL2VA one is GUIDED through the clip's tail
 // (`guide`: generate-video's ports 12 and 13), its latents kept or
-// encoded here.
+// encoded here. FOLLOWING A CONTROL CLIP (`control`, ModelRef::
+// controlnet): the ControlNet named on the config stage, its strength
+// Custom's `controlnet_scale`, the control's latent on port 15 -- from
+// words alone; a 2K clip's draft follows it, its refine runs without.
 Result<BuiltGraph> build_video(const JobSpec&,
                                const std::optional<RefImage>& first,
                                const std::vector<RefMedia>& refs = {},
                                const std::optional<RefImage>& last = {},
                                const EncodingCache* = nullptr,
-                               const GuideMedia* guide = nullptr);
+                               const GuideMedia* guide = nullptr,
+                               const ControlMedia* control = nullptr);
+// A VIDU S3 clip's media (DESIGN §4y), every one a file vpipe reads:
+// Avatar's picture that speaks and the sound it says, its pictures
+// brought in from the start; Editing's clip and its reference pictures.
+struct ViduMedia {
+  std::filesystem::path image;              // Avatar
+  std::filesystem::path audio;              // Avatar
+  std::filesystem::path video;              // Editing
+  bool                  video_sound = false; // Editing: its own kept
+  std::vector<std::filesystem::path> pictures;
+  double                duration = 0;       // seconds; 0: the source's
+};
+// generate-video on Vidu S3 Avatar Pro or Editing Pro (catalog `shape`
+// "vidu-s3", vpipe's vidu-s3-generate, docs/VIDU-S3.md): one stage, the
+// prompt (param "prompt"), the area preset ("resolution"), the seed and
+// Favor's tiers its config; its frames (u8, 24 fps, marked) written as
+// the project's intermediate. Avatar's soundtrack is the stage's own
+// (the sound it was given, a frame late, as the release muxes it), as a
+// WAV; Editing's the clip's own sound over its length.
+Result<BuiltGraph> build_vidu(const JobSpec&, const ViduMedia&);
 // generate-audio (DESIGN §4d): a song from words, in the shapes of
 // vpipe's YuE2 graphs (docs/pipelines/yue2-text-to-music,
 // yue2-songs-from-lyrics). The style, the score's plan, the seed and the

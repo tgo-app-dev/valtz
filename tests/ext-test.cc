@@ -341,7 +341,7 @@ TEST(ext, catalog_takes_a_contribution)
                                   "z-image-turbo", "flux3-klein",
                                   "flux2-klein-9b", "moss-image-sft",
                                   "moss-image-base", "minimax-h3-image",
-                                  "p-h3-image"}));
+                                  "p-h3-image", "ideogram46-dev"}));
   REQUIRE(cat->skill("acme-t2i"));
   CHECK(*cat->skill("acme-t2i") == "Rewrite: {x}");
   CHECK(cat->skill("qwen-image-2.1-t2i") == nullptr);  // not an ext's

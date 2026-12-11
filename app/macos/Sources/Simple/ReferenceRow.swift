@@ -252,6 +252,19 @@ private struct ReferenceThumb: View {
                         .help("Latents only: the video model draws on it, and the prompt never reads or names it")
                 }
             }
+            // The clip the new one FOLLOWS (FL2VA's ControlNet): cut to
+            // its length.
+            .overlay(alignment: .topTrailing) {
+                if model.controlItem?.id == item.id {
+                    Image(systemName: "figure.walk.motion")
+                        .font(.system(size: 8, weight: .bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 16, height: 16)
+                        .background(Circle().fill(Color.accentColor))
+                        .padding(3)
+                        .help(String(localized: "Control clip: the new clip follows its edges, depth or pose, cut to its length (\(String(format: "%.1f", model.controlCutSeconds)) s)"))
+                }
+            }
             // The clip carried on from: its tail is what the new one
             // continues.
             .overlay(alignment: .topTrailing) {
@@ -324,6 +337,14 @@ private struct ReferenceThumb: View {
                     Button(cut ? "Use Whole" : "Cut to the Clip's Length") {
                         model.toggleWhole(item.id)
                     }
+                }
+                // The clip the new one follows (FL2VA's ControlNet): an
+                // edge map, a depth map, a pose.
+                if model.offersControl(item) {
+                    Toggle("Control Clip (ControlNet)", isOn: Binding(
+                        get: { item.control },
+                        set: { _ in model.toggleControl(item.id) }))
+                        .help("The new clip follows this clip's edges, depth or pose, cut to its length; it is made from the words alone")
                 }
                 // As ComfyUI's Apply H3 RefMod gives one, or its Text
                 // Encode (the default).

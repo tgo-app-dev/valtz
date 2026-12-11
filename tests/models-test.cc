@@ -355,12 +355,13 @@ TEST(models, auto_order_is_catalog_data)
                                   "qwen-image-2.1", "z-image-turbo",
                                   "flux3-klein", "flux2-klein-9b",
                                   "moss-image-sft", "moss-image-base",
-                                  "minimax-h3-image", "p-h3-image"}));
+                                  "minimax-h3-image", "p-h3-image",
+                                  "ideogram46-dev"}));
   CHECK((c->auto_order("image", "edit") ==
          std::vector<std::string>{"qwen-image-2.1", "qwen-image-2.1-turbo",
                                   "flux3-klein", "flux2-klein-9b",
                                   "fibo2-edit-turbo", "minimax-h3-image",
-                                  "p-h3-image"}));
+                                  "p-h3-image", "ideogram46-dev"}));
   // A clip from words: FL2VA, the trained route; else Ref2VA from the
   // prompt alone (vpipe's prompt-only request); MAGI-2-preview last, far
   // slower.
@@ -1334,6 +1335,70 @@ TEST(models, pika_h3_flex_runs_its_six_steps)
   // Ref2VA's, the same rules.
   f = resolve_tuning(ref, h, "balanced", false, {{"pika_flex", true}});
   CHECK(f["pika_flex"] == true && f["steps"] == 6);
+}
+
+// DWD UltraFrame (Ref2VA's, vpipe 483e1b2a): Custom's switch, offered
+// with its adapter, a pruned DiT and its upscaler here -- not on FL2VA,
+// not for a continuation, no preset turning it on. On: the mode's steps
+// (Fast 3, Cinema 4, Draft 2) at shifts 12 / 6, the Turbo LoRA off, the
+// other samplers of their own and MotionCache excluded, and no LoRA to
+// download.
+TEST(models, ultraframe_is_refs_two_stage_switch)
+{
+  auto c = Catalog::builtin();
+  REQUIRE_OK(c);
+  const ModelEntry& fl = *c->find("minimax-h3-fl2va");
+  const ModelEntry& ref = *c->find("minimax-h3-ref2va");
+  for (const char* id : {"minimax-h3-dwd-ultraframe",
+                         "minimax-h3-ref2va-pruned-int8",
+                         "minimax-h3-ref2va-pruned-bf16",
+                         "minimax-h3-lms-upscaler"}) {
+    CHECK(c->find(id) != nullptr);
+  }
+  TuningContext h;
+  h.matrix_cores = true;
+  h.ram_gb = 64;
+  h.pika_installed = true;
+  const auto offered = [&](const ModelEntry& m, const TuningContext& ctx,
+                           const char* key) -> Json {
+    const Json t = tuning_options(m, ctx, "speed", false);
+    for (const auto& o : t["options"]) {
+      if (o["key"] == key) return o;
+    }
+    return Json();
+  };
+  CHECK(offered(fl, h, "ultraframe").is_null());
+  Json o = offered(ref, h, "ultraframe");
+  REQUIRE(o.is_object());
+  CHECK(o["available"] == false && o["why"] == "not-installed");
+  h.ultraframe_installed = true;
+  CHECK(offered(ref, h, "ultraframe")["available"] == true);
+  for (const char* p : {"speed", "balanced", "quality"}) {
+    CHECK(resolve_tuning(ref, h, p, false)["ultraframe"] == false);
+  }
+  Json f = resolve_tuning(ref, h, "speed", false,
+                          {{"ultraframe", true}, {"pika_flex", true},
+                           {"motion_cache", true}, {"steps", 20},
+                           {"audio_shift", 3}});
+  CHECK(f["ultraframe"] == true);
+  CHECK(f["ultraframe_mode"] == "fast");
+  CHECK(f["pika_flex"] == false && f["motion_cache"] == false);
+  CHECK(f["steps"] == 3 && f["video_shift"] == 12 && f["audio_shift"] == 6);
+  for (const auto& l : f["loras"]) {
+    CHECK(l["on"] == false);
+  }
+  f = resolve_tuning(ref, h, "speed", false,
+                     {{"ultraframe", true}, {"ultraframe_mode", "cinema"}});
+  CHECK(f["ultraframe_mode"] == "cinema" && f["steps"] == 4);
+  f = resolve_tuning(ref, h, "speed", false,
+                     {{"ultraframe", true}, {"ultraframe_mode", "draft"}});
+  CHECK(f["steps"] == 2);
+  CHECK(missing_loras(ref, h, "speed", {{"ultraframe", true}}).empty());
+  // Not for a clip continued.
+  h.continuation = true;
+  CHECK(offered(ref, h, "ultraframe")["available"] == false);
+  CHECK(resolve_tuning(ref, h, "speed", false,
+                       {{"ultraframe", true}})["ultraframe"] == false);
 }
 
 // pi-H3 split over the int8 ConvRot pruned DiT: a rank cuts its codes

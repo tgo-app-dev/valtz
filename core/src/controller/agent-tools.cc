@@ -1060,6 +1060,10 @@ constexpr ModelTask kModelTasks[] = {
     {"separate_lead", "separate_sound with split lead",
      "a voice's lead and backing vocals"},
     {"upscale", "upscale_layer", "upscales"},
+    {"depth", "extract_guide with kind depth",
+     "depth guides -- control clips -- of pictures and clips"},
+    {"pose", "extract_guide with kind pose",
+     "pose guides -- people's skeletons -- of pictures and clips"},
 };
 
 const ModelTask*
@@ -1095,6 +1099,8 @@ task_capability(std::string_view task, const models::ModelEntry& m)
   if (task == "transcribe") return C::Transcribe;
   if (task == "separate") return C::AudioSeparate;
   if (task == "separate_lead") return C::AudioSeparateLead;
+  if (task == "depth") return C::EstimateDepth;
+  if (task == "pose") return C::EstimatePose;
   return m.has(C::UpscaleVideo) ? C::UpscaleVideo : C::UpscaleImage;
 }
 
@@ -1108,6 +1114,9 @@ does_task(const models::ModelEntry& m, std::string_view task)
     return false;
   }
   const Json vp = jget(m.engine, "vpipe", Json::object());
+  // Vidu S3 (DESIGN §4y) makes no shot: a picture speaking, a clip
+  // edited -- the person's, from the prompt's row.
+  if (jget<std::string>(vp, "shape", "") == "vidu-s3") return false;
   if (task == "picture") return m.has(C::TextToImage);
   if (task == "edit") return m.has(C::ImageEdit);
   // From words: a text-to-video model's, or Ref2VA's prompt-only request.
@@ -1123,6 +1132,8 @@ does_task(const models::ModelEntry& m, std::string_view task)
   if (task == "transcribe") return m.has(C::Transcribe);
   if (task == "separate") return m.has(C::AudioSeparate);
   if (task == "separate_lead") return m.has(C::AudioSeparateLead);
+  if (task == "depth") return m.has(C::EstimateDepth);
+  if (task == "pose") return m.has(C::EstimatePose);
   if (task == "upscale") {
     return m.has(C::UpscaleVideo) || m.has(C::UpscaleImage);
   }
@@ -2555,6 +2566,19 @@ constexpr OptionWords kOptionWords[] = {
      "pi-h3 with the vae|pi-h3 vae|pi-h3 without dwd|no dwd",
      "pi-H3's VAE-decoded adapter in place of its DWD one (whose pixel "
      "head makes the frames, no VAE decoder: the default)"},
+    {"ultraframe", "DWD UltraFrame",
+     "ultraframe|ultra frame|dwd ultraframe|dwd ultra frame|relic|"
+     "relic studios|two stage|two-stage|ultraframe lora|ultraframe adapter",
+     "Relic Studios' DWD UltraFrame on MiniMax H3 Ref2VA: a draft at about "
+     "half the size, its latent enlarged by the LMS upscaler, then refined "
+     "at the size -- its grid its own (ultraframe_mode fast 2 + 1, cinema "
+     "3 + 1, draft 1 + 1), over the pruned Ref2VA DiT, the frames made by "
+     "its pixel head; from words or references, not a continuation; the "
+     "Turbo LoRA, HyperFlow, Pika, TaoMate, VDN off"},
+    {"ultraframe_mode", "UltraFrame mode",
+     "ultraframe cinema|ultraframe fast|ultraframe draft|cinema mode",
+     "DWD UltraFrame's mode: \"fast\" (2 + 1 steps, the default), "
+     "\"cinema\" (3 + 1) or \"draft\" (1 + 1)"},
     {"hyperflow_flash", "HyperFlow H3 Flash",
      "hyperflow flash|hyperflow h3 flash|hyper flow flash|h3 flash|"
      "flash dit|hyperflow-flash",
@@ -4001,6 +4025,45 @@ Controller::AgentHost::tools()
                  {"model", str(kModelDoc)}},
                 {"asset"}),
          &H::t_separate_sound});
+    t.push_back(
+        {"extract_guide", "generate", "Extract a guide",
+         "A GUIDE made, in the background, from a picture or a clip: its "
+         "DEPTH (Depth Pro 2: grey, near light and far dark), its "
+         "people's POSES (Sapiens or RTMW, each person found by the YOLOX "
+         "detector first: skeletons drawn as DWPose draws them, on black) "
+         "or its EDGES (Canny, as ControlNet's annotator draws them: "
+         "white lines on black; no model, nothing to download) -- a new "
+         "picture or clip of the project. A clip's guide is what "
+         "a shot FOLLOWS: give it as generate_video's `control` (MiniMax "
+         "H3 FL2VA's ControlNet) to make a new shot with that motion or "
+         "that layout, in other words. Pose needs a pose model AND the "
+         "person detector downloaded; depth a Depth Pro 2.",
+         schema({{"asset", str("the picture's or the clip's id")},
+                 {"kind", one_of({"depth", "pose", "edges"},
+                                 "depth: what is near and far; pose: the "
+                                 "people's bodies, hands and faces; edges: "
+                                 "every outline, the most exact")},
+                 {"low_threshold", num("edges: a gradient past this is "
+                                       "an edge where it joins a strong "
+                                       "one (100; lower finds more "
+                                       "texture)")},
+                 {"high_threshold", num("edges: a gradient past this is a "
+                                        "strong edge (200)")},
+                 {"look", one_of({"gray", "color"},
+                                 "depth: gray (the default, what a "
+                                 "ControlNet reads) or color (to look at)")},
+                 {"short_side", num("pixels its short side is read and "
+                                    "made at, at most (a clip's 768 by "
+                                    "default; 0 its own)")},
+                 {"hands", boolean("pose: its hands drawn (true)")},
+                 {"face", boolean("pose: its face drawn (true)")},
+                 {"feet", boolean("pose: its feet drawn (false)")},
+                 {"over", one_of({"black", "picture"},
+                                 "pose: drawn on black (the default, a "
+                                 "ControlNet's) or over the picture")},
+                 {"model", str(kModelDoc)}},
+                {"asset", "kind"}),
+         &H::t_extract_guide});
     // ---- beats and bookmarks: a timeline's marks (DESIGN §4v, §4w)
     t.push_back(
         {"detect_beats", "read", "Find the beats",
@@ -4471,6 +4534,16 @@ Controller::AgentHost::tools()
                                      "them speaking or singing; no "
                                      "soundscape of other voices. Not "
                                      "with continues")},
+                 {"control", str("a clip's id the shot FOLLOWS -- its "
+                                 "motion, layout or edges: a GUIDE "
+                                 "extract_guide made (depth, pose) or an "
+                                 "edge clip -- cut to the shot's length "
+                                 "and fitted to its frame (MiniMax H3 "
+                                 "FL2VA's ControlNet; downloaded apart). "
+                                 "From words alone: no first, last, "
+                                 "references, audio_guide or continues")},
+                 {"control_strength", num("how closely it follows the "
+                                          "control, 0..2 (1)")},
                  {"references", picture_ids},
                  {"start", num("where it lands, timeline seconds; omitted "
                                "(best): after the shots before it. A shot "
@@ -4533,7 +4606,7 @@ Controller::AgentHost::chat_tools()
         "stop_download", "model_versions", "set_model_version",
         "get_composition",
         "view_page",    "view_asset",    "get_exif",     "get_recipe",
-        "grab_frame",   "make_refmod",
+        "grab_frame",   "make_refmod",   "extract_guide",
         "view_frames",  "describe_clip", "transcribe",
         "detect_beats", "get_timeline_marks",
         "enhance_prompt", "apply_enhancement", "prompt_skill",
@@ -4714,6 +4787,10 @@ Controller::AgentHost::auto_for_(std::string_view task) const
     add(_c.operation_model_(C::AudioSeparate, "auto"));
   } else if (task == "separate_lead") {
     add(_c.operation_model_(C::AudioSeparateLead, "auto"));
+  } else if (task == "depth") {
+    add(_c.operation_model_(C::EstimateDepth, "auto"));
+  } else if (task == "pose") {
+    add(_c.operation_model_(C::EstimatePose, "auto"));
   } else if (task == "upscale") {
     for (const auto c : {C::UpscaleVideo, C::UpscaleImage}) {
       add(_c.operation_model_(c, "auto", _c.chosen_upscaler_(c)));
@@ -4859,6 +4936,16 @@ frame_dits_here(const models::Catalog& cat, const models::ModelStore& store,
   }
   if (dit && adapter) {
     out.push_back("pi_h3");
+  }
+  // DWD UltraFrame: its adapter, a pruned Ref2VA DiT and its upscaler.
+  const Json uf = jget(vp, "ultraframe", Json::object());
+  bool uf_dit = false;
+  for (const auto& d : jget(uf, "dits", Json::array())) {
+    uf_dit = uf_dit || (d.is_string() && here(d.get<std::string>()));
+  }
+  if (uf_dit && here(jget<std::string>(uf, "adapter", "")) &&
+      here(jget<std::string>(uf, "upscaler", ""))) {
+    out.push_back("ultraframe");
   }
   return out;
 }
@@ -6427,6 +6514,21 @@ Controller::AgentHost::t_get_project(Session& s, Step&, const Json&,
     }
   }
   const bool scripts = script_model_() != nullptr;
+  // A shot following a control clip: a model with its ControlNet, both
+  // here (or coming), on an engine that takes it.
+  bool follows = false;
+  for (const auto& e : _c._catalog.models()) {
+    const Json cn = jget(jget(e.engine, "vpipe", Json::object()),
+                         "controlnet", Json());
+    const auto* ce = cn.is_object()
+                         ? _c._catalog.find(jget<std::string>(cn, "model",
+                                                              ""))
+                         : nullptr;
+    follows = follows ||
+              (ce && _c.coming_(*ce) && _c._engine &&
+               _c._engine->supports(engine::kOpFollowControl) &&
+               _c.runs_soon(e, "video", "generate"));
+  }
   bool refmods = false;
   for (const auto& e : _c._catalog.models()) {
     refmods = refmods ||
@@ -6450,6 +6552,10 @@ Controller::AgentHost::t_get_project(Session& s, Step&, const Json&,
                                      ready["transcribe/video"]},
               {"can_separate_songs", ready["separate/audio"]},
               {"can_separate_lead_vocals", ready["separate-lead/audio"]},
+              {"can_extract_depth", ready["depth/image"]},
+              {"can_extract_poses", ready["pose/image"]},
+              {"can_extract_edges", ready["edges/image"]},
+              {"can_follow_control_clips", follows},
               {"can_upscale", ready["upscale/image"] ||
                                   ready["upscale/video"]},
               {"can_make_shots", video},
@@ -12087,6 +12193,68 @@ Controller::AgentHost::t_separate_sound(Session& s, Step& step,
 }
 
 Result<Json>
+Controller::AgentHost::t_extract_guide(Session& s, Step& step,
+                                       const Json& args,
+                                       std::vector<fs::path>&)
+{
+  const auto asset = AssetId::parse(text_arg(args, "asset"));
+  if (!asset) {
+    return make_error(Code::InvalidArgument, "which picture or clip?");
+  }
+  const std::string kind = squeezed(text_arg(args, "kind"));
+  const bool pose = kind.starts_with("pose") || kind.starts_with("skel");
+  const bool edges = kind.starts_with("edge") || kind == "canny";
+  if (!pose && !edges && !kind.starts_with("depth")) {
+    return make_error(Code::InvalidArgument,
+                      "kind is depth (near and far), pose (people's "
+                      "skeletons) or edges (outlines)");
+  }
+  // Edges need no model: Canny, the engine's own.
+  const models::ModelEntry* named = nullptr;
+  if (!edges) {
+    VALTZ_ASSIGN(named, model_for_(pose ? "pose" : "depth",
+                                   text_arg(args, "model")));
+  }
+  auto undo = _c.command_(s.project, "agent", AssetId{}, "",
+                          {{"tool", step.tool}, {"title", step.title}});
+  Controller::AssetOpRequest req;
+  req.project = s.project;
+  req.asset = *asset;
+  req.operation = pose ? "pose" : edges ? "edges" : "depth";
+  if (named) {
+    req.model = named->id;
+  }
+  req.options = Json::object();
+  for (const char* k : {"look", "over"}) {
+    if (const auto v = text_arg(args, k); !v.empty()) {
+      req.options[k] = squeezed(v);
+    }
+  }
+  if (args.contains("short_side") && args["short_side"].is_number()) {
+    req.options["short_side"] = args["short_side"].get<int>();
+  }
+  for (const char* k : {"low_threshold", "high_threshold"}) {
+    if (args.contains(k) && args[k].is_number()) {
+      req.options[k] = args[k].get<double>();
+    }
+  }
+  for (const char* k : {"hands", "face", "feet"}) {
+    if (args.contains(k) && args[k].is_boolean()) {
+      req.options[k] = args[k].get<bool>();
+    }
+  }
+  VALTZ_ASSIGN(auto made, _c.run_asset_operation(std::move(req)));
+  book_(s, step, made.job);
+  Json r = {{"job", made.job.str()}, {"queued", true}};
+  if (!made.made.empty()) {
+    r["guide"] = made.made.front().str();
+  }
+  r["note"] = "Made in the background: wait_for_generations, then give a "
+              "clip's guide to generate_video as `control`.";
+  return r;
+}
+
+Result<Json>
 Controller::AgentHost::t_view_frames(Session& s, Step& step, const Json& args,
                                      std::vector<fs::path>& shown)
 {
@@ -13571,6 +13739,36 @@ Controller::AgentHost::t_generate_video(Session& s, Step& step,
     m = beside_m;
     named = !want.empty();
   }
+  // FOLLOWING A CONTROL CLIP (its ControlNet, FL2VA's): the model that
+  // has one, the one named or the first here -- refused beside the rest,
+  // by the core, by name.
+  std::optional<AssetId> control;
+  if (const auto f = text_arg(args, "control"); !f.empty()) {
+    VALTZ_ASSIGN(control, asset_arg(f, AssetKind::Video));
+    const auto follows = [](const models::ModelEntry& e) {
+      return jget(jget(e.engine, "vpipe", Json::object()), "controlnet",
+                  Json()).is_object();
+    };
+    if (!want.empty()) {
+      VALTZ_ASSIGN(m, model_for_("shot", want));
+      named = m != nullptr;
+      if (m && !follows(*m)) {
+        return make_error(Code::Unsupported, std::format(
+            "{} follows no control clip: leave `model` out (MiniMax H3 "
+            "FL2VA does)", m->name));
+      }
+    }
+    for (const auto& e : _c._catalog.models()) {
+      if (!m && follows(e) && _c.runs_soon(e, "video", "generate")) {
+        m = &e;
+      }
+    }
+    if (!m) {
+      return make_error(Code::Unsupported,
+                        "no video model that follows a control clip runs "
+                        "here: MiniMax H3 FL2VA and its ControlNet");
+    }
+  }
   // Made to a sound: a model that is (FL2VA), the one named or Auto's.
   if (!m && voice) {
     if (!want.empty()) {
@@ -13722,7 +13920,8 @@ Controller::AgentHost::t_generate_video(Session& s, Step& step,
   Json given_dit;
   if (tr.ok() && _c._store->info(*m).frame &&
       !jget(tr->tuning, "hyperflow_flash", false) &&
-      !jget(tr->tuning, "pi_h3", false)) {
+      !jget(tr->tuning, "pi_h3", false) &&
+      !jget(tr->tuning, "ultraframe", false)) {
     const auto keys = frame_dits_here(_c._catalog, *_c._store, *m);
     if (!keys.empty()) {
       Json more = targs;
@@ -13816,6 +14015,7 @@ Controller::AgentHost::t_generate_video(Session& s, Step& step,
   req.last = last;
   req.references = pictures;
   req.audio_guide = voice;
+  req.control = control;
   if (soundtrack) {
     req.reference_sound = true;
   }
@@ -13863,6 +14063,11 @@ Controller::AgentHost::t_generate_video(Session& s, Step& step,
   }
   req.preference = tuned.preference;
   req.tuning = tuned.tuning;
+  if (control && args.contains("control_strength") &&
+      args["control_strength"].is_number()) {
+    req.tuning["controlnet_scale"] = std::clamp(
+        args["control_strength"].get<double>(), 0.0, 2.0);
+  }
   // From the latents the clip kept (none, or not covering its end: made
   // without, submit_shot_); its own kept, for the shot after it.
   req.continue_latents = continuing && !by_reference;

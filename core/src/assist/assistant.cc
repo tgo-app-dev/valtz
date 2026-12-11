@@ -2061,6 +2061,10 @@ shot_prompt(const ShotText& t)
   return clip_sections(s);
 }
 
+namespace {
+std::string ideogram_caption(std::string_view reply, std::string* title);
+}
+
 Result<EnhanceResult>
 parse_enhance_reply(std::string_view reply)
 {
@@ -2079,6 +2083,13 @@ parse_enhance_reply(std::string_view reply)
   }
   for (const char* k : {"aspect_ratio", "target_aspect_ratio"}) {
     if (out.aspect.empty()) { out.aspect = jget<std::string>(j, k, ""); }
+  }
+  // A structured caption (Ideogram 4.6's skills: a picture's caption, or
+  // an edit's instruction caption): the object itself is the prompt, as
+  // the model reads JSON written into its box (ideogram_caption).
+  std::string caption_title;
+  if (out.prompt.empty() && j.contains("json_prompt")) {
+    out.prompt = ideogram_caption(reply, &caption_title);
   }
   // A caption draft (MOSS-Image's skill): the caption is the prompt.
   if (out.prompt.empty() && !j.contains("items")) {
@@ -2161,6 +2172,9 @@ parse_enhance_reply(std::string_view reply)
   }
   out.negative = jget<std::string>(j, "negative", "");
   out.title = jget<std::string>(j, "title", "");
+  if (out.title.empty()) {
+    out.title = caption_title;
+  }
   if (out.aspect.empty()) {
     out.aspect = jget<std::string>(j, "wh_ratio", "");
   }
@@ -2295,6 +2309,80 @@ partial_string(std::string_view s, std::size_t& i, bool& done)
   }
   drop_cut_character(out);
   return out;
+}
+
+// IDEOGRAM 4.6's structured caption out of a reply (its skills' "json_
+// prompt": a picture's caption, or an edit's instruction caption), laid
+// out in the writer's key order -- Json sorts keys, and the model's own
+// checker reads them in order -- with a small helper's slips put right:
+// a "title" written inside it lifted out (into `title`), anything beside
+// an instruction caption left out, a misspelt
+// "compositional_deconstruction" (which makes the model read the whole
+// as words) named right. Empty: none there.
+std::string
+ideogram_caption(std::string_view reply, std::string* title)
+{
+  using OJson = nlohmann::ordered_json;
+  OJson whole;
+  bool found = false;
+  for (std::size_t start = reply.find('{');
+       !found && start != std::string_view::npos;
+       start = reply.find('{', start + 1)) {
+    int depth = 0;
+    bool in_str = false, esc = false;
+    for (std::size_t i = start; i < reply.size(); ++i) {
+      const char c = reply[i];
+      if (in_str) {
+        if (esc) {
+          esc = false;
+        } else if (c == '\\') {
+          esc = true;
+        } else if (c == '"') {
+          in_str = false;
+        }
+        continue;
+      }
+      if (c == '"') {
+        in_str = true;
+      } else if (c == '{') {
+        ++depth;
+      } else if (c == '}' && --depth == 0) {
+        whole = OJson::parse(reply.substr(start, i - start + 1), nullptr,
+                             /*allow_exceptions=*/false);
+        found = whole.is_object();
+        break;
+      }
+    }
+  }
+  if (!found || !whole.contains("json_prompt") ||
+      !whole["json_prompt"].is_object()) {
+    return {};
+  }
+  OJson c = whole["json_prompt"];
+  if (auto t = c.find("title"); t != c.end()) {
+    if (t->is_string()) {
+      *title = t->get<std::string>();
+    }
+    c.erase("title");
+  }
+  OJson out = OJson::object();
+  if (c.contains("instruction_caption")) {
+    out["instruction_caption"] = c["instruction_caption"];
+  } else if (c.contains("high_level_description")) {
+    const bool named = c.contains("compositional_deconstruction");
+    bool renamed = named;
+    for (auto& [k, v] : c.items()) {
+      if (!renamed && k.starts_with("compositional") && v.is_object()) {
+        out["compositional_deconstruction"] = v;
+        renamed = true;
+      } else {
+        out[k] = v;
+      }
+    }
+  } else {
+    return {};
+  }
+  return out.dump(2, ' ', false, OJson::error_handler_t::replace);
 }
 
 // Past a value of no interest (a number, an object, ...): false while it
@@ -2575,6 +2663,15 @@ partial_enhance_reply(std::string_view s)
         std::string e = partial_string(s, i, done);
         *into += (into->empty() ? "" : sep) + e;
       }
+      if (!closed) {
+        break;
+      }
+    } else if (key == "json_prompt" && s[i] == '{') {
+      // A structured caption, shown as it is written; the whole reply
+      // lays it out.
+      const std::size_t from = i;
+      const bool closed = skip_value(s, i);
+      rewritten = std::string(s.substr(from, i - from));
       if (!closed) {
         break;
       }

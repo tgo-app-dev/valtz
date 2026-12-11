@@ -1,9 +1,7 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
-    "" : {
-
-    },
+    "" : {},
     " or " : {
       "localizations" : {
         "zh-Hans" : {
@@ -593,6 +591,22 @@
         }
       }
     },
+    "%@ is a part of %@: remove that first, or take it off its layer." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "%1$@ is a part of %2$@: remove that first, or take it off its layer."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "%1$@ 是 %2$@ 的一部分：请先移除后者，或把它从图层上拿下来。"
+          }
+        }
+      }
+    },
     "%@ is asked for; this Mac gives it about %@, the most its GPU keeps in memory beside the rest of the model." : {
       "localizations" : {
         "en" : {
@@ -605,6 +619,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "设定为 %1$@；这台 Mac 约能给 %2$@——除模型其余部分外，GPU 能常驻内存的上限。"
+          }
+        }
+      }
+    },
+    "%@ is being made: stop its task first." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "%@ 正在生成：请先停止它的任务。"
           }
         }
       }
@@ -630,6 +654,7 @@
       }
     },
     "%@ is in use: on the stage, in the prompt, or a part of another asset." : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -809,6 +834,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "以下各项就位后，%@ 即可使用："
+          }
+        }
+      }
+    },
+    "%@ is what the stage goes back to after a picture or a task: let that finish first." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "%@ 是舞台在显示图片或任务之后要回到的内容：请先等它结束。"
           }
         }
       }
@@ -2936,6 +2971,26 @@
         }
       }
     },
+    "A clip following a control clip is made from the words alone: %@ items of the row are left out." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "跟随控制片段的片段只按文字生成：参考栏中的 %@ 项未被使用。"
+          }
+        }
+      }
+    },
+    "A clip following a control clip is made from the words alone: the rest of the row is left out." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "跟随控制片段的片段只按文字生成：参考栏中的其余素材未被使用。"
+          }
+        }
+      }
+    },
     "A clip from references made past 768P is refined by MiniMax H3 FL2VA, which sees no references: the micro agent is shown the reference pictures and writes what the refine reads" : {
       "localizations" : {
         "zh-Hans" : {
@@ -3059,6 +3114,16 @@
         }
       }
     },
+    "A draft, enlarged, then refined at the size; no VAE decoder" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "先出草稿，放大后按目标尺寸精修；不用 VAE 解码器"
+          }
+        }
+      }
+    },
     "A few lengths in seconds -- 2, 3, 5, 10, 15 -- beside a field for any other." : {
       "localizations" : {
         "zh-Hans" : {
@@ -3166,6 +3231,26 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "受限模型：需在“设置 › 功能”中接受其许可并提供令牌。"
+          }
+        }
+      }
+    },
+    "A gradient past this is a strong edge: ControlNet's examples use 100 and 200" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "梯度超过此值即为强边缘：ControlNet 的示例使用 100 和 200"
+          }
+        }
+      }
+    },
+    "A gradient past this is an edge where it joins a strong one: lower finds more texture" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "梯度超过此值、且与强边缘相连时算作边缘：越低找到的纹理越多"
           }
         }
       }
@@ -5204,6 +5289,16 @@
         }
       }
     },
+    "As They Come" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "随到随算"
+          }
+        }
+      }
+    },
     "As Valtz looked when you last used it: light or dark as the light bulb last left it, else as it opened." : {
       "localizations" : {
         "zh-Hans" : {
@@ -6670,6 +6765,36 @@
         }
       }
     },
+    "Black" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "黑色"
+          }
+        }
+      }
+    },
+    "Black edges on white: a ControlNet reads white on black" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "白底黑色边缘：ControlNet 读取的是黑底白线"
+          }
+        }
+      }
+    },
+    "Black on White" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "白底黑线"
+          }
+        }
+      }
+    },
     "Blend" : {
       "localizations" : {
         "zh-Hans" : {
@@ -6696,6 +6821,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "模糊"
+          }
+        }
+      }
+    },
+    "Body" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "身体"
           }
         }
       }
@@ -6796,6 +6931,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "分支"
+          }
+        }
+      }
+    },
+    "Brightness" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "亮度"
           }
         }
       }
@@ -7006,6 +7151,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "正在取消…"
+          }
+        }
+      }
+    },
+    "Canny, as ControlNet's annotator draws edges: no model to download." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Canny，与 ControlNet 标注器绘制边缘的方式相同：无需下载模型。"
           }
         }
       }
@@ -7700,6 +7855,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "两侧各保留若干块精确计算，其余走线性"
+          }
+        }
+      }
+    },
+    "Cinema" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "电影"
           }
         }
       }
@@ -8536,6 +8701,16 @@
         }
       }
     },
+    "Colour" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "彩色"
+          }
+        }
+      }
+    },
     "Colour fix" : {
       "localizations" : {
         "zh-Hans" : {
@@ -9250,6 +9425,46 @@
         }
       }
     },
+    "Control Clip (ControlNet)" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "控制片段（ControlNet）"
+          }
+        }
+      }
+    },
+    "Control clip: the new clip follows its edges, depth or pose, cut to its length (%@ s)" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "控制片段：新片段跟随它的边缘、深度或姿态，按片段长度截取（%@ 秒）"
+          }
+        }
+      }
+    },
+    "ControlNet" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "ControlNet"
+          }
+        }
+      }
+    },
+    "ControlNet strength" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "ControlNet 强度"
+          }
+        }
+      }
+    },
     "Conversations %@" : {
       "localizations" : {
         "zh-Hans" : {
@@ -9936,6 +10151,26 @@
         }
       }
     },
+    "DWD UltraFrame" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "DWD UltraFrame"
+          }
+        }
+      }
+    },
+    "DWD UltraFrame runs in its place" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "由 DWD UltraFrame 代替运行"
+          }
+        }
+      }
+    },
     "DWD, Decoding Without a Decoder: at the last step the DiT's features become the frames through the adapter's own pixel head, and the video VAE is never loaded -- a lighter decode (3.1 GB against 5.8 at 832 × 480 × 73). Off, the clip is decoded by the VAE as usual. With it, a clip past 768P is made at its size in one pass (there is no latent to regenerate) and keeps no latents." : {
       "extractionState" : "stale",
       "localizations" : {
@@ -10374,6 +10609,17 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "位深"
+          }
+        }
+      }
+    },
+    "Depth Estimation" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "深度估计"
           }
         }
       }
@@ -10931,6 +11177,16 @@
         }
       }
     },
+    "Download Depth Pro 2 in Settings › Capabilities › Depth Estimation to extract depth" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "请在“设置 › 能力 › 深度估计”中下载 Depth Pro 2 以提取深度"
+          }
+        }
+      }
+    },
     "Download From" : {
       "localizations" : {
         "zh-Hans" : {
@@ -10987,6 +11243,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "请在“设置 › 能力”中下载所需的模型"
+          }
+        }
+      }
+    },
+    "Download a pose model and the person detector in Settings › Capabilities › Pose Estimation to extract poses" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "请在“设置 › 能力 › 姿态估计”中下载一个姿态模型和人物检测器以提取姿态"
           }
         }
       }
@@ -11575,6 +11841,16 @@
         }
       }
     },
+    "Drawn on" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "绘制于"
+          }
+        }
+      }
+    },
     "Draws at %@ × %@" : {
       "localizations" : {
         "en" : {
@@ -12008,6 +12284,26 @@
         }
       }
     },
+    "Each person also read mirrored and the two averaged: steadier, and cheap with RTMW" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "每个人再镜像读取一次并取平均：更稳定，RTMW 上代价很小"
+          }
+        }
+      }
+    },
+    "Each person also read mirrored and the two averaged: steadier, twice the work with Sapiens" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "每个人再镜像读取一次并取平均：更稳定，Sapiens 上计算量翻倍"
+          }
+        }
+      }
+    },
     "Each picture also encoded flipped left to right" : {
       "localizations" : {
         "zh-Hans" : {
@@ -12108,6 +12404,28 @@
         }
       }
     },
+    "Edges come with the next engine" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "边缘将随下一版引擎提供"
+          }
+        }
+      }
+    },
+    "Edges come with the next engine: update Valtz for them." : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "边缘将随下一版引擎提供：请更新 Valtz。"
+          }
+        }
+      }
+    },
     "Edit" : {
       "localizations" : {
         "zh-Hans" : {
@@ -12154,6 +12472,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "编辑副本"
+          }
+        }
+      }
+    },
+    "Edit a clip · %@" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "编辑片段 · %@"
           }
         }
       }
@@ -12786,12 +13114,32 @@
         }
       }
     },
+    "Every Colour" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "所有颜色"
+          }
+        }
+      }
+    },
     "Every band of the equalizer back to 0 dB, in every keyframe" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "均衡器的每个频段都回到 0 dB，所有关键帧皆然"
+          }
+        }
+      }
+    },
+    "Every colour: each pixel's strongest channel, as cv2.Canny reads a colour picture. Brightness alone loses edges between colours of one brightness" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "所有颜色：取每个像素最强的通道，与 cv2.Canny 读取彩色图片的方式相同。只用亮度会丢失亮度相同的颜色之间的边缘"
           }
         }
       }
@@ -13128,6 +13476,96 @@
         }
       }
     },
+    "Extract" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "提取"
+          }
+        }
+      }
+    },
+    "Extract Depth" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "提取深度"
+          }
+        }
+      }
+    },
+    "Extract Edges" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "提取边缘"
+          }
+        }
+      }
+    },
+    "Extract Pose" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "提取姿态"
+          }
+        }
+      }
+    },
+    "Extracting" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "正在提取"
+          }
+        }
+      }
+    },
+    "Extracting the depth of %@: it goes to Assets." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "正在提取 %@ 的深度：结果放入素材。"
+          }
+        }
+      }
+    },
+    "Extracting the edges of %@: they go to Assets." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "正在提取 %@ 的边缘：结果放入素材。"
+          }
+        }
+      }
+    },
+    "Extracting the guide" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "正在提取引导"
+          }
+        }
+      }
+    },
+    "Extracting the poses in %@: they go to Assets." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "正在提取 %@ 中的姿态：结果放入素材。"
+          }
+        }
+      }
+    },
     "Eyedropper" : {
       "localizations" : {
         "zh-Hans" : {
@@ -13144,6 +13582,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "FL2VA 的任务及其权重：每个片段窗口抽取一种——以其首帧和尾帧为关键帧，并同时提供给文本编码器"
+          }
+        }
+      }
+    },
+    "Face" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "面部"
           }
         }
       }
@@ -13165,6 +13613,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "快速"
+          }
+        }
+      }
+    },
+    "Fast 2 + 1 steps, Cinema 3 + 1, Draft 1 + 1" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "快速 2 + 1 步，电影 3 + 1，草稿 1 + 1"
           }
         }
       }
@@ -13255,6 +13713,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "前馈层在神经网络引擎上运行，与 GPU 并行"
+          }
+        }
+      }
+    },
+    "Feet" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "脚部"
           }
         }
       }
@@ -13396,6 +13864,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "按名称查找图层"
+          }
+        }
+      }
+    },
+    "Find people at" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "人物检测阈值"
           }
         }
       }
@@ -13677,6 +14155,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "舰队名称"
+          }
+        }
+      }
+    },
+    "Flip Test" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "翻转测试"
           }
         }
       }
@@ -14076,6 +14564,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "由前后两侧预测的帧：文件更小；一些旧播放器和编辑软件需要关闭它"
+          }
+        }
+      }
+    },
+    "Frames read together: more is steadier and holds more memory" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "一起读取的帧数：越多越稳定，占用内存也越多"
           }
         }
       }
@@ -15055,6 +15553,26 @@
         }
       }
     },
+    "Grey (for ControlNet)" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "灰度（用于 ControlNet）"
+          }
+        }
+      }
+    },
+    "Grey, near light and far dark, is what a depth ControlNet reads; colour is to look at" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "灰度（近亮远暗）是深度 ControlNet 读取的形式；彩色用于观看"
+          }
+        }
+      }
+    },
     "Group Layers" : {
       "localizations" : {
         "zh-Hans" : {
@@ -15091,6 +15609,26 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "引导强度"
+          }
+        }
+      }
+    },
+    "Guide" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "引导"
+          }
+        }
+      }
+    },
+    "Guide Extraction" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "引导提取"
           }
         }
       }
@@ -15173,6 +15711,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "步数减半"
+          }
+        }
+      }
+    },
+    "Hands" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "手部"
           }
         }
       }
@@ -15850,6 +16398,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "关键帧到下一个关键帧的过渡方式：请将播放头移到关键帧上"
+          }
+        }
+      }
+    },
+    "How closely a clip follows its control clip" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "片段跟随控制片段的紧密程度"
           }
         }
       }
@@ -16987,6 +17545,58 @@
         }
       }
     },
+    "Its depth or its people's poses, drawn as a guide a clip can follow — MiniMax H3 FL2VA's ControlNet — into the Scratch Tray" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "它的深度或其中人物的姿态，绘制为视频可跟随的引导（MiniMax H3 FL2VA 的 ControlNet），放入草稿托盘"
+          }
+        }
+      }
+    },
+    "Its depth, grey -- near light, far dark -- a picture or clip beside it: a guide a clip can follow" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "它的深度，灰度（近亮远暗），作为旁边的一张图片或一段视频：视频可跟随的引导"
+          }
+        }
+      }
+    },
+    "Its depth, its people's poses or its edges, drawn as a guide a clip can follow — MiniMax H3 FL2VA's ControlNet — into the Scratch Tray" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "它的深度、其中人物的姿态或它的边缘，绘制为视频可跟随的引导（MiniMax H3 FL2VA 的 ControlNet），放入草稿托盘"
+          }
+        }
+      }
+    },
+    "Its edges by Canny, white on black, a picture or clip beside it: a guide a clip can follow" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "用 Canny 提取的边缘，黑底白线，作为旁边的一张图片或一段视频：视频可跟随的引导"
+          }
+        }
+      }
+    },
+    "Its edges, a picture or clip beside it: a guide a clip can follow" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "它的边缘，作为旁边的一张图片或一段视频：视频可跟随的引导"
+          }
+        }
+      }
+    },
     "Its file is missing: %@" : {
       "localizations" : {
         "zh-Hans" : {
@@ -17099,6 +17709,16 @@
         }
       }
     },
+    "Its people's poses drawn as skeletons on black, a picture or clip beside it: a guide a clip can follow" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "其中人物的姿态，以骨架绘制在黑底上，作为旁边的一张图片或一段视频：视频可跟随的引导"
+          }
+        }
+      }
+    },
     "Its pixel head makes the frames: recommended" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -17136,6 +17756,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "在显示它的图层上将场景作为书签：|< 和 >| 会停在书签处，拖动时也会吸附到书签"
+          }
+        }
+      }
+    },
+    "Its short side at most, in pixels: a clip it is to guide is fitted to its frame anyway, and smaller is faster" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "短边最大像素：被引导的视频无论如何都会适配到其画面，越小越快"
           }
         }
       }
@@ -17784,6 +18414,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "左"
+          }
+        }
+      }
+    },
+    "L2 Magnitude" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "L2 幅值"
           }
         }
       }
@@ -18881,6 +19521,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "长对话"
+          }
+        }
+      }
+    },
+    "Look" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "外观"
           }
         }
       }
@@ -20114,6 +20764,16 @@
         }
       }
     },
+    "Model's Skeleton" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "模型自带骨架"
+          }
+        }
+      }
+    },
     "Model's own" : {
       "localizations" : {
         "zh-Hans" : {
@@ -20241,6 +20901,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "更多控制"
+          }
+        }
+      }
+    },
+    "More tools" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "更多工具"
           }
         }
       }
@@ -21232,6 +21902,16 @@
         }
       }
     },
+    "No depth model here: download Depth Pro 2 in Settings › Capabilities › Depth Estimation." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "这里没有深度模型：请在“设置 › 能力 › 深度估计”中下载 Depth Pro 2。"
+          }
+        }
+      }
+    },
     "No edit model" : {
       "localizations" : {
         "zh-Hans" : {
@@ -21483,6 +22163,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "没有图片"
+          }
+        }
+      }
+    },
+    "No pose model here: download Sapiens or RTMW, and the YOLOX person detector beside it, in Settings › Capabilities › Pose Estimation." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "这里没有姿态模型：请在“设置 › 能力 › 姿态估计”中下载 Sapiens 或 RTMW，以及配套的 YOLOX 人物检测器。"
           }
         }
       }
@@ -23058,6 +23748,26 @@
         }
       }
     },
+    "OpenPose" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "OpenPose"
+          }
+        }
+      }
+    },
+    "OpenPose is drawn as DWPose draws it: what pose ControlNets were trained on" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "OpenPose 按 DWPose 的方式绘制：姿态 ControlNet 训练所用的形式"
+          }
+        }
+      }
+    },
     "Operation" : {
       "localizations" : {
         "zh-Hans" : {
@@ -24341,6 +25051,17 @@
         }
       }
     },
+    "Pose Estimation" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "姿态估计"
+          }
+        }
+      }
+    },
     "Position" : {
       "localizations" : {
         "zh-Hans" : {
@@ -25296,6 +26017,16 @@
         }
       }
     },
+    "Read" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "读取"
+          }
+        }
+      }
+    },
     "Read %@ of %@ tokens." : {
       "localizations" : {
         "en" : {
@@ -25938,6 +26669,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "取消蒙版：恢复为普通图层"
+          }
+        }
+      }
+    },
+    "Relic Studios' DWD UltraFrame: an adapter of MiniMax H3 Ref2VA that makes a clip in two stages -- a draft at about half the size on the first steps of its grid, its latent enlarged by Alissonerdx's LMS latent upscaler, then refined at the size asked on the rest, its soundtrack carried and denoised again -- the last step's features decoded straight to frames by its pixel head, no VAE decoder. The release's recipe is 768 × 1344 to 1440 × 2560. From words or references. It runs on Comfy-Org's PRUNED Ref2VA DiT (21 GB at int8; its text encoder and VAEs are Ref2VA's); its steps, grid and shifts are its own; it takes a LoRA slot in place of the Turbo LoRA, and HyperFlow, Pika H3 Flex, TaoMate, VDN and MotionCache are off with it. Not for a clip continued, never split with a paired Mac; past 768P no refiner runs after it. On an M5, Fast's int8 Per Token tier runs its int8 base as stored. The adapter is under the AGPL-3.0. No Favor preset turns it on." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Relic Studios 的 DWD UltraFrame：MiniMax H3 Ref2VA 的适配器，分两个阶段生成片段——先在其网格的前几步以约一半尺寸生成草稿，由 Alissonerdx 的 LMS 潜空间放大器放大草稿的潜变量，再在其余步数中按所需尺寸精修，同时携带并重新去噪其音轨——最后一步的特征由其像素头直接解码为画面，无需 VAE 解码器。官方配方为 768 × 1344 到 1440 × 2560。可由文字或参考生成。它运行在 Comfy-Org 的剪枝版 Ref2VA DiT 上（int8 版 21 GB；其文本编码器和 VAE 用 Ref2VA 的）；步数、网格和偏移都是它自己的；它占用一个 LoRA 槽位，替代 Turbo LoRA，同时关闭 HyperFlow、Pika H3 Flex、TaoMate、VDN 和 MotionCache。不用于续接片段，也不会与配对 Mac 拆分；超过 768P 后不再运行精修器。在 M5 上，快速档的 int8 逐 Token 层级按原样运行其 int8 底模。该适配器采用 AGPL-3.0 许可。没有任何偏好预设会开启它。"
           }
         }
       }
@@ -29553,6 +30294,16 @@
         }
       }
     },
+    "Sobel" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Sobel"
+          }
+        }
+      }
+    },
     "Softness" : {
       "localizations" : {
         "zh-Hans" : {
@@ -30406,6 +31157,26 @@
         }
       }
     },
+    "Steadier" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "更稳定"
+          }
+        }
+      }
+    },
+    "Steadier: each frame sees the frames after it too, in overlapping windows. As They Come: from the frames before alone" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "更稳定：每帧也参考其后的帧，以重叠窗口计算。随到随算：只参考之前的帧"
+          }
+        }
+      }
+    },
     "Steer the clip with this Dial" : {
       "localizations" : {
         "zh-Hans" : {
@@ -30848,6 +31619,16 @@
         }
       }
     },
+    "Style" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "样式"
+          }
+        }
+      }
+    },
     "Suggested prompt" : {
       "localizations" : {
         "zh-Hans" : {
@@ -31252,6 +32033,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "目前接受任务。这台 Mac 为成员运行任务时，其窗口将交由该任务使用，直到任务结束。"
+          }
+        }
+      }
+    },
+    "Talking picture · %@" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "会说话的图片 · %@"
           }
         }
       }
@@ -31765,6 +32556,16 @@
         }
       }
     },
+    "The Picture" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "原画面"
+          }
+        }
+      }
+    },
     "The Procedural tab over the prompt (⌘4): say what to draw, and a model writes a program — JavaScript with a canvas, SVG, WebGL, three.js or Babylon.js — that Valtz draws as a picture or a clip, then looks at and puts right. Programs run in a sandboxed page with no network and no files; each drawing lands in Assets beside its program. It thinks where the Agent does: the Agentic Helper, or the cloud." : {
       "localizations" : {
         "zh-Hans" : {
@@ -32168,6 +32969,16 @@
         }
       }
     },
+    "The derivative's size: 5 × 5 gives gradients four to eight times larger, so it wants higher thresholds" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "求导核的大小：5 × 5 的梯度大四到八倍，需要更高的阈值"
+          }
+        }
+      }
+    },
     "The engine Valtz runs its models on." : {
       "localizations" : {
         "zh-Hans" : {
@@ -32351,6 +33162,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "生成设置：模型、尺寸，以及速度和精细程度。"
+          }
+        }
+      }
+    },
+    "The gradient's length, √(dx² + dy²), in place of |dx| + |dy|" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "用梯度的长度 √(dx² + dy²) 代替 |dx| + |dy|"
           }
         }
       }
@@ -32686,6 +33507,16 @@
         }
       }
     },
+    "The new clip follows this clip's edges, depth or pose, cut to its length; it is made from the words alone" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "新片段跟随这个片段的边缘、深度或姿态，按其长度截取；只按文字生成"
+          }
+        }
+      }
+    },
     "The next match (Return)" : {
       "localizations" : {
         "zh-Hans" : {
@@ -32812,6 +33643,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "峰值低于平均值：不设峰值"
+          }
+        }
+      }
+    },
+    "The person detector's confidence: lower finds more people, and more that are not" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "人物检测器的置信度：越低找到的人越多，误检也越多"
           }
         }
       }
@@ -33086,6 +33927,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "该版本自带的解码器：约快 3.6 倍，有损"
+          }
+        }
+      }
+    },
+    "The release's three modes: Fast (two draft steps and one refine, the default), Cinema (three and one) and Draft (one and one)." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "官方的三种模式：快速（两步草稿加一步精修，默认）、电影（三步加一步）和草稿（一步加一步）。"
           }
         }
       }
@@ -33903,6 +34754,16 @@
         }
       }
     },
+    "This engine has no edge detector: update Valtz for a newer vpipe." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "此引擎没有边缘检测器：请更新 Valtz 以获得更新的 vpipe。"
+          }
+        }
+      }
+    },
     "This engine runs it." : {
       "localizations" : {
         "zh-Hans" : {
@@ -34019,6 +34880,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "此 vpipe 没有节拍跟踪器：请安装带有 beat-track 的版本"
+          }
+        }
+      }
+    },
+    "This vpipe has no edge detector: update Valtz for a newer one" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "此 vpipe 没有边缘检测器：请更新 Valtz 以获得更新的版本"
           }
         }
       }
@@ -35059,6 +35930,26 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "Ultra 级"
+          }
+        }
+      }
+    },
+    "UltraFrame" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "UltraFrame"
+          }
+        }
+      }
+    },
+    "UltraFrame mode" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "UltraFrame 模式"
           }
         }
       }
@@ -37396,6 +38287,16 @@
         }
       }
     },
+    "Window: %@ frames" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "窗口：%@ 帧"
+          }
+        }
+      }
+    },
     "Windows a clip" : {
       "localizations" : {
         "zh-Hans" : {
@@ -37472,6 +38373,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "添加 Valtz 的 MCP 服务器后，工具框架也能用 Valtz 的工具处理最前面的项目。"
+          }
+        }
+      }
+    },
+    "With a clip in the prompt's row marked Control Clip, MiniMax H3 FL2VA follows its edges, depth or pose through alibaba-pai's ControlNet Union 2.0: each control block's output is scaled by this before it is added to the main stack. 1, as released, follows the control most closely; lower lets the words and the model's own motion take over; 0 turns it off. Only a clip with a control clip reads it." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "当提示词参考栏中的某个片段被标为控制片段时，MiniMax H3 FL2VA 通过 alibaba-pai 的 ControlNet Union 2.0 跟随它的边缘、深度或姿态：每个控制块的输出先乘以此值，再加到主干上。1（发布时的设定）最紧密地跟随控制；更低则让文字和模型自身的运动占上风；0 关闭控制。只有带控制片段的片段会读取它。"
           }
         }
       }
@@ -39656,6 +40567,108 @@
         }
       }
     },
+    "core.control_alone" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A clip that follows a control clip is made from words alone: no first or last frame, reference, sound or continuation beside it."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "跟随控制片段的片段只按文字生成：不能同时使用首帧、尾帧、参考、声音或续接。"
+          }
+        }
+      }
+    },
+    "core.control_needs_clip" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“{name}” is not a clip: a control is a clip (an edge map, a depth map, a pose)."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "“{name}”不是片段：控制必须是片段（边缘图、深度图、姿态）。"
+          }
+        }
+      }
+    },
+    "core.control_needs_engine" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "{model} follows a control clip only on a newer engine: update Valtz."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "{model} 需要更新的引擎才能跟随控制片段：请更新 Valtz。"
+          }
+        }
+      }
+    },
+    "core.control_not_for_model" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "{model} does not follow a control clip."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "{model} 不能跟随控制片段。"
+          }
+        }
+      }
+    },
+    "core.control_not_installed" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "{model} is not downloaded: get it in Settings › Capabilities › MiniMax H3."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "{model} 尚未下载：请在 设置 › 功能 › MiniMax H3 中获取。"
+          }
+        }
+      }
+    },
+    "core.control_with_option" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "{option} does not run with a control clip: turn it off in Custom."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "{option} 不能与控制片段一起使用：请在“自定义”中关闭它。"
+          }
+        }
+      }
+    },
     "core.decompose_clip_sound" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -39822,6 +40835,23 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "Hugging Face 拒绝了 {model} 的令牌：请用同一账户在其页面上接受许可，并确认该令牌具有读取权限。"
+          }
+        }
+      }
+    },
+    "core.edges_need_engine" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This engine has no edge detector (vpipe's edge-detect): update Valtz for a newer vpipe to extract edges."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "此引擎没有边缘检测器（vpipe 的 edge-detect）：请更新 Valtz 以获得更新的 vpipe 来提取边缘。"
           }
         }
       }
@@ -40553,6 +41583,23 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "只能从片段中抓取帧。"
+          }
+        }
+      }
+    },
+    "core.guide_kind" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A guide is extracted from a picture or a clip: \"{name}\" is neither."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "引导只能从图片或视频中提取：“{name}”两者都不是。"
           }
         }
       }
@@ -41305,6 +42352,23 @@
         }
       }
     },
+    "core.no_depth_model" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No depth model is here: get Depth Pro 2 in Settings › Capabilities › Depth Estimation."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "这里没有深度模型：请在“设置 › 能力 › 深度估计”中获取 Depth Pro 2。"
+          }
+        }
+      }
+    },
     "core.no_download_running" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -41471,6 +42535,40 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "这里没有微型代理：请在“设置 › 能力”中下载 LFM3-VL 2B，或在“设置 › 智能助手”中打开微型代理。"
+          }
+        }
+      }
+    },
+    "core.no_pose_detector" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "{model} finds people with the YOLOX person detector: get it in Settings › Capabilities › Pose Estimation."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "{model} 用 YOLOX 人物检测器寻找人物：请在“设置 › 能力 › 姿态估计”中获取。"
+          }
+        }
+      }
+    },
+    "core.no_pose_model" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No pose model is here: get Sapiens or RTMW, and the person detector beside it, in Settings › Capabilities › Pose Estimation."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "这里没有姿态模型：请在“设置 › 能力 › 姿态估计”中获取 Sapiens 或 RTMW，以及配套的人物检测器。"
           }
         }
       }
@@ -42002,23 +43100,6 @@
         }
       }
     },
-    "core.project_same_open" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "“{name}” is a copy of “{open}”, which is open: close it first, or use Duplicate in its title's panel to make a copy that opens beside it."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "needs_review",
-            "value" : "“{name}”是已打开的“{open}”的副本：请先关闭它，或在其标题面板中使用“复制”，制作一个可同时打开的副本。"
-          }
-        }
-      }
-    },
     "core.project_untitled" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -42342,6 +43423,23 @@
         }
       }
     },
+    "core.scratch_is_projects" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The project's own composition stays in the project: it does not go to the Scratch Tray."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "项目自身的合成保留在项目中，不会放入草稿盘。"
+          }
+        }
+      }
+    },
     "core.separate_needs_sound" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -42542,6 +43640,23 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "暂不支持引导经过清理的“延续至片段末尾”。"
+          }
+        }
+      }
+    },
+    "core.split_control" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Made whole: a clip following a control clip runs its ControlNet on one Mac."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "整体生成：跟随控制片段的片段在一台 Mac 上运行其 ControlNet。"
           }
         }
       }
@@ -42916,6 +44031,23 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "整体训练：{model} 不支持跨 Mac 拆分训练。"
+          }
+        }
+      }
+    },
+    "core.split_ultraframe" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Made whole: DWD UltraFrame's draft and refine run on one Mac."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "整体生成：DWD UltraFrame 的草稿与精修在一台 Mac 上运行。"
           }
         }
       }
@@ -43515,6 +44647,108 @@
         }
       }
     },
+    "core.vidu_needs_clip" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "{model} edits a clip: put the clip in the prompt's row."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "{model} 用于编辑视频片段：请把片段放进提示词的素材行。"
+          }
+        }
+      }
+    },
+    "core.vidu_needs_engine" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "{model} needs a newer engine: update Valtz."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "{model} 需要更新版本的引擎：请更新 Valtz。"
+          }
+        }
+      }
+    },
+    "core.vidu_needs_picture" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "{model} makes a picture speak: put the picture in the prompt's row."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "{model} 让一张图片开口说话：请把这张图片放进提示词的素材行。"
+          }
+        }
+      }
+    },
+    "core.vidu_needs_sound" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "{model} needs what the picture says: put a sound, or a clip with sound, in the prompt's row."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "{model} 需要图片要说的内容：请把一段声音，或带声音的视频片段，放进提示词的素材行。"
+          }
+        }
+      }
+    },
+    "core.vidu_not_continued" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "{model} does not continue a clip: choose MiniMax H3 to continue it."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "{model} 不能续接片段：请选择 MiniMax H3 来续接。"
+          }
+        }
+      }
+    },
+    "core.vidu_sound_too_short" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“{name}” is shorter than half a second: {model} makes a clip as long as its sound, in half seconds."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "“{name}”短于半秒：{model} 生成的片段与声音等长，以半秒为单位。"
+          }
+        }
+      }
+    },
     "core.voice_kind" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -43784,6 +45018,54 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "清空"
+          }
+        }
+      }
+    },
+    "guide.depth" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Depth"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "深度"
+          }
+        }
+      }
+    },
+    "guide.edges" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Edges"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "边缘"
+          }
+        }
+      }
+    },
+    "guide.pose" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pose"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "姿态"
           }
         }
       }

@@ -563,6 +563,15 @@ Controller::split_plan_(const project::Recipe& r, const engine::ModelRef& ref,
   if (pi && std::ranges::find(families, "h3-pi") == families.end()) {
     return no(msg::kSplitPiH3);
   }
+  // DWD UltraFrame: two generate-video stages over one DiT (a draft, its
+  // latent enlarged, a refine) -- vpipe splits neither rank of it.
+  if (jget(t, "ultraframe", false)) {
+    return no(msg::kSplitUltraFrame);
+  }
+  // A ControlNet beside the DiT: vpipe refuses it on a split DiT.
+  if (r.params.contains("controlnet")) {
+    return no(msg::kSplitControl);
+  }
   // Custom's Sigmas (a picture's scheduler-select `sigmas`, H3's video
   // and audio sigmas, the 2K refine's own tuning too): a vpipe without
   // sigmas-as-run/1 takes the keys as no error and runs another grid --
@@ -688,7 +697,11 @@ Controller::split_plan_(const project::Recipe& r, const engine::ModelRef& ref,
                             !pi_dwd && family_needs.empty() &&
                             _engine->splits_decode() &&
                             jget(self, "splits_decode", false);
-  const bool peer_keeps = !picture && !split_decode &&
+  // A family whose every rank makes the whole clip (Vidu S3: its
+  // refiner split too, the decode on each -- `heads_only`): this Mac's is
+  // the one kept, the member's written and let go.
+  const bool heads_only = jget(widths, "heads_only", false);
+  const bool peer_keeps = !picture && !split_decode && !heads_only &&
                           decodes_there(c.pair_decode, frac) &&
                           !jget(r.params, "keep_latents", false);
   std::vector<std::string> needs = {r.model};
@@ -697,6 +710,14 @@ Controller::split_plan_(const project::Recipe& r, const engine::ModelRef& ref,
                         "dit_model", "curve_model"}) {
     if (const auto id = jget<std::string>(r.params, k, ""); !id.empty()) {
       needs.push_back(id);
+    }
+  }
+  // A model's supplements from other repositories (Vidu S3's T5Gemma,
+  // Wan2.2's VAE, wav2vec2): the member's rank reads them too.
+  const Json supplements = jget(mvp, "supplements", Json::object());
+  for (const auto& [part, id] : supplements.items()) {
+    if (id.is_string() && !id.get<std::string>().empty()) {
+      needs.push_back(id.get<std::string>());
     }
   }
   // A clip past 768P: the refiner, its latent upscaler, the model it
@@ -812,6 +833,14 @@ Controller::split_plan_(const project::Recipe& r, const engine::ModelRef& ref,
                                &plan);
       !st.ok()) {
     return st.error();
+  }
+  // Its feed-forward follows its heads (Vidu S3's stage refuses `ffn`);
+  // its ranks check they run one checkpoint before the first partial.
+  if (heads_only) {
+    plan.local.erase("ffn");
+    plan.peer.erase("ffn");
+    plan.local["checkpoint_id"] = true;
+    plan.peer["checkpoint_id"] = true;
   }
   plan.tuning = tuning_over;
   plan.own_weights = own_loras;

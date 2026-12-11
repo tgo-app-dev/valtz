@@ -86,6 +86,15 @@ inline constexpr char kCmdStats[] = "stats";
 // its consumer does.
 inline constexpr char kTapType[] = "valtz-tap";
 
+// A DEPTH MAP drawn as a ControlNet reads one (DESIGN §4e Guides): an
+// inverse depth -- f32 [1, H, W] (or [H, W]), 1/m, 0 at infinity, as
+// Depth Pro 2's depth-estimate writes it -- to u8 planar grey [3, H, W],
+// near white, far black: from a frame's far end to its near end, as MiDaS
+// and Depth Anything draw a map, the ends smoothed along a clip (`smooth`:
+// a new frame's share). The sideband (its time) goes on with each frame.
+inline constexpr char kDepthMapType[] = "valtz-depth-map";
+inline constexpr char kDepthMapSmooth[] = "smooth";
+
 // The tensor-parallel transport the plugin registers (vpipe's
 // generative-models/tensor-parallel.h): a split DiT's partial sums
 // between two Macs, over TCP a link each (DESIGN §11c).

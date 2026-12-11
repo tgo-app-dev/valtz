@@ -32,6 +32,11 @@ phase_of(std::string_view desc)
     {"relayvsr upscale", kPhaseDenoise},
     // Kandinsky ImageSR's tiles, each counted by its DiT's blocks.
     {"kandinsky image sr", kPhaseRestore},
+    // Vidu S3 (DESIGN §4y): the prompt encoded, the backbone's chunks,
+    // the refiner's windows doubled.
+    {"vidu-s3 prompt", kPhasePrepare},
+    {"vidu-s3 backbone", kPhaseDenoise},
+    {"vidu-s3 refine", kPhaseRefine},
     {"quantize", kPhaseQuantize},
     {"calibrate", kPhaseCalibrate},
     {"lora encode", kPhaseTrainEncode},

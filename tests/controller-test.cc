@@ -1205,6 +1205,66 @@ TEST(composition, a_scratch_result_is_accepted_with_its_chain)
   CHECK(b.p().asset(*copy).ok() && !has(*copy, "tray"));
 }
 
+// What the PROJECT uses is never the tray's: its composition is not made
+// scratch, a scratch asset it uses is saved (its tag dropped in the file)
+// and kept when the tray is cleared, and a scratch result landing on a
+// composition of the project's is accepted. Gen's Continue once put the
+// project's timeline of nine clips in the tray: hidden from Assets, left
+// out of two saves.
+TEST(composition, what_the_project_uses_is_never_the_trays)
+{
+  Bench b("scratch-project");
+  REQUIRE(b.ok());
+  Controller& ctl = *b.ctl;
+  auto pic = b.png("pic.png", 16, 16, {0x80, 0x20, 0x20, 0xff});
+  auto late = b.png("late.png", 16, 16, {0x20, 0x20, 0x80, 0xff});
+  REQUIRE(pic && late);
+  auto comp = ctl.derive_modified(b.pid, *pic, "Cut");
+  REQUIRE_OK(comp);
+  REQUIRE_OK(ctl.set_project_composition(b.pid, *comp));
+  auto has = [&](AssetId id, const char* t) {
+    auto a = b.p().asset(id);
+    return a.ok() && std::ranges::find(a->tags, t) != a->tags.end();
+  };
+  // Refused to the tray.
+  auto refused = ctl.mark_scratch(b.pid, *comp, true);
+  REQUIRE(!refused.ok());
+  CHECK(refused.error().key == "core.scratch_is_projects");
+  CHECK(!has(*comp, "scratch"));
+
+  // Scratch all the same (as an earlier Valtz left it), and the picture
+  // its layer shows: saved, and saved as the project's.
+  for (const AssetId id : {*comp, *pic}) {
+    REQUIRE_OK(b.p().update_asset(id, [](project::Asset& a) {
+      a.tags.push_back(project::kScratchTag);
+      a.tags.push_back("tray");
+      return ok_status();
+    }));
+  }
+  REQUIRE_OK(ctl.save_project(b.pid));
+  {
+    auto doc = project::read_project_file(b.root / "P.valtz" /
+                                          "project.cbor");
+    REQUIRE_OK(doc);
+    std::set<std::string> ids;
+    for (const auto& a : (*doc)["tables"]["assets"]) {
+      ids.insert(jget<std::string>(a, "id", ""));
+      const Json tags = jget(a, "tags", Json::array());
+      CHECK(std::ranges::find(tags, Json("scratch")) == tags.end());
+      CHECK(std::ranges::find(tags, Json("tray")) == tags.end());
+    }
+    CHECK(ids.contains(comp->str()) && ids.contains(pic->str()));
+  }
+  // The tray cleared: both kept.
+  REQUIRE_OK(ctl.clear_scratch_tray(b.pid));
+  CHECK(b.p().asset(*comp).ok() && b.p().asset(*pic).ok());
+
+  // A scratch result landing on it: the project's.
+  REQUIRE_OK(ctl.mark_scratch(b.pid, *late, true));
+  REQUIRE_OK(ctl.place_result(b.pid, *late, *comp));
+  CHECK(!has(*late, "scratch"));
+}
+
 // A tray item DROPPED alone (a tile's trash): scratch removed -- not
 // while something is made from it -- accepted only out of the tray; one
 // command each.
@@ -2188,6 +2248,91 @@ TEST(controller, tasks_queue_and_are_withdrawn_by_undo)
   }
 }
 
+// A Gen generation (scratch) that fails, or is stopped queued or
+// running, takes its never-made asset with it: nothing left in the
+// tray or on the stage to remove by hand. One made in Edit keeps its
+// asset (Assets says it failed); a scratch one made stays.
+TEST(controller, a_scratch_generation_stopped_or_failed_leaves_nothing)
+{
+  auto root = test::temp_dir("ctl-scratch-end");
+  const fs::path krea = root / "models" / "krea" / "Krea-2-Turbo";
+  fs::create_directories(krea);
+  std::ofstream(krea / "model.safetensors") << "w";
+  ControllerConfig cfg;
+  cfg.support_root = root / "support";
+  cfg.model_roots = {root / "models"};
+  cfg.with_engine = false;
+  cfg.extensions = false;
+  HeldEngine* engine = nullptr;
+  cfg.engine_factory = [&engine] {
+    auto e = std::make_unique<HeldEngine>();
+    engine = e.get();
+    return std::unique_ptr<engine::Engine>(std::move(e));
+  };
+  auto made = Controller::create(cfg);
+  REQUIRE_OK(made);
+  REQUIRE(engine != nullptr);
+  Controller& ctl = **made;
+  auto pid = ctl.create_project(root / "T.valtz", "scratch-end");
+  REQUIRE_OK(pid);
+  auto ask = [&](const char* words, bool scratch) {
+    GenerateImageRequest req;
+    req.project = *pid;
+    req.prompt = words;
+    req.model = "krea2-turbo";
+    req.width = 64;
+    req.height = 64;
+    req.scratch = scratch;
+    return ctl.generate_image(req);
+  };
+  auto asset_of = [&](JobId j) -> AssetId {
+    auto rec = ctl.jobs().get(j);
+    return rec ? rec->asset : AssetId{};
+  };
+  auto there = [&](AssetId a) { return ctl.project(*pid)->asset(a).ok(); };
+
+  auto run = ask("a red fox", true);
+  REQUIRE_OK(run);
+  auto queued = ask("a blue boat", true);
+  REQUIRE_OK(queued);
+  auto fails = ask("a grey owl", true);
+  REQUIRE_OK(fails);
+  auto edit = ask("a green kite", false);
+  REQUIRE_OK(edit);
+  const auto ar = asset_of(*run), aq = asset_of(*queued);
+  const auto af = asset_of(*fails), ae = asset_of(*edit);
+  CHECK(there(ar) && there(aq) && there(af) && there(ae));
+
+  // Stopped while queued: gone at once.
+  REQUIRE_OK(ctl.cancel(*queued));
+  CHECK(!there(aq));
+  // Stopped while running: gone as it ends.
+  engine->start(*run);
+  REQUIRE_OK(ctl.cancel(*run));
+  CHECK(there(ar));
+  engine->stopped(*run);
+  CHECK(!there(ar));
+  auto px = root / "px.png";
+  REQUIRE(write_png(px, 64, 64, {0x20, 0x80, 0xff, 0xff}));
+  // Failed: gone.
+  engine->start(*fails);
+  engine->fail(*fails, "out of luck");
+  CHECK(!there(af));
+  // Edit's, failed: kept, with no version.
+  engine->start(*edit);
+  engine->fail(*edit, "out of luck");
+  REQUIRE(there(ae));
+  CHECK(ctl.project(*pid)->asset(ae)->head == 0);
+  CHECK(ctl.tasks().empty());
+
+  // A scratch one made stays.
+  auto ok = ask("a yellow tram", true);
+  REQUIRE_OK(ok);
+  engine->start(*ok);
+  engine->finish(*ok, px);
+  CHECK(there(asset_of(*ok)));
+}
+
 // Downloads run BESIDE the work (DESIGN §3a): while one downloads, a
 // picture of a model that is here goes to the engine at once; one that
 // needs what is downloading waits for that alone -- out of the engine's
@@ -2239,7 +2384,7 @@ TEST(controller, a_song_is_split_into_its_voice_and_accompaniment)
   }
   CHECK((names == std::vector<std::string>{
             "transcribe", "summarize", "separate", "separate-lead",
-            "beats", "upscale", "interpolate"}));
+            "beats", "upscale", "interpolate", "depth", "pose", "edges"}));
   REQUIRE(separate.is_object());
   CHECK(!jget(separate, "on_layer", true));
   CHECK(separate["makes"] == Json::array({"vocals", "accompaniment"}));
@@ -4099,6 +4244,99 @@ TEST(controller, an_h3_partitions_parts_are_found_where_they_are)
   CHECK(none.error().key == msg::kModelPartMissing.key);
 }
 
+// A partition LINKED TO A REPACK (GitHub issue 8): vpipe's model-quantize
+// of Comfy-Org's files -- diffusion_models/, text_encoders/ each a folder
+// of shards, vae/, tokenizer/ -- a 16 GB Mac's 8-bit FL2VA. Linked by a
+// Valtz that read a linked folder whole, it read as a paused download once
+// a link was read for the partition's own paths (none of them there) and
+// could not be linked again. It is the partition whole, as the engine
+// reads it, its parts in it; a repack of the other partition, or one
+// without its DiT, is not.
+TEST(controller, a_linked_h3_repack_is_its_partition_whole)
+{
+  auto root = test::temp_dir("ctl-h3-repack");
+  const fs::path q = root / "vpipe" / "local" / "MiniMax-H3-FL2VA-8bit";
+  put_text(q / "diffusion_models" / "config.json",
+           R"({"_class_name": "MiniMaxH3DiTModel",)"
+           R"( "_minimax_h3_partition": "fl2va"})");
+  tiny_safetensors(q / "diffusion_models" /
+                   "model-00001-of-00007.safetensors");
+  put_text(q / "text_encoders" / "config.json",
+           R"({"model_type": "qwen3_vl"})");
+  tiny_safetensors(q / "text_encoders" / "model-00001-of-00006.safetensors");
+  tiny_safetensors(q / "vae" / "minimax_h3_video_vae_bf16.safetensors",
+                   {{"minimax_h3_video_vae", "{}"}});
+  tiny_safetensors(q / "vae" / "minimax_h3_audio_vae_bf16.safetensors",
+                   {{"minimax_h3_audio_vae", "{}"}});
+  put_text(q / "tokenizer" / "tokenizer.json", "{}");
+  put_text(root / "support" / "model-links.json",
+           Json{{"minimax-h3-fl2va", q.string()}}.dump());
+
+  ControllerConfig cfg;
+  cfg.support_root = root / "support";
+  cfg.model_roots = {root / "models"};
+  cfg.with_engine = false;
+  cfg.extensions = false;
+  HeldEngine* engine = nullptr;
+  cfg.engine_factory = [&engine] {
+    auto e = std::make_unique<HeldEngine>();
+    engine = e.get();
+    return std::unique_ptr<engine::Engine>(std::move(e));
+  };
+  auto made = Controller::create(cfg);
+  REQUIRE_OK(made);
+  Controller& ctl = **made;
+  auto info = [&](const char* id) {
+    ctl.rescan_models();
+    return ctl.model_store().info(*ctl.catalog().find(id));
+  };
+  const auto fl2va = info("minimax-h3-fl2va");
+  CHECK(fl2va.state == models::InstallState::Installed);
+  CHECK(fl2va.linked);
+  CHECK(fl2va.dir == q);
+  // Ready for clips (Auto's pick, the model field): its text encoder and
+  // VAEs found in it, not as rows of their own.
+  CHECK(info("minimax-h3-text-encoder").state !=
+        models::InstallState::Installed);
+  bool ready = false;
+  for (const auto& c : ctl.capabilities()) {
+    if (c.capability == models::Capability::TextToVideo) {
+      ready = c.availability == models::Availability::Ready &&
+              c.chosen == "minimax-h3-fl2va";
+    }
+  }
+  CHECK(ready);
+
+  // A clip on it: its parts in the folder, read there by the engine (one
+  // that reads no parts apart runs it).
+  auto pid = ctl.create_project(root / "P.valtz", "repack");
+  REQUIRE_OK(pid);
+  GenerateVideoRequest req;
+  req.project = *pid;
+  req.model = "minimax-h3-fl2va";
+  req.prompt = "A fox trotting through snow at dawn.";
+  req.width = 832;
+  req.height = 480;
+  req.frames = 39;
+  req.preference = "quality";
+  REQUIRE_OK(ctl.generate_video(req));
+  const auto held = engine->held_of(engine::kOpGenerateVideo);
+  REQUIRE(held.size() == 1);
+  REQUIRE(engine->spec(held.back()) != nullptr);
+  CHECK(engine->spec(held.back())->model.dir == q);
+  CHECK(engine->spec(held.back())->model.parts.empty());
+
+  // Linked again, as Capabilities' Choose a File or Folder does.
+  REQUIRE_OK(ctl.unlink_model("minimax-h3-fl2va"));
+  REQUIRE_OK(ctl.link_model("minimax-h3-fl2va", q));
+  CHECK(info("minimax-h3-fl2va").state == models::InstallState::Installed);
+  // Not the other partition's...
+  CHECK(!ctl.link_model("minimax-h3-ref2va", q).ok());
+  // ...nor, its DiT gone, the partition.
+  fs::remove_all(q / "diffusion_models");
+  CHECK(info("minimax-h3-fl2va").state != models::InstallState::Installed);
+}
+
 // MiniMax H3 REGISTERED FROM COMFYUI FILES (catalog `check.comfy`): the
 // partitions linked to a ComfyUI models folder -- or one of its DiT files
 // -- as their PARTS: each one's own DiT (by its file's name: the two are
@@ -4516,11 +4754,17 @@ TEST(controller, a_download_is_planned_with_what_it_runs_on)
     CHECK(light == (std::set<std::string>{
                        "minimax-h3-fl2va-hyperflow-flash",
                        "minimax-h3-fl2va-pruned-int8"}));
-    // Ref2VA has Flash alone (pi-H3 is FL2VA's).
+    // Ref2VA has Flash and DWD UltraFrame's pruned DiT (pi-H3 is
+    // FL2VA's).
     p = ctl.download_plan("minimax-h3-ref2va");
-    CHECK(jget(jget(p, "lighter", Json::object()), "choose_one",
-               Json::array())
-              .size() == 1);
+    light.clear();
+    for (const auto& l : jget(jget(p, "lighter", Json::object()),
+                              "choose_one", Json::array())) {
+      light.insert(jget<std::string>(l, "dit", ""));
+    }
+    CHECK(light == (std::set<std::string>{
+                       "minimax-h3-ref2va-hyperflow-flash",
+                       "minimax-h3-ref2va-pruned-int8"}));
 
     // A live preview serves several models: one chosen, said.
     p = ctl.download_plan("taeh3");
@@ -5476,11 +5720,13 @@ TEST(controller, a_gated_download_takes_a_token_kept_nowhere)
               id == "flux3-klein" || id == "fibo2-edit-turbo" ||
               id == "qwen3.8-flash-next-q4km" ||
               id == "qwen3.8-flash-next-q5km" ||
-              id == "qwen3.8-flash-next-gguf-mmproj");
+              id == "qwen3.8-flash-next-gguf-mmproj" ||
+              id == "t5gemma-9b" || id == "ideogram46-dev" ||
+              id.starts_with("sapiens-pose-"));  // the COCO mirror
       }
     }
   }
-  CHECK(gated == 7);
+  CHECK(gated == 13);
 
   // What everything the controller says carries: never the token.
   auto drain = [&] {
@@ -12044,11 +12290,52 @@ TEST(controller, a_projects_file_is_moved_tagged_and_locked)
   fs::copy(root / "Elsewhere" / "Renamed.valtz", root / "Finder copy.valtz",
            fs::copy_options::recursive, ec);
   REQUIRE(!ec);
+  // A plain copy of the package (the Finder's): opened beside it as a
+  // project of its own -- an id of its own, which its save keeps.
   auto same = ctl.open_project(root / "Finder copy.valtz");
-  REQUIRE(!same.ok());
-  CHECK(same.error().key == "core.project_same_open");
+  REQUIRE_OK(same);
+  CHECK(*same != *pid);
   REQUIRE_OK(ctl.add_layer(*pid, **view));
   REQUIRE_OK(ctl.save_project(*pid));
+  {
+    REQUIRE_OK(ctl.save_project(*same));
+    auto doc = project::read_project_file(root / "Finder copy.valtz" /
+                                          "project.cbor");
+    REQUIRE_OK(doc);
+    CHECK(jget<std::string>((*doc)["project"], "id", "") == same->str());
+  }
+}
+
+// SAVE AS leaves the file it was saved from as it was saved, a project of
+// its own: opened beside the new one (it was refused as the same project,
+// one id), its changes its own.
+TEST(controller, a_save_as_leaves_its_original_apart)
+{
+  Bench b("save-as-apart");
+  REQUIRE(b.ok());
+  Controller& ctl = *b.ctl;
+  auto pic = b.png("pic.png", 16, 16, {0x80, 0x20, 0x20, 0xff});
+  REQUIRE(pic);
+  REQUIRE_OK(ctl.save_project(b.pid));
+  const std::size_t saved = b.p().assets()->size();
+  // Changed, saved as another file, changed again.
+  auto copy = ctl.derive_modified(b.pid, *pic, "edited");
+  REQUIRE_OK(copy);
+  const fs::path other = b.root / "Other.valtz";
+  REQUIRE_OK(ctl.save_project_as(b.pid, other));
+  REQUIRE_OK(ctl.flatten_asset(b.pid, *copy, "flat"));
+  REQUIRE_OK(ctl.save_project(b.pid));
+  // The original opens beside it, as it was saved.
+  auto orig = ctl.open_project(b.root / "P.valtz");
+  REQUIRE_OK(orig);
+  CHECK(*orig != b.pid);
+  CHECK(ctl.project(*orig)->assets()->size() == saved);
+  CHECK(!ctl.project(*orig)->asset(*copy).ok());
+  CHECK(fs::path(jget<std::string>(ctl.project_state(b.pid), "package", ""))
+            .filename() == "Other.valtz");
+  // Changed alone: the other does not see it.
+  REQUIRE_OK(ctl.rename_asset(*orig, *pic, "Only here"));
+  CHECK(b.p().asset(*pic)->name != "Only here");
 }
 
 TEST(controller, undo_save_revert_and_resume)
@@ -14078,6 +14365,163 @@ TEST(controller, a_video_upscaler_is_auto_or_picked)
 // upscale is. Refused where its frames are enough, where no RIFE is
 // here, on a composition. A RIFE's download is its makers' URL, not a
 // hub's: the job says the URL, its hash, the files kept, the folder.
+// GUIDES (DESIGN §4e Guides): a picture's or a clip's depth by Depth Pro
+// 2, its people's poses by the pose model with its person detector beside
+// it -- each an asset operation making a picture or a clip beside it;
+// edges reserved, refused by name.
+TEST(controller, a_guide_is_extracted_from_a_picture_or_a_clip)
+{
+  auto root = test::temp_dir("ctl-guide");
+  const fs::path models = root / "models";
+  auto put = [&](const fs::path& file) {
+    const fs::path f = models / file;
+    fs::create_directories(f.parent_path());
+    std::ofstream(f) << "w";
+  };
+  put("apple/DepthPro2-S/config.json");
+  put("apple/DepthPro2-S/model.safetensors");
+  put("akore/rtmw-x-384x288/config.json");
+  put("akore/rtmw-x-384x288/model.safetensors");
+  ControllerConfig cfg;
+  cfg.support_root = root / "support";
+  cfg.model_roots = {models};
+  cfg.with_engine = false;
+  cfg.extensions = false;
+  HeldEngine* engine = nullptr;
+  cfg.engine_factory = [&engine] {
+    auto e = std::make_unique<HeldEngine>();
+    engine = e.get();
+    return std::unique_ptr<engine::Engine>(std::move(e));
+  };
+  auto made = Controller::create(cfg);
+  REQUIRE_OK(made);
+  Controller& ctl = **made;
+  auto pid = ctl.create_project(root / "G.valtz", "guide");
+  REQUIRE_OK(pid);
+  REQUIRE(write_png(root / "red.png", 64, 32, {0xff, 0x20, 0x20, 0xff}));
+  auto red = import_and_wait(ctl, *pid, root / "red.png");
+  REQUIRE(red);
+  auto shot = ctl.create_composition(
+      *pid, project::AssetClass::Composition, {64, 32}, {24, 1}, "shot");
+  REQUIRE_OK(shot);
+  auto in_shot = ctl.instantiate(*pid, *red, *shot);
+  REQUIRE_OK(in_shot);
+  project::LayerTime t24;
+  t24.duration = 24;
+  REQUIRE_OK(ctl.set_layer_time(*pid, *shot, in_shot->second, t24));
+  auto movie = ctl.rendered(*pid, *shot);
+  REQUIRE_OK(movie);
+  fs::copy_file(*movie, root / "clip.mov");
+  auto clip = import_and_wait(ctl, *pid, root / "clip.mov");
+  REQUIRE(clip);
+
+  // The picture's depth: Depth Pro 2 S, grey, its own size.
+  Controller::AssetOpRequest req;
+  req.project = *pid;
+  req.asset = *red;
+  req.operation = "depth";
+  auto depth = ctl.run_asset_operation(req);
+  REQUIRE_OK(depth);
+  auto held = engine->held_of(engine::kOpEstimateDepth);
+  REQUIRE(held.size() == 1);
+  const engine::JobSpec* d = engine->spec(held[0]);
+  REQUIRE(d != nullptr);
+  CHECK(d->model.id == "depth-pro2-s");
+  CHECK(jget<std::string>(d->params, "look", "") == "gray");
+  CHECK(jget(d->params, "short_side", -1) == 0);
+  CHECK(d->inputs.size() == 1);
+  engine->finish(held[0], root / "red.png");
+  auto dm = ctl.project(*pid)->asset(depth->made.front());
+  REQUIRE_OK(dm);
+  CHECK(dm->kind == project::AssetKind::Image);
+  CHECK(dm->name == "red.png depth");
+
+  // The clip's, in colour, read at 512 on its short side.
+  req.asset = *clip;
+  req.options = {{"look", "color"}, {"short_side", 512},
+                 {"video_mode", "unbuffered"}, {"window", 8}};
+  auto cd = ctl.run_asset_operation(req);
+  REQUIRE_OK(cd);
+  held = engine->held_of(engine::kOpEstimateDepth);
+  REQUIRE(held.size() == 1);
+  d = engine->spec(held[0]);
+  CHECK(jget<std::string>(d->params, "look", "") == "color");
+  CHECK(jget(d->params, "short_side", 0) == 512);
+  CHECK(jget<std::string>(d->params, "video_mode", "") == "unbuffered");
+  CHECK(jget(d->params, "window", 0) == 8);
+  engine->finish(held[0], *movie);
+  CHECK(ctl.project(*pid)->asset(cd->made.front())->kind ==
+        project::AssetKind::Video);
+
+  // Pose: its person detector is not here -- refused, naming it.
+  req.operation = "pose";
+  req.options = Json::object();
+  auto lone = ctl.run_asset_operation(req);
+  REQUIRE(!lone.ok());
+  CHECK(lone.error().key == "core.no_pose_detector");
+  put("tgo-app-dev/vpipe-supplement/yolox_l_1024x640_w8.tar");
+  put("tgo-app-dev/vpipe-supplement/yolox_l_1024x640/"
+      "yolox_l_1024x640_w8.mlpackage/Manifest.json");
+  ctl.rescan_models();
+  req.options = {{"face", false}, {"over", "picture"},
+                 {"confidence", 0.5}};
+  auto pose = ctl.run_asset_operation(req);
+  REQUIRE_OK(pose);
+  held = engine->held_of(engine::kOpEstimatePose);
+  REQUIRE(held.size() == 1);
+  const engine::JobSpec* ps = engine->spec(held[0]);
+  REQUIRE(ps != nullptr);
+  CHECK(ps->model.id == "rtmw-x-384x288");
+  CHECK(jget<std::string>(ps->params, "family", "") == "rtmw");
+  CHECK(jget(ps->params, "flip_test", false));   // RTMW's: cheap
+  CHECK(jget(ps->params, "batch", 0) == 8);
+  CHECK(!jget(ps->params, "face", true));
+  CHECK(jget(ps->params, "hands", false));
+  CHECK(jget<std::string>(ps->params, "over", "") == "picture");
+  CHECK(jget(ps->params, "confidence", 0.0) == 0.5);
+  CHECK(jget(ps->params, "short_side", 0) == 768);  // a clip's
+  CHECK(jget<std::string>(ps->params, "detector_path", "")
+            .ends_with("yolox_l_1024x640_w8.mlpackage"));
+  engine->finish(held[0], *movie);
+  CHECK(ctl.project(*pid)->asset(pose->made.front())->name ==
+        "clip.mov pose");
+
+  // Edges: no model -- Canny, the engine's own; its thresholds in order.
+  req.operation = "edges";
+  req.options = {{"low_threshold", 220.0}, {"high_threshold", 80.0},
+                 {"aperture", 5}, {"channels", "luma"}};
+  auto edges = ctl.run_asset_operation(req);
+  REQUIRE_OK(edges);
+  held = engine->held_of(engine::kOpExtractEdges);
+  REQUIRE(held.size() == 1);
+  const engine::JobSpec* es = engine->spec(held[0]);
+  REQUIRE(es != nullptr);
+  CHECK(es->model.id.empty());
+  CHECK(jget(es->params, "low_threshold", 0.0) == 80.0);
+  CHECK(jget(es->params, "high_threshold", 0.0) == 220.0);
+  CHECK(jget(es->params, "aperture", 0) == 5);
+  CHECK(jget<std::string>(es->params, "channels", "") == "luma");
+  CHECK(!jget(es->params, "invert", true));
+  engine->finish(held[0], *movie);
+  CHECK(ctl.project(*pid)->asset(edges->made.front())->name ==
+        "clip.mov edges");
+  // ...where the engine has its stage: an older one refuses by name.
+  engine->lacks.insert(std::string(engine::kOpExtractEdges));
+  auto older = ctl.run_asset_operation(req);
+  REQUIRE(!older.ok());
+  CHECK(older.error().key == "core.edges_need_engine");
+  // A sound is no guide's.
+  req.operation = "depth";
+  req.options = Json::object();
+  REQUIRE(write_tone(root / "tone.wav", 1, 440, 0.5));
+  auto tone = import_and_wait(ctl, *pid, root / "tone.wav");
+  REQUIRE(tone);
+  req.asset = *tone;
+  auto sound = ctl.run_asset_operation(req);
+  REQUIRE(!sound.ok());
+  CHECK(sound.error().key == "core.guide_kind");
+}
+
 TEST(controller, a_layers_clip_is_interpolated_to_its_timelines_rate)
 {
   auto root = test::temp_dir("ctl-interpolate");
@@ -14384,6 +14828,112 @@ TEST(controller, a_turbo_loras_version_is_chosen_or_the_newest_here)
 // case names them ("Picture 1", "Picture 2": by asset, not by place),
 // on FL2VA's own Turbo LoRA, steps and shift. A last frame needs a
 // first, and never comes with references.
+// A clip FOLLOWING A CONTROL CLIP (FL2VA's ControlNet, catalog
+// `controlnet`): the clip -- a timeline drawn for the job -- its input
+// "control", the ControlNet its param; Auto picks FL2VA for it. From words
+// alone, on a newer engine, with the ControlNet here, never beside VDN or
+// TaoMate's streaming; a model without one refused.
+TEST(controller, a_clip_follows_a_control_clip)
+{
+  auto root = test::temp_dir("control");
+  for (const char* f :
+       {H3_WHOLE_FILES("FL2VA"), H3_WHOLE_FILES("Ref2VA"),
+        "lightx2v/Minimax-h3-Turbo/"
+        "minimax_h3_fl2v_turbo_8step_v1.0_768p_bf16.safetensors"}) {
+    const fs::path file = root / "models" / f;
+    fs::create_directories(file.parent_path());
+    std::ofstream(file) << "w";
+  }
+  ControllerConfig cfg;
+  cfg.support_root = root / "support";
+  cfg.model_roots = {root / "models"};
+  cfg.with_engine = false;
+  cfg.extensions = false;
+  HeldEngine* engine = nullptr;
+  cfg.engine_factory = [&engine] {
+    auto e = std::make_unique<HeldEngine>();
+    engine = e.get();
+    return std::unique_ptr<engine::Engine>(std::move(e));
+  };
+  auto made = Controller::create(cfg);
+  REQUIRE_OK(made);
+  REQUIRE(engine != nullptr);
+  Controller& ctl = **made;
+  auto pid = ctl.create_project(root / "C.valtz", "control");
+  REQUIRE_OK(pid);
+  REQUIRE(write_png(root / "pose.png", 32, 32, {0x10, 0x10, 0x10, 0xff}));
+  auto pic = import_and_wait(ctl, *pid, root / "pose.png");
+  REQUIRE(pic);
+  // The control: a timeline of the pose held two seconds.
+  auto pose = ctl.create_composition(*pid, project::AssetClass::Composition,
+                                     {32, 32}, {24, 1}, "pose");
+  REQUIRE_OK(pose);
+  auto layer = ctl.instantiate(*pid, *pic, *pose);
+  REQUIRE_OK(layer);
+  project::LayerTime two;
+  two.duration = 48;
+  REQUIRE_OK(ctl.set_layer_time(*pid, *pose, layer->second, two));
+
+  GenerateVideoRequest req;
+  req.project = *pid;
+  req.prompt = "A woman dances on a sunlit beach.";
+  req.control = *pose;
+  req.width = 640;
+  req.height = 352;
+  req.frames = 73;
+  // The ControlNet not here: said where to get it.
+  auto missing = ctl.generate_video(req);
+  CHECK(!missing.ok() &&
+        missing.error().key == msg::kControlNotInstalled.key);
+  const fs::path cn = root / "models" / "alibaba-pai" /
+                      "MiniMax-H3-Fun-Controlnet-Union-2.0" /
+                      "MiniMax-H3-Fun-Controlnet-Union-2.0.safetensors";
+  fs::create_directories(cn.parent_path());
+  std::ofstream(cn) << "w";
+  ctl.rescan_models();
+  // An engine without it: said by name.
+  engine->lacks.insert(std::string(engine::kOpFollowControl));
+  auto old = ctl.generate_video(req);
+  CHECK(!old.ok() && old.error().key == msg::kControlNeedsEngine.key);
+  engine->lacks.clear();
+  // Auto: FL2VA, the clip its input, the ControlNet its param.
+  REQUIRE_OK(ctl.generate_video(req));
+  REQUIRE(eventually([&] {
+    return engine->held_of(engine::kOpGenerateVideo).size() == 1;
+  }, 10));
+  const auto* s =
+      engine->spec(engine->held_of(engine::kOpGenerateVideo).back());
+  REQUIRE(s != nullptr);
+  CHECK(s->model.id == "minimax-h3-fl2va");
+  CHECK(jget<std::string>(s->params, "controlnet", "") ==
+        "minimax-h3-controlnet-union-2");
+  CHECK(s->model.controlnet == cn);
+  bool drawn = false;
+  for (const auto& in : s->inputs) {
+    drawn = drawn || (in.role == "control" &&
+                      in.info.type == media::MediaType::Video);
+  }
+  CHECK(drawn);
+  // Words alone: no picture to open on, no reference beside it.
+  GenerateVideoRequest opens = req;
+  opens.first = *pic;
+  auto o = ctl.generate_video(opens);
+  CHECK(!o.ok() && o.error().key == msg::kControlAlone.key);
+  GenerateVideoRequest refs = req;
+  refs.references = {*pic};
+  CHECK(!ctl.generate_video(refs).ok());
+  // A picture is no control.
+  GenerateVideoRequest still = req;
+  still.control = *pic;
+  auto st = ctl.generate_video(still);
+  CHECK(!st.ok() && st.error().key == msg::kControlNeedsClip.key);
+  // Ref2VA has none.
+  GenerateVideoRequest r2 = req;
+  r2.model = "minimax-h3-ref2va";
+  auto r = ctl.generate_video(r2);
+  CHECK(!r.ok() && r.error().key == msg::kControlNotForModel.key);
+}
+
 TEST(controller, a_clip_opens_and_ends_on_pictures)
 {
   auto root = test::temp_dir("first-last");
@@ -15055,6 +15605,209 @@ TEST(controller, magi2_makes_a_clip_at_its_own_rate)
         keys.contains("shift"));
 }
 
+// VIDU S3 (DESIGN §4y): Avatar Pro makes the row's picture speak its
+// sound -- as long as the Length in half seconds, the sound at most --
+// its other pictures brought in; Editing Pro edits the row's clip, the
+// Length at most, its pictures the references. The card's size picks
+// the area preset; the clip keeps its picture's or source's shape. Its
+// supplements found apart; refused on a vpipe without its stage, and
+// without a picture, a sound or a clip.
+TEST(controller, vidu_s3_makes_a_picture_speak_and_edits_a_clip)
+{
+  RegenBench b("vidu", false);
+  REQUIRE(b.ctl && b.engine);
+  Controller& ctl = *b.ctl;
+  const fs::path m = b.root / "models";
+  auto put = [&](const fs::path& f) {
+    fs::create_directories(f.parent_path());
+    std::ofstream(f) << "{}";
+  };
+  for (const char* task : {"avatar-pro", "editing-pro", "avatar-mini",
+                           "editing-mini"}) {
+    const fs::path d = m / "GensPI/Vidu-S3" / task;
+    put(d / "model_index.json");
+    put(d / "backbone/quantized/model.safetensors.index.json");
+    put(d / "backbone/quantized/model-00001-of-00012.safetensors");
+  }
+  const fs::path t5 = m / "google/t5gemma-9b-9b-prefixlm-it";
+  // Its index names the decoder's shards too, which are never fetched.
+  {
+    fs::create_directories(t5);
+    std::ofstream(t5 / "model.safetensors.index.json")
+        << R"({"weight_map": {"a": "model-00001-of-00009.safetensors",)"
+        << R"( "b": "model-00009-of-00009.safetensors"}})";
+  }
+  for (const char* f : {"config.json", "tokenizer.json",
+                        "model-00001-of-00009.safetensors",
+                        "model-00004-of-00009.safetensors"}) {
+    put(t5 / f);
+  }
+  put(m / "Wan-AI/Wan2.2-TI2V-5B/Wan2.2_VAE.pth");
+  put(m / "facebook/wav2vec2-base-960h/config.json");
+  put(m / "facebook/wav2vec2-base-960h/model.safetensors");
+  ctl.rescan_models();
+  for (const char* id : {"vidu-s3-avatar-pro", "vidu-s3-editing-pro",
+                         "vidu-s3-avatar-mini", "vidu-s3-editing-mini",
+                         "t5gemma-9b", "wan22-vae", "wav2vec2-base"}) {
+    const auto* e = ctl.catalog().find(id);
+    REQUIRE(e != nullptr);
+    CHECK(ctl.model_store().info(*e).state ==
+          models::InstallState::Installed);
+  }
+  REQUIRE(write_png(b.root / "her.png", 64, 36, {0x80, 0x60, 0x40, 0xff}));
+  REQUIRE(write_png(b.root / "hat.png", 16, 16, {0x20, 0x20, 0x90, 0xff}));
+  REQUIRE(write_tone(b.root / "say.wav", 3, 220, 0.3));
+  auto her = import_and_wait(ctl, b.pid, b.root / "her.png");
+  auto hat = import_and_wait(ctl, b.pid, b.root / "hat.png");
+  auto say = import_and_wait(ctl, b.pid, b.root / "say.wav");
+  REQUIRE(her && hat && say);
+
+  GenerateVideoRequest req;
+  req.project = b.pid;
+  req.model = "vidu-s3-avatar-pro";
+  req.prompt = "She speaks warmly to the camera.";
+  req.width = 1920;
+  req.height = 1080;
+  req.frames = 121;
+  req.first = *her;
+  req.audio_guide = *say;
+  req.references = {*hat};
+  req.preference = "speed";
+  // A vpipe without its stage: refused, saying so.
+  b.engine->lacks.insert(std::string(engine::kOpGenerateVidu));
+  auto old = ctl.generate_video(req);
+  CHECK(!old.ok() &&
+        old.error().message.find("newer engine") != std::string::npos);
+  b.engine->lacks.clear();
+  REQUIRE_OK(ctl.generate_video(req));
+  const engine::JobSpec* s = b.job(engine::kOpGenerateVideo, 1);
+  REQUIRE(s != nullptr);
+  CHECK(s->model.id == "vidu-s3-avatar-pro");
+  // 5 s asked, a 3 s sound: 3 s, 73 frames.
+  CHECK(jget(s->params, "duration", 0.0) == 3.0);
+  CHECK(jget(s->params, "frames", 0) == 73);
+  CHECK(jget(s->params, "fps", 0.0) == 24.0);
+  // 1920 x 1080 is 540p's area doubled; at the picture's 16:9.
+  CHECK(jget<std::string>(s->params, "resolution", "") == "540p");
+  CHECK(jget(s->params, "width", 0) == 1920);
+  CHECK(jget(s->params, "height", 0) == 1088);
+  // Sage where the GPU has matrix cores (models/tuning.cc: off without,
+  // as a Mac before M5 runs it); Sol needs none.
+  CHECK(jget(s->params["tuning"], "sage_attn", false) ==
+        ctl.hardware().gpu_matrix_cores);
+  CHECK(jget(s->params["tuning"], "refine_sol_attn", false));
+  std::map<std::string, int> roles;
+  for (const auto& in : s->inputs) {
+    ++roles[in.role];
+  }
+  CHECK(roles["first"] == 1);
+  CHECK(roles["audio_guide"] == 1);
+  CHECK(roles["reference"] == 1);
+  CHECK(s->model.dir.filename() == "avatar-pro");
+  CHECK(s->model.parts.at("text_encoder").filename() ==
+        "t5gemma-9b-9b-prefixlm-it");
+  CHECK(s->model.parts.at("video_vae").filename() == "Wan2.2_VAE.pth");
+  CHECK(s->model.parts.contains("wav2vec"));
+  // No taew2_2 here: no preview; with it, the job is given it.
+  CHECK(s->model.preview.empty());
+  // No sound: refused, naming what it needs.
+  GenerateVideoRequest mute = req;
+  mute.audio_guide.reset();
+  mute.references.clear();
+  auto quiet = ctl.generate_video(mute);
+  CHECK(!quiet.ok() &&
+        quiet.error().message.find("sound") != std::string::npos);
+  // No picture.
+  GenerateVideoRequest none = req;
+  none.first.reset();
+  none.references.clear();
+  CHECK(!ctl.generate_video(none).ok());
+  // Not Auto's, nor the agent's.
+  for (const auto& a : ctl.auto_models()) {
+    CHECK(a.chosen.find("vidu") == std::string::npos);
+  }
+
+  {
+    const fs::path tae =
+        m / "madebyollin/taehv/taew2_2.safetensors";
+    put(tae);
+    ctl.rescan_models();
+    GenerateVideoRequest pr = req;
+    REQUIRE_OK(ctl.generate_video(pr));
+    const engine::JobSpec* ps = b.job(engine::kOpGenerateVideo, 2);
+    REQUIRE(ps != nullptr);
+    CHECK(ps->model.preview.filename() == "taew2_2.safetensors");
+    CHECK(!ps->params.contains("preview"));
+    pr.preview = false;
+    REQUIRE_OK(ctl.generate_video(pr));
+    const engine::JobSpec* po = b.job(engine::kOpGenerateVideo, 3);
+    REQUIRE(po != nullptr);
+    CHECK(!jget(po->params, "preview", true));
+  }
+  // EDITING: a two-second clip, five asked -- two edited, its picture
+  // the reference; 1024 x 576's area is 384's doubled, at the clip's
+  // square.
+  auto shot = ctl.create_composition(b.pid,
+                                     project::AssetClass::Composition,
+                                     {16, 16}, {24, 1}, "shot");
+  REQUIRE_OK(shot);
+  auto in_shot = ctl.instantiate(b.pid, *hat, *shot);
+  REQUIRE_OK(in_shot);
+  project::LayerTime two;
+  two.duration = 48;
+  REQUIRE_OK(ctl.set_layer_time(b.pid, *shot, in_shot->second, two));
+  auto movie = ctl.rendered(b.pid, *shot);
+  REQUIRE_OK(movie);
+  fs::copy_file(*movie, b.root / "shot.mov");
+  auto clip = import_and_wait(ctl, b.pid, b.root / "shot.mov");
+  REQUIRE(clip);
+  GenerateVideoRequest ed;
+  ed.project = b.pid;
+  ed.model = "vidu-s3-editing-pro";
+  ed.prompt = "Make the square a red ball.";
+  ed.width = 1024;
+  ed.height = 576;
+  ed.frames = 120;
+  ed.references = {*clip, *her};
+  REQUIRE_OK(ctl.generate_video(ed));
+  const engine::JobSpec* es = b.job(engine::kOpGenerateVideo, 4);
+  REQUIRE(es != nullptr);
+  CHECK(es->model.id == "vidu-s3-editing-pro");
+  CHECK(std::abs(jget(es->params, "duration", 0.0) - 2.0) < 1e-6);
+  CHECK(jget(es->params, "frames", 0) == 48);
+  CHECK(jget<std::string>(es->params, "resolution", "") == "384");
+  CHECK(jget(es->params, "width", 0) == 768);
+  CHECK(jget(es->params, "height", 0) == 768);
+  std::map<std::string, int> eroles;
+  for (const auto& in : es->inputs) {
+    ++eroles[in.role];
+  }
+  CHECK(eroles["source"] == 1);
+  CHECK(eroles["reference"] == 1);
+  CHECK(!es->model.parts.contains("wav2vec"));
+  // No clip: refused.
+  GenerateVideoRequest bare = ed;
+  bare.references = {*her};
+  CHECK(!ctl.generate_video(bare).ok());
+
+  // The Minis: the same jobs on their own folders, the same supplements.
+  for (const char* id : {"vidu-s3-avatar-mini", "vidu-s3-editing-mini"}) {
+    GenerateVideoRequest mr = std::string_view(id).find("avatar") !=
+                                      std::string_view::npos
+                                  ? req
+                                  : ed;
+    mr.model = id;
+    const auto n = b.engine->held_of(engine::kOpGenerateVideo).size();
+    REQUIRE_OK(ctl.generate_video(mr));
+    const engine::JobSpec* ms = b.job(engine::kOpGenerateVideo, n + 1);
+    REQUIRE(ms != nullptr);
+    CHECK(ms->model.id == id);
+    CHECK(ms->model.dir.filename().string() ==
+          std::string(id).substr(std::string("vidu-s3-").size()));
+    CHECK(ms->model.parts.contains("text_encoder"));
+  }
+}
+
 TEST(controller, a_clip_runs_pika_h3_flex)
 {
   RegenBench b("pika-flex", false, true);
@@ -15096,6 +15849,73 @@ TEST(controller, a_clip_runs_pika_h3_flex)
   CHECK(s->model.lora.filename().string().find("8step") !=
         std::string::npos);
   CHECK(jget(s->params, "steps", 0) == 8);
+}
+
+// DWD UltraFrame (Ref2VA's, vpipe 483e1b2a): offered once its adapter,
+// the pruned Ref2VA DiT and its upscaler are here; on, the adapter in the
+// first slot at 1.0 over the pruned DiT, the mode's steps, its upscaler
+// resolved for the graph -- and past 768P no refiner after it (it is a
+// draft and a refine of its own), no latents kept.
+TEST(controller, a_clip_runs_ultraframe_in_two_stages)
+{
+  RegenBench b("ultraframe", true, false, true);
+  REQUIRE(b.ctl && b.engine);
+  auto offered = [&] {
+    auto opts = b.ctl->tuning("minimax-h3-ref2va", "balanced", false,
+                              Json::object());
+    for (const auto& o : (*opts)["options"]) {
+      if (o["key"] == "ultraframe") return jget(o, "available", false);
+    }
+    return false;
+  };
+  CHECK(!offered());
+  for (const char* f :
+       {"Relic-Studios/DWD-UltraFrame/DWD_Ultraframe.safetensors",
+        "Comfy-Org/MiniMax-H3/diffusion_models/"
+        "minimax_h3_ref2va_pruned_int8_convrot.safetensors",
+        "Alissonerdx/Minimax-H3-ComfyUI/latent_upscaler/"
+        "h3_upscaler_lms_v0.1.safetensors"}) {
+    const fs::path file = b.root / "models" / f;
+    fs::create_directories(file.parent_path());
+    std::ofstream(file) << "w";
+  }
+  b.ctl->rescan_models();
+  CHECK(offered());
+  GenerateVideoRequest req;
+  req.project = b.pid;
+  req.model = "minimax-h3-ref2va";
+  req.prompt = "A detective speaks in the rain.";
+  req.width = 1920;
+  req.height = 1088;
+  req.frames = 39;
+  req.keep_latents = true;
+  req.tuning = {{"ultraframe", true}, {"ultraframe_mode", "cinema"}};
+  REQUIRE_OK(b.ctl->generate_video(req));
+  const engine::JobSpec* s = b.job(engine::kOpGenerateVideo, 1);
+  REQUIRE(s != nullptr);
+  CHECK(jget<std::string>(s->params, "lora", "") ==
+        "minimax-h3-dwd-ultraframe");
+  CHECK(jget(s->params, "lora_scale", 0.0) == 1.0);
+  CHECK(jget(s->params, "steps", 0) == 4);
+  CHECK(jget(s->params["tuning"], "audio_shift", 0) == 6);
+  CHECK(jget<std::string>(s->params, "dit_model", "") ==
+        "minimax-h3-ref2va-pruned-int8");
+  CHECK(s->model.dit.filename() ==
+        "minimax_h3_ref2va_pruned_int8_convrot.safetensors");
+  CHECK(s->model.lora.filename() == "DWD_Ultraframe.safetensors");
+  CHECK(s->model.latent_upscaler.filename() ==
+        "h3_upscaler_lms_v0.1.safetensors");
+  CHECK(jget<std::string>(s->params, "regenerate", "").empty());
+  CHECK(!s->params.contains("draft"));
+  CHECK(!jget(s->params, "keep_latents", false));
+  CHECK(jget(s->params, "width", 0) == 1920);
+  // Off, the same clip past 768P is drafted and regenerated as any.
+  req.tuning = Json::object();
+  req.keep_latents = false;
+  REQUIRE_OK(b.ctl->generate_video(req));
+  s = b.job(engine::kOpGenerateVideo, 2);
+  REQUIRE(s != nullptr);
+  CHECK(!jget<std::string>(s->params, "regenerate", "").empty());
 }
 
 // pi-H3 (vpipe 7b863a88): Custom's switch puts the adapter chosen -- 4
@@ -19554,6 +20374,119 @@ TEST(agent, a_voice_is_split_into_its_lead_and_backing)
   REQUIRE_OK(ctl.agent_stop(*id));
 }
 
+// GUIDES for the agent (DESIGN §9b, §4e Guides): the depth and pose
+// models listed and their need of the person detector; a clip's pose
+// guide extracted in the background; a shot following a control clip
+// refused, naming what follows one, where no FL2VA is here.
+TEST(agent, a_guide_is_extracted_for_a_shot_to_follow)
+{
+  auto root = test::temp_dir("agent-guide");
+  const fs::path models = root / "models";
+  auto put = [&](const fs::path& file) {
+    const fs::path f = models / file;
+    fs::create_directories(f.parent_path());
+    std::ofstream(f) << "w";
+  };
+  put("akore/rtmw-m-256x192/config.json");
+  put("akore/rtmw-m-256x192/model.safetensors");
+  put("tgo-app-dev/vpipe-supplement/yolox_l_1024x640_w8.tar");
+  put("tgo-app-dev/vpipe-supplement/yolox_l_1024x640/"
+      "yolox_l_1024x640_w8.mlpackage/Manifest.json");
+  auto script = std::make_shared<ScriptedBackend::Shared>();
+  ControllerConfig cfg;
+  cfg.support_root = root / "support";
+  cfg.model_roots = {models};
+  cfg.with_engine = false;
+  cfg.extensions = false;
+  HeldEngine* engine = nullptr;
+  cfg.engine_factory = [&engine] {
+    auto e = std::make_unique<HeldEngine>();
+    engine = e.get();
+    return std::unique_ptr<engine::Engine>(std::move(e));
+  };
+  cfg.agent_backend = [script] {
+    return std::unique_ptr<agent::Backend>(
+        std::make_unique<ScriptedBackend>(script));
+  };
+  auto made = Controller::create(cfg);
+  REQUIRE_OK(made);
+  Controller& ctl = **made;
+  auto pid = ctl.create_project(root / "D.valtz", "dance");
+  REQUIRE_OK(pid);
+  REQUIRE(write_png(root / "red.png", 64, 32, {0xff, 0x20, 0x20, 0xff}));
+  auto red = import_and_wait(ctl, *pid, root / "red.png");
+  REQUIRE(red);
+  auto shot = ctl.create_composition(
+      *pid, project::AssetClass::Composition, {64, 32}, {24, 1}, "shot");
+  REQUIRE_OK(shot);
+  auto in_shot = ctl.instantiate(*pid, *red, *shot);
+  REQUIRE_OK(in_shot);
+  auto movie = ctl.rendered(*pid, *shot);
+  REQUIRE_OK(movie);
+  fs::copy_file(*movie, root / "dance.mov");
+  auto clip = import_and_wait(ctl, *pid, root / "dance.mov");
+  REQUIRE(clip);
+  script->replies = {
+      {call("get_project", Json::object())},
+      {call("list_models", {{"task", "pose"}})},
+      {call("extract_guide", {{"asset", clip->str()}, {"kind", "depth"}})},
+      {call("extract_guide", {{"asset", clip->str()}, {"kind", "Pose"},
+                              {"face", false}})},
+      {call("extract_guide", {{"asset", clip->str()}, {"kind", "canny"},
+                              {"low_threshold", 50}})},
+      {call("generate_video", {{"description", "A robot dances"},
+                               {"seconds", 1},
+                               {"control", clip->str()}})},
+      {call("wait_for_generations", Json::object())}};
+  AgentRequest req;
+  req.project = *pid;
+  req.prompt = "The same dance, but a robot";
+  req.review = false;
+  auto id = ctl.agent_start(req);
+  REQUIRE_OK(id);
+  Json st = agent_wait(ctl, *id, "waiting");
+  REQUIRE(jget<std::string>(st, "state", "") == "waiting");
+  Json steps = jget(st, "steps", Json::array());
+  REQUIRE(steps.size() == 7);
+  auto result = [&](int i) { return jget(steps[i], "result", Json()); };
+  CHECK(jget(result(0), "can_extract_poses", false));
+  CHECK(jget(result(0), "can_extract_edges", false));  // no model
+  CHECK(!jget(result(0), "can_extract_depth", true));
+  CHECK(!jget(result(0), "can_follow_control_clips", true));
+  const Json listed = jget(result(1), "models", Json::array());
+  bool rtmw = false;
+  for (const auto& m : listed) {
+    rtmw = rtmw || jget<std::string>(m, "id", "") == "rtmw-m-256x192";
+  }
+  CHECK(rtmw);
+  // No depth model here: refused, naming where to get one.
+  CHECK(jget<std::string>(steps[2], "error", "").find("Depth Pro 2") !=
+        std::string::npos);
+  const auto guide = AssetId::parse(jget<std::string>(result(3), "guide",
+                                                      ""));
+  REQUIRE(guide);
+  const auto jobs = engine->held_of(engine::kOpEstimatePose);
+  REQUIRE(jobs.size() == 1);
+  const engine::JobSpec* ps = engine->spec(jobs[0]);
+  REQUIRE(ps != nullptr);
+  CHECK(ps->model.id == "rtmw-m-256x192");
+  CHECK(!jget(ps->params, "face", true));
+  // Edges, no model: Canny, its low threshold as asked.
+  REQUIRE(AssetId::parse(jget<std::string>(result(4), "guide", "")));
+  const auto canny = engine->held_of(engine::kOpExtractEdges);
+  REQUIRE(canny.size() == 1);
+  CHECK(jget(engine->spec(canny[0])->params, "low_threshold", 0.0) == 50.0);
+  // No FL2VA here: a shot following a control clip is refused by name.
+  CHECK(jget<std::string>(steps[5], "error", "").find("control clip") !=
+        std::string::npos);
+  engine->finish(jobs[0], *movie);
+  engine->finish(canny[0], *movie);
+  st = agent_wait(ctl, *id, "done");
+  REQUIRE(jget<std::string>(st, "state", "") == "done");
+  CHECK(ctl.project(*pid)->asset(*guide)->kind == project::AssetKind::Video);
+  REQUIRE_OK(ctl.agent_stop(*id));
+}
+
 // The MODELS of a task, as the agent asks for them (list_models): those
 // here, Auto's marked, those not downloaded; and a model the person
 // names -- loosely, "FLUX.3", "MiniMax Music3" -- run by the tool given
@@ -19679,7 +20612,7 @@ TEST(agent, a_model_is_listed_and_chosen_by_name)
   CHECK(error(6).find("the task is one of") != std::string::npos);
   // Every task at once.
   const Json every = jget(result(7), "tasks", Json::array());
-  CHECK(every.size() == 10);
+  CHECK(every.size() == 12);
   // The chosen model failing: told with its name, so it is said (once
   // nothing else is out).
   engine->fail(images[0], "tokenizer load failed");
@@ -23620,6 +24553,147 @@ TEST(controller, magi2s_enhancer_is_its_makers_templates)
   for (int i = 0; i < 50 && !failed; ++i) {
     Event ev;
     failed = ctl.events().wait(ev, 100) && ev.job == *opens &&
+             ev.kind == "job.failed";
+  }
+  CHECK(failed);
+}
+
+// VIDU S3's Enhance (DESIGN §4y): without ShengShu's skills here, the
+// generic video writer; with them (vidu-s3-prompt-skills, a download --
+// its SKILL.md and references read as one), the skill whole and the
+// clip's facts -- Avatar's length its sound's, the portrait and the
+// references shown in order -- and the reply taken as the prompt itself,
+// sections or a timeline.
+TEST(controller, vidu_s3_is_enhanced_by_its_makers_skills)
+{
+  auto root = test::temp_dir("ctl-vidu-enhance");
+  const fs::path helper =
+      root / "models" / "mlx-community" / "Qwen3.5-9B-OptiQ-4bit";
+  fs::create_directories(helper);
+  std::ofstream(helper / "config.json") << "{}";
+  std::ofstream(helper / "model.safetensors") << "w";
+  ControllerConfig cfg;
+  cfg.support_root = root / "support";
+  cfg.model_roots = {root / "models"};
+  cfg.with_engine = false;
+  cfg.extensions = false;
+  HeldEngine* engine = nullptr;
+  cfg.engine_factory = [&engine] {
+    auto e = std::make_unique<HeldEngine>();
+    engine = e.get();
+    return std::unique_ptr<engine::Engine>(std::move(e));
+  };
+  auto made = Controller::create(cfg);
+  REQUIRE_OK(made);
+  REQUIRE(engine != nullptr);
+  Controller& ctl = **made;
+  auto pid = ctl.create_project(root / "V.valtz", "vidu");
+  REQUIRE_OK(pid);
+  REQUIRE(write_png(root / "her.png", 64, 36, {0x80, 0x60, 0x40, 0xff}));
+  REQUIRE(write_png(root / "hat.png", 16, 16, {0x20, 0x20, 0x90, 0xff}));
+  REQUIRE(write_tone(root / "say.wav", 3, 220, 0.3));
+  auto her = import_and_wait(ctl, *pid, root / "her.png");
+  auto hat = import_and_wait(ctl, *pid, root / "hat.png");
+  auto say = import_and_wait(ctl, *pid, root / "say.wav");
+  REQUIRE(her && hat && say);
+  auto wait = [&](JobId job) {
+    std::string prompt;
+    for (int i = 0; i < 50 && prompt.empty(); ++i) {
+      Event ev;
+      if (ctl.events().wait(ev, 100) && ev.job == job &&
+          ev.kind == "assist.enhanced") {
+        prompt = jget<std::string>(ev.data, "prompt", "");
+      }
+    }
+    return prompt;
+  };
+
+  EnhancePromptRequest req;
+  req.target = "video";
+  req.model = "vidu-s3-avatar-pro";
+  req.project = *pid;
+  req.prompt = "She speaks warmly, then puts on the hat.";
+  req.row = {*her, *say, *hat};
+  req.frames = 241;  // 10 s asked, the sound's 3 s kept
+  // No skills here: Valtz's own writer.
+  auto plain = ctl.enhance_prompt(req);
+  REQUIRE_OK(plain);
+  const engine::JobSpec* spec = engine->spec(*plain);
+  REQUIRE(spec);
+  CHECK(jget<std::string>(spec->params, "text", "")
+            .find("=== The skill ===") == std::string::npos);
+
+  const fs::path sk = root / "models/shengshu-ai/Vidu-S3/skills";
+  const auto put = [](const fs::path& f, const std::string& text) {
+    fs::create_directories(f.parent_path());
+    std::ofstream(f) << text;
+  };
+  put(sk / "s3-avatar-prompt-writing/SKILL.md", "AVATAR SKILL\n");
+  put(sk / "s3-avatar-prompt-writing/references/prompt-writing.md",
+      "MOTION CRAFT\n");
+  put(sk / "s3-editing-prompt-writing/SKILL.md", "EDITING SKILL\n");
+  put(sk / "LICENSE", "L");
+  ctl.rescan_models();
+  const auto* skills = ctl.catalog().find("vidu-s3-prompt-skills");
+  REQUIRE(skills != nullptr);
+  CHECK(ctl.model_store().info(*skills).state ==
+        models::InstallState::Installed);
+  CHECK(ctl.skill_text("vidu-s3-avatar") ==
+        "AVATAR SKILL\n\n=== references/prompt-writing.md ===\n\n"
+        "MOTION CRAFT\n");
+
+  auto job = ctl.enhance_prompt(req);
+  REQUIRE_OK(job);
+  spec = engine->spec(*job);
+  REQUIRE(spec);
+  const auto text = jget<std::string>(spec->params, "text", "");
+  CHECK(text.find("Vidu S3 Avatar") != std::string::npos);
+  CHECK(text.find("AVATAR SKILL\n\n=== references/prompt-writing.md") !=
+        std::string::npos);
+  CHECK(text.find("The clip is 3 seconds") != std::string::npos);
+  CHECK(text.find("ONE segment") != std::string::npos);
+  CHECK(text.find("<Image1> (picture 2 shown).") != std::string::npos);
+  CHECK(text.ends_with("She speaks warmly, then puts on the hat.\n"));
+  CHECK(spec->inputs.size() == 2);
+  const std::string sections =
+      "# Multimodal Input Description\n<Image1>: A blue hat.\n\n"
+      "# Visual Style\nWarm.";
+  engine->turn(*job, {{"text", "Sure.\n\n" + sections}});
+  CHECK(wait(*job) == sections);
+
+  // Editing: the clip its source, its first frame shown.
+  auto shot = ctl.create_composition(*pid,
+                                     project::AssetClass::Composition,
+                                     {16, 16}, {24, 1}, "shot");
+  REQUIRE_OK(shot);
+  auto in_shot = ctl.instantiate(*pid, *hat, *shot);
+  REQUIRE_OK(in_shot);
+  project::LayerTime two;
+  two.duration = 48;
+  REQUIRE_OK(ctl.set_layer_time(*pid, *shot, in_shot->second, two));
+  auto movie = ctl.rendered(*pid, *shot);
+  REQUIRE_OK(movie);
+  fs::copy_file(*movie, root / "src.mov");
+  auto src = import_and_wait(ctl, *pid, root / "src.mov");
+  REQUIRE(src);
+  req.model = "vidu-s3-editing-pro";
+  req.prompt = "Make her jacket red.";
+  req.row = {*src};
+  auto ed = ctl.enhance_prompt(req);
+  REQUIRE_OK(ed);
+  spec = engine->spec(*ed);
+  REQUIRE(spec);
+  const auto et = jget<std::string>(spec->params, "text", "");
+  CHECK(et.find("EDITING SKILL") != std::string::npos);
+  CHECK(et.find("<Video1> is the source clip; the first picture") !=
+        std::string::npos);
+  CHECK(et.find("TV2V") != std::string::npos);
+  CHECK(spec->inputs.size() == 1);
+  engine->turn(*ed, {{"text", "not a prompt"}});
+  bool failed = false;
+  for (int i = 0; i < 50 && !failed; ++i) {
+    Event ev;
+    failed = ctl.events().wait(ev, 100) && ev.job == *ed &&
              ev.kind == "job.failed";
   }
   CHECK(failed);

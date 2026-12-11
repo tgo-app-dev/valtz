@@ -677,12 +677,42 @@ extension AppModel {
 
     /// Out of the project -- refused (and said why) while it is in use.
     func removeAsset(_ id: String) {
-        guard !assetsInUse.contains(id) else {
-            let name = asset(id: id)?.name ?? ""
-            flash(String(localized: "\(name) is in use: on the stage, in the prompt, or a part of another asset."), level: .warning)
+        if let why = removalRefusal(id) {
+            flash(why, level: .warning)
             return
         }
+        // Only looked at -- on the stage, in the prompt's row: let go of
+        // there first. (The Atlas called such a leaf removable and greyed
+        // its Remove: what the Edit stage showed, out of sight there.)
+        if viewedAsset == id { endViewing() }
+        if stageAssetId == id { clearStage() }
+        for item in promptAttachments where assetId(of: item) == id {
+            removeReference(item.id)
+        }
+        removeFromGenStage(id)
         assetListOp("remove", ["asset": id])
+    }
+
+    /// Why `id` may not go, said: a part of another asset -- made from
+    /// it, a layer showing it -- or what a task or the stage will put
+    /// back. None for what is only looked at: on the stage, in the
+    /// prompt (removeAsset takes it off them).
+    func removalRefusal(_ id: String) -> String? {
+        let name = asset(id: id)?.name ?? ""
+        if let o = assets.first(where: {
+            $0.id != id && ($0.inputAssets.contains(id)
+                || ($0.layers ?? []).contains { $0.source == id })
+        }) {
+            return String(localized: "\(name) is a part of \(o.name): remove that first, or take it off its layer.")
+        }
+        if task(of: id) != nil {
+            return String(localized: "\(name) is being made: stop its task first.")
+        }
+        let held = stageAssetsHeld.filter { $0 != stageAssetId }
+        if held.contains(id) {
+            return String(localized: "\(name) is what the stage goes back to after a picture or a task: let that finish first.")
+        }
+        return nil
     }
 
     /// Every stale generation, removed.

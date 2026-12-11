@@ -300,6 +300,14 @@ struct GenerateVideoRequest {
   // picture follows it, lips with a voice -- and kept as its sound.
   // Not with a clip continued through its end (that keeps its own).
   std::optional<AssetId> audio_guide;
+  // A CONTROL CLIP the clip FOLLOWS (catalog `controlnet`: FL2VA under
+  // alibaba-pai's MiniMax-H3-Fun-Controlnet-Union, vpipe 09df9cab): an
+  // edge map, a depth map, a pose skeleton, line segments, a scribble --
+  // any clip, or a timeline, as it is drawn -- brought to the clip's rate,
+  // CUT to its length, fitted to its frame and encoded by the model's own
+  // VAE for the control blocks. From words alone: nothing else in the row
+  // is read beside it (the release trained on text to video only).
+  std::optional<AssetId> control;
   // Clips and sounds of `references` kept WHOLE. The others are CUT to
   // the clip's length -- its frames at its rate, by the model's
   // reference encoder (vpipe's `whole_references` says which not), as
@@ -1701,7 +1709,8 @@ public:
   Result<Json> tuning(const std::string& model_id,
                       std::string_view preference, bool edit,
                       const Json& overrides = Json::object(),
-                      bool continuation = false) const;
+                      bool continuation = false,
+                      bool control = false) const;
   // What decides the options beyond the catalog, for `m`.
   models::TuningContext tuning_context(const models::ModelEntry& m) const;
   // THE UPSCALERS' OPTIONS (Settings › Upscaling, DESIGN §4f): what
@@ -2595,6 +2604,8 @@ private:
   std::optional<std::int64_t> batch_seed_(JobId, std::string_view output);
   bool batch_stopped_(JobId, std::string_view output);
   void drop_unmade_batch_(JobId);
+  // A scratch generation failed or stopped: its assets never made go.
+  void drop_unmade_scratch_(JobId);
   void empty_tray_at_close_(ProjectId);
   Controller() = default;
 
@@ -3110,6 +3121,8 @@ private:
   const models::ModelEntry* chosen_upscaler_(models::Capability cap) const;
   // Installed with what it needs beside it (catalog `requires`).
   bool ready_(const models::ModelEntry&) const;
+  bool part_found_(const models::ModelEntry& e,
+                   const models::ModelEntry& part) const;
   // A model's REFINER (catalog `engine.vpipe.regenerate`'s "with": Open-
   // H3-Regenerate-2K for MiniMax H3 FL2VA; DESIGN §4q) when it is here --
   // installed with its upscaler and its model -- and the engine has the
@@ -3220,6 +3233,28 @@ private:
   // shape "refmod", DESIGN §4s): a RefMod asset, its job.
   Result<JobId> make_refmod_(const GenerateVideoRequest&, project::Project&,
                              const models::ModelEntry&);
+  // A VIDU S3 clip (catalog shape "vidu-s3", DESIGN §4y): Avatar Pro's
+  // picture made to speak its sound, Editing Pro's clip edited -- each
+  // read from the row; its job.
+  Result<JobId> vidu_clip_(const GenerateVideoRequest&, project::Project&,
+                           const models::ModelEntry&);
+  // What a Vidu S3 clip is made from, read from its row (in order): Avatar
+  // the picture that speaks (the first), its sound (the first sound, or a
+  // clip's), up to three more pictures; Editing the first clip and up to
+  // two pictures -- and its length, from `asked_frames` and what the
+  // sound or clip holds. `strict`: what is missing refused by name (a
+  // job's), else left out (an Enhance's, before the row is whole).
+  struct ViduInputs {
+    bool                          avatar = false;
+    std::optional<project::Asset> picture, sound, clip;
+    std::vector<AssetId>          pictures;
+    double                        duration = 0;
+    int                           frames = 0;
+  };
+  Result<ViduInputs> vidu_inputs_(const ProjectId&, project::Project&,
+                                  const models::ModelEntry&,
+                                  const std::vector<AssetId>& row,
+                                  int asked_frames, bool strict);
   // A RefMod asset's members' kinds, in its order (its probe's).
   static std::vector<std::string> refmod_kinds_(project::Project&,
                                                 AssetId);
@@ -3352,6 +3387,11 @@ private:
   Result<AssetOpResult> interpolate_(const AssetOpRequest&,
                                      project::Project&,
                                      const project::Asset& comp);
+  // A GUIDE extracted (DESIGN §4e Guides): the picture's or clip's depth,
+  // its people's poses -- what a ControlNet follows -- beside it.
+  Result<AssetOpResult> guide_(const AssetOpRequest&,
+                               const AssetOperation&, project::Project&,
+                               const project::Asset& src);
   // Each model's last read-speed test (measure_read_speed), by id: for
   // this run, as a drive's speed is where it is plugged in now.
   mutable std::mutex                 _read_speed_mu;
@@ -3402,6 +3442,9 @@ private:
     // MAGI-2-preview's templates' JSON (assist/magi2.h), rendered to
     // Markdown: 1 its t2v schema, 2 its i2v one; 0 not one.
     int                                              magi2;
+    // Vidu S3's skill's reply (assist/vidu.h), read as the prompt itself:
+    // 1 Avatar's (sections, or a timeline), 2 Editing's; 0 not one.
+    int                                              vidu;
     std::string apply(std::string prompt) const;
   };
   // A plain answer read as a caption (ReplyForm::plain_caption).

@@ -320,12 +320,13 @@ extension AppModel {
     }
 
     /// An asset that may go -- a LEAF (nothing made from it, on no layer,
-    /// not the project's: the core's rule) that is not on the stage or in
-    /// the prompt either, nor being made: the Assets list's rule.
+    /// not the project's: the core's rule) not being made: the Assets
+    /// list's rule (removalRefusal). On the stage or in the prompt it is
+    /// taken off them as it goes.
     func atlasRemovable(_ node: AtlasNodeDTO) -> Bool {
-        guard node.leaf == true, let id = node.asset, !agentHolds,
-              task(of: id) == nil else { return false }
-        return !assetsInUse.contains(id)
+        guard node.leaf == true, let id = node.asset, !agentHolds
+        else { return false }
+        return removalRefusal(id) == nil
     }
 
     func atlasRemove(_ id: String) {

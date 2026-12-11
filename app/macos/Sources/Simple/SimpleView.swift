@@ -24,6 +24,15 @@ struct SimpleView: View {
     /// A tile dragged over Gen's mark (its empty stage).
     @State private var genMarkTargeted = false
 
+    /// The most the composer stands in a short window: the stage keeps
+    /// 58% of the editor's height on Gen -- its picture, the scrubber
+    /// and the tool row under it -- and 45% in the editor; the box's words
+    /// give way first, never below three rows (ComposerStack's
+    /// `maxComposerHeight`).
+    private func composerBound(_ size: CGSize) -> CGFloat {
+        size.height * (model.genMode ? 0.42 : 0.55)
+    }
+
     /// The prompt column's width: the card's, in either mode.
     static let columnWidth: CGFloat = 680
 
@@ -231,6 +240,7 @@ struct SimpleView: View {
                 }
                 if !model.viewOnly {
                 ComposerStack(model: model, maxPromptHeight: size.height / 2,
+                              maxComposerHeight: composerBound(size),
                               immersive: immersive, cardWidth: card)
                     .onGeometryChange(for: CGFloat.self) { $0.size.width } action: {
                         model.composerWidth = $0
@@ -1447,7 +1457,7 @@ struct TransportButtons: View {
 /// A caption over a clip's preview, as the canvas captions a picture
 /// (which it draws itself): small white type on a dark plate, centred at
 /// the top.
-private struct StageLabel: View {
+struct StageLabel: View {
     let text: String
 
     var body: some View {
@@ -1899,8 +1909,17 @@ struct SuggestionText: NSViewRepresentable {
 
 /// The suggestion's scroll view: cut short, a scroll bar that stays (the
 /// legacy style, as the compact prompt's); whole, none. The legacy bar
-/// narrows the text, which only makes it longer, so this settles.
+/// narrows the text, which only makes it longer, so this settles --
+/// between passes. WITHIN one it did not: a style set from tile() or
+/// reflectScrolledClipView tiles again before the setter returns, the
+/// text re-wrapping and the clip view reflected, which came back here
+/// and set it again, and a suggestion being written (scrolled to its end
+/// at each piece) crashed Valtz on a main thread out of stack, ~1,958
+/// levels deep, as reported. So the fit never runs inside itself: the
+/// outer one sets the style, what it sets off returns at once.
 final class SuggestionScrollView: NSScrollView {
+    private var fitting = false
+
     override func tile() {
         super.tile()
         fitScroller()
@@ -1912,7 +1931,9 @@ final class SuggestionScrollView: NSScrollView {
     }
 
     private func fitScroller() {
-        guard let doc = documentView else { return }
+        guard !fitting, let doc = documentView else { return }
+        fitting = true
+        defer { fitting = false }
         let cut = doc.frame.height > contentView.bounds.height + 0.5
         let style: NSScroller.Style = cut ? .legacy : .overlay
         if scrollerStyle != style {

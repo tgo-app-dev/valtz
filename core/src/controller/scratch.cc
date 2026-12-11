@@ -140,6 +140,11 @@ Controller::mark_scratch(ProjectId pid, AssetId aid, bool tray)
   if (!p) {
     return make_error(Code::NotFound, msg::kProjectNotOpen);
   }
+  // The project's own composition never goes to the tray: scratch, it
+  // would be cleared with it and hidden from Assets.
+  if (auto comp = p->composition(); comp.ok() && *comp && **comp == aid) {
+    return make_error(Code::InvalidArgument, msg::kScratchIsProjects);
+  }
   VALTZ_TRY(p->update_asset(aid, [&](project::Asset& a) -> Status {
     if (!has_tag(a, kScratchTag)) {
       a.tags.push_back(kScratchTag);
@@ -249,12 +254,10 @@ Controller::empty_tray_(project::Project& pr, ProjectId pid)
   // What was never accepted goes, what is made from it first -- a
   // scratch picture sent to the row as another's reference, a prompt --
   // until nothing more can: one still in use (a task under way) stays.
-  std::vector<AssetId> left;
-  for (const auto& a : all) {
-    if (has_tag(a, kScratchTag)) {
-      left.push_back(a.id);
-    }
-  }
+  // Never what the project uses, whatever its tag: its composition, a
+  // layer's source, an input of what it keeps (Project::scratch_assets).
+  VALTZ_ASSIGN(const auto unused, p->scratch_assets());
+  std::vector<AssetId> left(unused.begin(), unused.end());
   int removed = 0;
   for (bool more = true; more && !left.empty();) {
     more = false;
@@ -410,6 +413,37 @@ Controller::drop_unmade_batch_(JobId job)
   for (const auto& id : all) {
     auto a = p->asset(id);
     if (a.ok() && a->head == 0 && p->remove_asset(id).ok()) {
+      post_("assets.changed", job, {{"project", rec->project},
+                                    {"asset", id},
+                                    {"reason", "removed"}});
+    }
+  }
+}
+
+void
+Controller::drop_unmade_scratch_(JobId job)
+{
+  auto rec = _jobs.get(job);
+  if (!rec) {
+    return;
+  }
+  project::Project* p = project(rec->project);
+  if (!p) {
+    return;
+  }
+  // A generation of the Gen screen's that failed or was stopped: what
+  // it never made goes -- the tray and the stage left with nothing to
+  // remove by hand. A scratch asset alone, with no version: anything
+  // made, or of the project's, stays.
+  std::vector<AssetId> all{rec->asset};
+  for (const auto& c : rec->companions) {
+    all.push_back(c.second);
+  }
+  auto undo = join_(rec->project, job);
+  for (const auto& id : all) {
+    auto a = p->asset(id);
+    if (a.ok() && a->head == 0 && has_tag(*a, kScratchTag) &&
+        p->remove_asset(id).ok()) {
       post_("assets.changed", job, {{"project", rec->project},
                                     {"asset", id},
                                     {"reason", "removed"}});

@@ -185,14 +185,22 @@ extension AppModel {
                               made: made[$0.id] ?? 0) }
     }
 
-    /// The library's: the project's own media (no prompt, markup or
-    /// composition), what was accepted from the tray among them.
+    /// The library's: the project's own pictures, clips and sounds as
+    /// Edit's Assets lists them -- timelines, stills and the project's
+    /// composition (pinned first) among them, a task's asset while it is
+    /// made -- what was accepted from the tray too; no prompt or markup.
+    /// (It left out every composition and what had no version yet: a
+    /// project worked in Edit showed fewer here, the timelines its clips
+    /// were continued on missing.)
     var libraryItems: [AssetDTO] {
-        librarySort.sorted(assets.filter {
-            !$0.isHidden && !$0.isComposition && $0.op != "project"
-                && !$0.isProject && $0.head > 0
-                && ["image", "video", "audio"].contains($0.kind)
-        })
+        let media = assets.filter {
+            !$0.isHidden && ["image", "video", "audio"].contains($0.kind)
+                && ($0.head > 0 || $0.isComposition
+                    || task(of: $0.id) != nil)
+        }
+        let pinned = media.filter { $0.op == "project" || $0.isProject }
+        let rest = media.filter { $0.op != "project" && !$0.isProject }
+        return pinned + librarySort.sorted(rest)
     }
 
     /// The task making a tray tile, while it is made -- a batch's any of
@@ -1078,6 +1086,38 @@ extension AppModel {
         stageToolResult(r, from: a, kind: a.kind == "video" ? .video : .image)
     }
 
+    /// The models that extract `kind`'s guide here, downloaded and fit
+    /// for this Mac, best first.
+    func genGuideModels(_ kind: GuideKind) -> [ModelOption] {
+        guard let cap = kind.capability,
+              capability(cap)?.availability == "ready" else { return [] }
+        return capability(cap)?.options.filter {
+            $0.state == "installed" && $0.fits
+        } ?? []
+    }
+
+    /// The engine has the guide's stages (Edges: vpipe's edge-detect).
+    func genGuideRuns(_ kind: GuideKind) -> Bool {
+        guard let a = genToolAsset else { return false }
+        guard let at = operation(kind.rawValue)?.take(a.kind)?.availability
+        else { return false }
+        return at != "not-wired" && at != "no-engine"
+    }
+
+    /// Guide Extraction: the picture's or clip's depth or its people's
+    /// poses by `model`, as `options` set -- a task whose result goes to
+    /// the Scratch Tray and the stage (DESIGN §4e Guides).
+    func genExtractGuide(_ kind: GuideKind, model: String,
+                         options: [String: Any]) {
+        guard let a = genToolAsset, a.kind == "image" || a.kind == "video"
+        else { return }
+        guard let r = runOperation(kind.rawValue, on: a.id,
+                                   model: model.isEmpty ? nil : model,
+                                   options: options),
+              r.ok else { return }
+        stageToolResult(r, from: a, kind: a.kind == "video" ? .video : .image)
+    }
+
     /// Interpolate: the clip at twice its frame rate, its frames between
     /// made by RIFE (Settings › Temporal Resampling's), its length and
     /// sound kept -- a task whose result goes to the Scratch Tray and
@@ -1491,6 +1531,32 @@ final class GenPlayback {
                 time = duration
                 pause()
             }
+        }
+    }
+}
+
+/// What a GUIDE is of (DESIGN §4e Guides): the depth of a picture or a
+/// clip, its people's poses, or its edges (Canny: no model). Each the
+/// asset operation of its name.
+enum GuideKind: String, CaseIterable, Identifiable {
+    case depth, pose, edges
+    var id: String { rawValue }
+
+    /// The capability its models have (Edges: none -- no model).
+    var capability: String? {
+        switch self {
+        case .depth: "depth-estimate"
+        case .pose: "pose-estimate"
+        case .edges: nil
+        }
+    }
+
+    /// (Keyed: "Depth" alone is a picture's bit depth in the catalog.)
+    var title: String {
+        switch self {
+        case .depth: String(localized: "guide.depth", defaultValue: "Depth")
+        case .pose: String(localized: "guide.pose", defaultValue: "Pose")
+        case .edges: String(localized: "guide.edges", defaultValue: "Edges")
         }
     }
 }

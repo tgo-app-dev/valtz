@@ -227,11 +227,18 @@ namespace {
 void
 drop_scratch(Json& d, const std::set<AssetId>& scratch)
 {
-  // The tray is the session's: an accepted asset is saved out of it.
+  // The tray is the session's: an accepted asset is saved out of it --
+  // and one the project uses, scratch or not (Project::scratch_assets),
+  // is saved as the project's.
   for (auto& a : d["tables"]["assets"]) {
-    if (a.contains("tags") && a["tags"].is_array()) {
+    if (a.contains("tags") && a["tags"].is_array() &&
+        !scratch.contains(id_of<AssetId>(a, "id").value_or(AssetId{}))) {
       Json& tags = a["tags"];
-      tags.erase(std::remove(tags.begin(), tags.end(), Json("tray")),
+      tags.erase(std::remove_if(tags.begin(), tags.end(),
+                                [](const Json& t) {
+                                  return t == Json("tray") ||
+                                         t == Json(kScratchTag);
+                                }),
                  tags.end());
     }
   }

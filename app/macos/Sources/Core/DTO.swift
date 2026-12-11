@@ -164,6 +164,12 @@ struct CatalogModel: Decodable, Sendable, Identifiable {
     /// A clip model made TO A SOUND (catalog `audio_guide`: FL2VA): the
     /// row's sound pinned over the clip, the picture following it.
     var audioGuide: Bool?
+    /// A clip model that FOLLOWS A CONTROL CLIP (catalog `controlnet`:
+    /// FL2VA's ControlNet) -- its ControlNet's id; "" or nil for none.
+    var controlnet: String?
+    /// A Vidu S3 task (DESIGN §4y): "avatar", a picture made to speak the
+    /// row's sound; "editing", the row's clip edited. Nil for any other.
+    var viduTask: String?
     /// It continues a clip THROUGH its tail (FL2VA's guide, DESIGN §4e):
     /// the frames of the tail its first ones redo (22); nil for one that
     /// continues from references, or none.
@@ -876,6 +882,9 @@ struct AssetOperationDTO: Decodable, Sendable, Hashable, Identifiable {
         case "beats": String(localized: "Detect Beats")
         case "upscale": String(localized: "Render Upscaled")
         case "interpolate": String(localized: "Render Interpolated")
+        case "depth": String(localized: "Extract Depth")
+        case "pose": String(localized: "Extract Pose")
+        case "edges": String(localized: "Extract Edges")
         default: label
         }
     }
@@ -890,6 +899,9 @@ struct AssetOperationDTO: Decodable, Sendable, Hashable, Identifiable {
         case "beats": String(localized: "Where the beats of its music fall, into a text asset attached to it: on a timeline they are events, and drags snap to them")
         case "upscale": String(localized: "The layer's picture or clip restored at the size it is shown")
         case "interpolate": String(localized: "The layer's clip at the rate its timeline shows it, the frames in between made by RIFE")
+        case "depth": String(localized: "Its depth, grey -- near light, far dark -- a picture or clip beside it: a guide a clip can follow")
+        case "pose": String(localized: "Its people's poses drawn as skeletons on black, a picture or clip beside it: a guide a clip can follow")
+        case "edges": String(localized: "Its edges by Canny, white on black, a picture or clip beside it: a guide a clip can follow")
         default: label
         }
     }
@@ -902,6 +914,9 @@ struct AssetOperationDTO: Decodable, Sendable, Hashable, Identifiable {
         case "separate": String(localized: "Download BS-RoFormer in Settings › Capabilities › Stem Separation to separate")
         case "separate-lead": String(localized: "Download BS-RoFormer Karaoke in Settings › Capabilities › Stem Separation to separate lead vocals")
         case "beats": String(localized: "This vpipe has no beat tracker: install one with beat-track")
+        case "depth": String(localized: "Download Depth Pro 2 in Settings › Capabilities › Depth Estimation to extract depth")
+        case "pose": String(localized: "Download a pose model and the person detector in Settings › Capabilities › Pose Estimation to extract poses")
+        case "edges": String(localized: "This vpipe has no edge detector: update Valtz for a newer one")
         default: String(localized: "Download a model for it in Settings › Capabilities")
         }
     }
@@ -914,6 +929,9 @@ struct AssetOperationDTO: Decodable, Sendable, Hashable, Identifiable {
         case "separate": String(localized: "Separating \(asset): its vocals and accompaniment go to Assets.")
         case "separate-lead": String(localized: "Separating \(asset): its lead and backing vocals go to Assets.")
         case "beats": String(localized: "Finding the beats of \(asset): they go to Assets, attached to it.")
+        case "depth": String(localized: "Extracting the depth of \(asset): it goes to Assets.")
+        case "pose": String(localized: "Extracting the poses in \(asset): they go to Assets.")
+        case "edges": String(localized: "Extracting the edges of \(asset): they go to Assets.")
         default: title
         }
     }

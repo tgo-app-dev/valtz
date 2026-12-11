@@ -171,11 +171,15 @@ private:
   InstallInfo scan_(const ModelEntry&) const;
   InstallInfo scan_roots_(const ModelEntry&,
                           const std::vector<std::filesystem::path>&) const;
-  // `own`: the model's own folder, where its catalog `only` says which
-  // paths in it are this model; a link's or a copy's folder is it whole.
+  // `own`: the model's own folder -- or a link's -- where its catalog
+  // `only` says which paths in it are this model; a copy's folder is it
+  // whole, a linked repack too (scan_linked_dir_).
   InstallInfo scan_dir_(const ModelEntry&, const std::filesystem::path&,
                         InstallInfo best, bool own = false) const;
   InstallInfo scan_inside_(const ModelEntry&) const;
+  InstallInfo scan_linked_dir_(const ModelEntry&,
+                               const std::filesystem::path&,
+                               const InstallInfo&) const;
   InstallInfo scan_link_(const ModelEntry&,
                          const std::filesystem::path&) const;
   void save_links_() const;

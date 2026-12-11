@@ -4259,6 +4259,21 @@ Controller::place_result(ProjectId pid, AssetId asset,
   }
   if (onto) {
     auto t = p->asset(*onto);
+    // A scratch result (Gen's) landing on a composition of the project's
+    // -- a timeline of the library continued -- is the project's from
+    // now on: not hidden in the tray, not left out of the save.
+    auto accepted = [&]() -> Status {
+      if (!t.ok() || !is_scratch(a)) {
+        return ok_status();
+      }
+      // The project's: not tagged so, or used by it (its composition
+      // left scratch by an earlier Valtz).
+      VALTZ_ASSIGN(const auto unused, p->scratch_assets());
+      if (!unused.contains(t->id)) {
+        return unscratch_chain_(*p, pid, asset, /*inputs_only=*/false);
+      }
+      return ok_status();
+    };
     if (t.ok() && is_comp(*t) && check_source_(*p, *t, a).ok()) {
       // At the end: a clip on a timeline from its content's end, which
       // the clips that landed before it moved (a set length past it is
@@ -4291,10 +4306,12 @@ Controller::place_result(ProjectId pid, AssetId asset,
         VALTZ_ASSIGN(auto put,
                      instantiate(pid, asset, *onto, std::nullopt, page));
         VALTZ_TRY(fit_landed_(pid, put.first, put.second, asset, fit));
+        VALTZ_TRY(accepted());
         return put;
       }
       VALTZ_ASSIGN(auto put, instantiate(pid, asset, *onto, at, offset));
       VALTZ_TRY(fit_landed_(pid, put.first, put.second, asset, fit));
+      VALTZ_TRY(accepted());
       return put;
     }
   }

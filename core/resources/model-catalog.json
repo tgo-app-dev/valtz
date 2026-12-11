@@ -36,7 +36,10 @@
     "cot). Without it: tags, lyrics optional, a score.",
     "engine.vpipe.listen (a speech model): the voice detector it needs and",
     "the tagger it lists sound events with when that is installed (DESIGN",
-    "§4h). package: the folder a CoreML archive (`file`, a .tar) unpacks",
+    "§4h). engine.vpipe.pose (a pose model): its `family` (sapiens | rtmw,",
+    "the model-config stage it is set by), the person `detector` it needs",
+    "(a catalog id) and the persons a forward (`batch`) on a clip (DESIGN",
+    "§4e Guides). package: the folder a CoreML archive (`file`, a .tar) unpacks",
     "into, beside it, which holds the package its stage loads.",
     "engine.vpipe.steps_fixed: a distilled checkpoint whose schedule is",
     "its own (Qwen-Image 2.1 Turbo's sample_sigmas): no scheduler is wired,",
@@ -89,10 +92,10 @@
       "generate": ["krea2-turbo", "qwen-image-2.1-turbo", "qwen-image-2.1",
                    "z-image-turbo", "flux3-klein", "flux2-klein-9b",
                    "moss-image-sft", "moss-image-base", "minimax-h3-image",
-                   "p-h3-image"],
+                   "p-h3-image", "ideogram46-dev"],
       "edit": ["qwen-image-2.1", "qwen-image-2.1-turbo", "flux3-klein",
                "flux2-klein-9b", "fibo2-edit-turbo", "minimax-h3-image",
-               "p-h3-image"]
+               "p-h3-image", "ideogram46-dev"]
     },
     "video": {
       "generate": ["minimax-h3-fl2va", "minimax-h3-ref2va", "magi2-preview"],
@@ -126,6 +129,10 @@
         {"model": "minimax-h3-pi-2step-dwd", "label": "pi-H3 adapter, 2-step DWD (no VAE decoder)"},
         {"model": "minimax-h3-pi-4step", "label": "pi-H3 adapter, 4-step (VAE-decoded)"},
         {"model": "minimax-h3-pi-2step", "label": "pi-H3 adapter, 2-step (VAE-decoded)"},
+        {"model": "minimax-h3-dwd-ultraframe", "label": "DWD UltraFrame adapter, Ref2VA (two stages to 2K, no VAE decoder; AGPL-3.0)"},
+        {"model": "minimax-h3-ref2va-pruned-int8", "label": "UltraFrame's pruned Ref2VA DiT, int8 (Comfy-Org, 21 GB)"},
+        {"model": "minimax-h3-ref2va-pruned-bf16", "label": "UltraFrame's pruned Ref2VA DiT, bf16 (Comfy-Org, 40 GB)"},
+        {"model": "minimax-h3-lms-upscaler", "label": "LMS latent upscaler (for UltraFrame)"},
         {"model": "minimax-h3-turbo-3step", "label": "TaoMate adapter (3-step streaming method)"},
         {"model": "minimax-h3-turbo-4step", "label": "4-step Turbo LoRA, FL2VA (lightx2v)"},
         {"model": "minimax-h3-ref2va-turbo-4step", "label": "4-step Turbo LoRA, Ref2VA (lightx2v)"},
@@ -133,6 +140,7 @@
         {"model": "minimax-h3-turbo-8step", "label": "8-step Turbo LoRA, FL2VA (lightx2v)"},
         {"model": "minimax-h3-ref2va-turbo-8step", "label": "8-step Turbo LoRA, Ref2VA (lightx2v)"},
         {"model": "minimax-h3-vdn", "label": "VDN linear branch"},
+        {"model": "minimax-h3-controlnet-union-2", "label": "ControlNet Union 2.0, FL2VA (alibaba-pai): follow a control clip"},
         {"model": "minimax-h3-hyperflow", "label": "HyperFlow (8-step)"},
         {"model": "minimax-h3-image-vae", "label": "Image VAE (Mamad8)"},
         {"model": "minimax-h3-image", "label": "MiniMax-H3-Image (MiniMaxAI): pictures and edits up to 16 MP"},
@@ -153,6 +161,20 @@
       "members": [
         {"model": "magi2-preview", "label": "MAGI-2-preview"},
         {"model": "taew2_2", "label": "TAE"}
+      ]
+    },
+    {
+      "id": "vidu-s3", "name": "Vidu S3",
+      "features": ["video-gen", "video-edit"],
+      "members": [
+        {"model": "vidu-s3-avatar-pro", "label": "Avatar Pro: a picture and its soundtrack made a talking clip"},
+        {"model": "vidu-s3-editing-pro", "label": "Editing Pro: a clip changed as the words instruct"},
+        {"model": "vidu-s3-avatar-mini", "label": "Avatar Mini: the same, dense, a third of Pro's size"},
+        {"model": "vidu-s3-editing-mini", "label": "Editing Mini: the same, dense, a third of Pro's size"},
+        {"model": "t5gemma-9b", "label": "Text encoder: T5Gemma 9B (gated: Google's Gemma terms)"},
+        {"model": "wan22-vae", "label": "Video VAE: Wan2.2's encoder"},
+        {"model": "wav2vec2-base", "label": "Speech features: wav2vec2-base (Avatar)"},
+        {"model": "vidu-s3-prompt-skills", "label": "Prompt-writing skills: ShengShu's own, for Enhance (from GitHub)"}
       ]
     },
     {
@@ -204,6 +226,13 @@
       "features": ["image-edit"],
       "members": [
         {"model": "fibo2-edit-turbo", "label": "Fibo 2.0 Edit Turbo (8B)"}
+      ]
+    },
+    {
+      "id": "ideogram46", "name": "Ideogram 4.6",
+      "features": ["image-gen", "image-edit"],
+      "members": [
+        {"model": "ideogram46-dev", "label": "Ideogram 4.6 dev (9.3B; gated, non-commercial)"}
       ]
     },
     {
@@ -295,6 +324,35 @@
         {"model": "rife-4.22", "label": "RIFE 4.22"},
         {"model": "rife-4.25-lite", "label": "RIFE 4.25 lite (faster)"},
         {"model": "rife-4.22-lite", "label": "RIFE 4.22 lite (faster)"}
+      ]
+    },
+    {
+      "id": "depth", "name": "Depth Estimation",
+      "features": ["depth-estimate"],
+      "members": [
+        {"model": "depth-pro2-s", "label": "Depth Pro 2 S"},
+        {"model": "depth-pro2-b", "label": "Depth Pro 2 B"},
+        {"model": "depth-pro2-l", "label": "Depth Pro 2 L"},
+        {"model": "depth-pro2-h", "label": "Depth Pro 2 H+"}
+      ]
+    },
+    {
+      "id": "pose", "name": "Pose Estimation",
+      "features": ["pose-estimate"],
+      "members": [
+        {"model": "sapiens-pose-0.3b", "label": "Sapiens Pose 0.3B"},
+        {"model": "sapiens-pose-0.6b", "label": "Sapiens Pose 0.6B"},
+        {"model": "sapiens-pose-1b", "label": "Sapiens Pose 1B"},
+        {"model": "sapiens-pose-1b-coco-wholebody", "label": "Sapiens Pose 1B (COCO-WholeBody, 133 keypoints) (gated)"},
+        {"model": "sapiens-pose-2b-coco-wholebody", "label": "Sapiens Pose 2B (COCO-WholeBody, 133 keypoints) (gated)"},
+        {"model": "sapiens-pose-1b-coco", "label": "Sapiens Pose 1B (COCO, 17 keypoints) (gated)"},
+        {"model": "sapiens-pose-2b-coco", "label": "Sapiens Pose 2B (COCO, 17 keypoints) (gated)"},
+        {"model": "rtmw-m-256x192", "label": "RTMW-m 256 x 192"},
+        {"model": "rtmw-l-256x192", "label": "RTMW-l 256 x 192"},
+        {"model": "rtmw-x-256x192", "label": "RTMW-x 256 x 192"},
+        {"model": "rtmw-l-384x288", "label": "RTMW-l 384 x 288"},
+        {"model": "rtmw-x-384x288", "label": "RTMW-x 384 x 288"},
+        {"model": "yolox-l-person", "label": "YOLOX-L (person detector, needed by every pose model)"}
       ]
     },
     {
@@ -1162,6 +1220,54 @@
       "notes": "Bria's 8B DiT (Z-Image's block, a Perceiver squeezing the words into 256-512 gist tokens, five blocks cross-attending their own text bundle), distilled to edit in 4 steps with no guidance: an instruction, or a JSON object with an edit_instruction and a structured_caption of the result; up to five pictures, named image_1, image_2, ... Editing only (Bria's text-to-image model is Fibo 2.0 Dev, not run). Its text encoder Qwen3-VL-4B reads the words and the pictures (thumbnailed to 768 a side); fifteen of its layers condition the DiT. Trained at about one megapixel: each picture is cropped to the trained size of its shape (1024 x 1024, 1152 x 864, 1248 x 832, 1424 x 800, 1568 x 672, ...), the result at the first's. Its VAE is FLUX.2's (its int8 in Custom and Fast); its live preview FLUX.2's TAE (FLUX klein's). Streams on 16 GB: a 1024^2 edit 101 s at int8 Per Token on a base M5, 100 s dense on an M4 Pro (vpipe 17c53d63). Gated on Hugging Face; CC BY-NC 4.0, non-commercial."
     },
     {
+      "id": "ideogram46-dev",
+      "name": "Ideogram 4.6",
+      "family": "ideogram46",
+      "role": "image",
+      "hf_path": "ideogram-ai/Ideogram-4.6-dev",
+      "check": {"is": {"transformer/config.json": "Ideogram46Transformer2DModel"}},
+      "compress": {"parts": [{"target": "dit"}]},
+      "capabilities": ["text-to-image", "image-edit"],
+      "disk_gb": 35, "disk_measured": false,
+      "min_ram_gb": 24, "rank": 2,
+      "preview_with": "taef2",
+      "license": "ideogram-4.6-non-commercial",
+      "gated": true,
+      "engine": {
+        "vpipe": {
+          "config_stage": "ideogram46-model-config",
+          "tensor_parallel": {"heads": 18, "ffn": 12288, "ffn_grain": 64,
+                              "needs": "ideogram46", "adapters": true},
+          "options": [{"key": "snapback", "type": "bool", "default": true, "stage": "valtz", "label": {"en": "Keep unchanged pixels", "zh-Hans": "保留未改动的像素"}, "note": {"en": "An edit at its picture's size: what it left alone put back exactly", "zh-Hans": "按原图尺寸编辑时，未改动之处精确还原为原图"}, "help": {"en": "As Ideogram's own pipeline ends an edit (its snapback): wherever the edit left a pixel alone, the picture's own pixel is put back. A change of the whole picture that is slight everywhere -- sharpening, restoring, a gentle grade -- reads as nothing changed and is undone: turn this off for those.", "zh-Hans": "与 Ideogram 自身流程的收尾一致（snapback）：编辑未改动的像素都还原为原图像素。对整幅画面处处轻微的改动——锐化、修复、轻度调色——会被视为未改动而撤销：这类编辑请关闭此项。"}}], "accel": ["sage_attn", "sage_pv8", "i8_gemm", "i8_gemm_tier",
+                    "vae_i8_gemm", "vae_i8_gemm_tier", "ane_ffn", "ane_qkv",
+                    "ane_int8"],
+          "config": {},
+          "defaults": { "steps": 12, "width": 2048, "height": 2048 },
+          "steps": { "speed": 12, "balanced": 12, "quality": 12 },
+          "max_edge": 8192,
+          "presets": {
+            "speed": { "sage_attn": true, "sage_pv8": true, "i8_gemm": true,
+                       "i8_gemm_tier": "token", "vae_i8_gemm": true,
+                       "vae_i8_gemm_tier": "fast" },
+            "balanced": { "sage_attn": true, "i8_gemm": true },
+            "quality": { "sage_attn": false, "i8_gemm": false }
+          },
+          "edit": {
+            "reference_to_conditioner": true,
+            "reference_fit": "shrink_to_grid",
+            "reference_grid": 32,
+            "reference_area": 16777216,
+            "reference_algorithm": "bicubic",
+            "size_from_first": true,
+            "snapback": {},
+            "max_references": 4
+          }
+        }
+      },
+      "prompting": {"language": "english", "reference_tag": "image {n}", "enhance": {"generate": "ideogram46-t2i", "edit": "ideogram46-edit"}},
+      "notes": "Ideogram's 9.3B single-stream DiT -- the words, the pictures to edit and the picture made in one sequence -- known for lettering that comes out right; 12 steps, no guidance. Pictures from words (sides 256 to 8192, at most 16 MP, a ratio of 6:1 at most) and edits from an instruction: each picture to edit scaled DOWN to 16 MP and its sides floored to 32, the result made at the first's size and resized back to it, then -- as Ideogram's own pipeline ends an edit -- every pixel the edit left alone put back from the picture (snapback). Its text encoder Qwen3-VL-8B reads the words alone (2,048 tokens at most): the pictures go to the DiT as latents. FLUX.2's VAE and TAE. GATED: accept the terms on the model's page, then download it with a Hugging Face token. About 35 GB, streamed where it does not fit (vpipe a3ad10eb: 1024^2 in 15.5 s on an M5 Ultra, 2 min 36 s on an M4 Pro). Ideogram 4.6 Non-Commercial licence: commercial use only under US$1M of annual revenue."
+    },
+    {
       "id": "p-h3-image",
       "name": "P-H3-Image",
       "family": "p-h3-image",
@@ -1573,6 +1679,13 @@
             }
           },
           "audio_guide": true,
+          "controlnet": {"model": "minimax-h3-controlnet-union-2"},
+          "options": [{"key": "controlnet_scale", "type": "real",
+                       "min": 0.0, "max": 2.0, "step": 0.05,
+                       "default": 1.0, "stage": "valtz",
+                       "requires_model": "minimax-h3-controlnet-union-2",
+                       "when": "control", "group": "steps",
+                       "label": "ControlNet strength"}],
           "keeps_latents": true,
           "continuation": {
             "guide": {"frames": 22, "latents": 7},
@@ -1712,6 +1825,14 @@
                               "split_tier": "token", "fixes": {"video_shift": 12, "audio_shift": 3}},
           "pika_flex": {"lora": "minimax-h3-ref2va-pika-flex", "steps": 6,
                         "fixes": {"video_shift": 12, "audio_shift": 3}},
+          "ultraframe": {"adapter": "minimax-h3-dwd-ultraframe",
+                         "dits": ["minimax-h3-ref2va-pruned-int8",
+                                  "minimax-h3-ref2va-pruned-bf16"],
+                         "upscaler": "minimax-h3-lms-upscaler",
+                         "modes": {"fast": 3, "cinema": 4, "draft": 2},
+                         "draft_scale": 0.5333333,
+                         "refine_short_edge": 2048,
+                         "fixes": {"video_shift": 12, "audio_shift": 6}},
           "regenerate": {"with": ["open-h3-regenerate-2k", "open-h3-regenerate-2k-ic"], "above": 768,
                          "draft": 768},
           "presets": {
@@ -2581,7 +2702,7 @@
       "notes": "Temporal: decodes the clip's own frame count. Published in madebyollin's taehv GitHub repo beside taew2_1."
     },
     {
-      "id": "taew2_2", "name": "TAE (Wan 2.2 latents, MAGI-2)", "family": "tae",
+      "id": "taew2_2", "name": "TAE (Wan 2.2 latents: MAGI-2, Vidu S3)", "family": "tae",
       "role": "preview", "hf_path": "madebyollin/taehv",
       "check": {"tensors": ["encoder", "decoder"]},
       "file": "taew2_2.safetensors", "fetch_variant": "madebyollin/taew2_2",
@@ -2625,6 +2746,244 @@
       "disk_gb": 4.3, "disk_measured": false, "min_ram_gb": 16, "rank": 0,
       "license": "",
       "notes": "VideoDeltaNet hybrid attention (stage DMD): a windowed softmax over nearby frames plus a linear delta-rule recurrence over the rest, a second checkpoint beside the DiT. Worth it on long clips at large sizes; replaces Sol-Attn on the blocks it covers."
+    },
+    {
+      "id": "minimax-h3-controlnet-union-2", "name": "MiniMax H3 ControlNet Union 2.0",
+      "family": "minimax-h3", "role": "controlnet",
+      "hf_path": "alibaba-pai/MiniMax-H3-Fun-Controlnet-Union-2.0",
+      "check": {"tensors": ["control_proj_in", "control_blocks"]},
+      "file": "MiniMax-H3-Fun-Controlnet-Union-2.0.safetensors",
+      "capabilities": [],
+      "disk_gb": 13.5, "disk_measured": false, "min_ram_gb": 16, "rank": 0,
+      "license": "minimax",
+      "notes": "VideoX-Fun's ControlNet for MiniMax H3 FL2VA (alibaba-pai): ten control blocks beside the DiT make a clip follow a CONTROL CLIP -- an edge map (Canny), a depth map, a pose skeleton, line segments (MLSD), a scribble, coloured boxes -- each an ordinary RGB video. Mark a clip in the prompt's row Control Clip (FL2VA or Auto): it is brought to 24 fps, cut to the clip's length, fitted to its frame and encoded by H3's VAE. From words alone -- no keyframes, references, sound or continuation beside it -- and not with VDN, TaoMate, pi-H3, HyperFlow H3 Flash or a split. About a fifth more time a step (vpipe 09df9cab). Custom's ControlNet Strength scales it."
+    },
+    {
+      "id": "depth-pro2-s", "name": "Depth Pro 2 S",
+      "family": "depth", "role": "depth",
+      "hf_path": "apple/DepthPro2-S",
+      "check": {"files": ["config.json", "model.safetensors"]},
+      "capabilities": ["depth-estimate"],
+      "engine": {"vpipe": {"accel": ["i8_gemm", "i8_gemm_tier", "sage_attn", "sage_pv8"]}},
+      "license": "apple-amlr (non-commercial)",
+      "disk_gb": 0.1, "disk_measured": true, "min_ram_gb": 8, "rank": 40,
+      "notes": "Apple's Depth Pro 2 at its smallest (ViT-S/16, 21M): a picture's or a clip's depth in a fraction of a second a frame (283 ms for a 1080p picture on an M4 Pro). Its depth is a GUIDE -- grey, near light and far dark -- that MiniMax H3's ControlNet follows. Apple's research licence: non-commercial."
+    },
+    {
+      "id": "depth-pro2-b", "name": "Depth Pro 2 B",
+      "family": "depth", "role": "depth",
+      "hf_path": "apple/DepthPro2-B",
+      "check": {"files": ["config.json", "model.safetensors"]},
+      "capabilities": ["depth-estimate"],
+      "engine": {"vpipe": {"accel": ["i8_gemm", "i8_gemm_tier", "sage_attn", "sage_pv8"]}},
+      "license": "apple-amlr (non-commercial)",
+      "disk_gb": 0.37, "disk_measured": true, "min_ram_gb": 8, "rank": 30,
+      "notes": "Depth Pro 2 B (ViT-B/16, 86M): finer edges than S at about twice its time. Non-commercial (Apple's research licence)."
+    },
+    {
+      "id": "depth-pro2-l", "name": "Depth Pro 2 L",
+      "family": "depth", "role": "depth",
+      "hf_path": "apple/DepthPro2-L",
+      "check": {"files": ["config.json", "model.safetensors"]},
+      "capabilities": ["depth-estimate"],
+      "engine": {"vpipe": {"accel": ["i8_gemm", "i8_gemm_tier", "sage_attn", "sage_pv8"]}},
+      "license": "apple-amlr (non-commercial)",
+      "disk_gb": 1.3, "disk_measured": true, "min_ram_gb": 16, "rank": 20,
+      "notes": "Depth Pro 2 L (ViT-L/16, 0.3B): the edges of hair and leaves, about 2 s for a 1080p picture on an M4 Pro. Non-commercial (Apple's research licence)."
+    },
+    {
+      "id": "depth-pro2-h", "name": "Depth Pro 2 H+",
+      "family": "depth", "role": "depth",
+      "hf_path": "apple/DepthPro2-H",
+      "check": {"files": ["config.json", "model.safetensors"]},
+      "capabilities": ["depth-estimate"],
+      "engine": {"vpipe": {"accel": ["i8_gemm", "i8_gemm_tier", "sage_attn", "sage_pv8"]}},
+      "license": "apple-amlr (non-commercial)",
+      "disk_gb": 3.3, "disk_measured": true, "min_ram_gb": 16, "rank": 10,
+      "notes": "Depth Pro 2 H+ (ViT-H+/16, 0.8B): the most accurate, about 4 s for a 1080p picture on an M4 Pro; a clip's window of frames held at once. Non-commercial (Apple's research licence)."
+    },
+    {
+      "id": "yolox-l-person", "name": "YOLOX-L person detector",
+      "family": "pose", "role": "detector",
+      "hf_path": "tgo-app-dev/vpipe-supplement",
+      "file": "yolox_l_1024x640_w8.tar",
+      "fetch_variant": "yolox_l_1024x640",
+      "package": "yolox_l_1024x640",
+      "capabilities": [],
+      "license": "apache-2.0",
+      "disk_gb": 0.06, "disk_measured": false, "min_ram_gb": 8, "rank": 0,
+      "notes": "Finds each person in a picture or a frame (CoreML, 8-bit), so a pose model is given one person at a time; on a clip, ByteTrack keeps who is who. Every pose model needs it."
+    },
+    {
+      "id": "sapiens-pose-0.3b", "name": "Sapiens Pose 0.3B",
+      "family": "pose", "role": "pose",
+      "hf_path": "facebook/sapiens-pose-0.3b",
+      "file": "sapiens_0.3b_goliath_best_goliath_AP_573.pth",
+      "check": {"files": ["sapiens_0.3b_goliath_best_goliath_AP_573.pth"]},
+      "capabilities": ["pose-estimate"],
+      "requires": ["yolox-l-person"],
+      "comes_with": ["yolox-l-person"],
+      "engine": {"vpipe": {"pose": {"family": "sapiens", "detector": "yolox-l-person", "batch": 4}, "accel": ["i8_gemm", "i8_gemm_tier", "sage_attn", "sage_pv8"]}},
+      "license": "cc-by-nc-4.0",
+      "disk_gb": 1.3, "disk_measured": false, "min_ram_gb": 8, "rank": 20,
+      "notes": "Meta's Sapiens 0.3B pose (Goliath, 308 keypoints): each person found by the detector, posed in a 1024 x 768 crop -- the most precise poses, about 1-3 s a person. Goliath has no face contour: drawn, its body, feet and hands. Drawn as DWPose draws them, it is the GUIDE MiniMax H3's ControlNet follows. CC BY-NC 4.0: non-commercial."
+    },
+    {
+      "id": "sapiens-pose-0.6b", "name": "Sapiens Pose 0.6B",
+      "family": "pose", "role": "pose",
+      "hf_path": "facebook/sapiens-pose-0.6b",
+      "file": "sapiens_0.6b_goliath_best_goliath_AP_609.pth",
+      "check": {"files": ["sapiens_0.6b_goliath_best_goliath_AP_609.pth"]},
+      "capabilities": ["pose-estimate"],
+      "requires": ["yolox-l-person"],
+      "comes_with": ["yolox-l-person"],
+      "engine": {"vpipe": {"pose": {"family": "sapiens", "detector": "yolox-l-person", "batch": 4}, "accel": ["i8_gemm", "i8_gemm_tier", "sage_attn", "sage_pv8"]}},
+      "license": "cc-by-nc-4.0",
+      "disk_gb": 2.6, "disk_measured": false, "min_ram_gb": 16, "rank": 25,
+      "notes": "Meta's Sapiens 0.6B pose (Goliath, 308 keypoints): each person found by the detector, posed in a 1024 x 768 crop -- the most precise poses, about 1-3 s a person. Goliath has no face contour: drawn, its body, feet and hands. Drawn as DWPose draws them, it is the GUIDE MiniMax H3's ControlNet follows. CC BY-NC 4.0: non-commercial."
+    },
+    {
+      "id": "sapiens-pose-1b", "name": "Sapiens Pose 1B",
+      "family": "pose", "role": "pose",
+      "hf_path": "facebook/sapiens-pose-1b",
+      "file": "sapiens_1b_goliath_best_goliath_AP_639.pth",
+      "check": {"files": ["sapiens_1b_goliath_best_goliath_AP_639.pth"]},
+      "capabilities": ["pose-estimate"],
+      "requires": ["yolox-l-person"],
+      "comes_with": ["yolox-l-person"],
+      "engine": {"vpipe": {"pose": {"family": "sapiens", "detector": "yolox-l-person", "batch": 4}, "accel": ["i8_gemm", "i8_gemm_tier", "sage_attn", "sage_pv8"]}},
+      "license": "cc-by-nc-4.0",
+      "disk_gb": 4.7, "disk_measured": false, "min_ram_gb": 16, "rank": 30,
+      "notes": "Meta's Sapiens 1B pose (Goliath, 308 keypoints): each person found by the detector, posed in a 1024 x 768 crop -- the most precise poses, about 1-3 s a person. Goliath has no face contour: drawn, its body, feet and hands. Drawn as DWPose draws them, it is the GUIDE MiniMax H3's ControlNet follows. CC BY-NC 4.0: non-commercial."
+    },
+    {
+      "id": "sapiens-pose-1b-coco-wholebody", "name": "Sapiens Pose 1B (COCO-WholeBody, 133 keypoints)",
+      "family": "pose", "role": "pose",
+      "hf_path": "noahcao/sapiens-pose-coco",
+      "file": "sapiens_host/pose/checkpoints/sapiens_1b/sapiens_1b_coco_wholebody_best_coco_wholebody_AP_727.pth",
+      "check": {"files": ["sapiens_host/pose/checkpoints/sapiens_1b/sapiens_1b_coco_wholebody_best_coco_wholebody_AP_727.pth"]},
+      "capabilities": ["pose-estimate"],
+      "requires": ["yolox-l-person"],
+      "comes_with": ["yolox-l-person"],
+      "engine": {"vpipe": {"pose": {"family": "sapiens", "detector": "yolox-l-person", "batch": 4}, "accel": ["i8_gemm", "i8_gemm_tier", "sage_attn", "sage_pv8"]}},
+      "license": "cc-by-nc-4.0",
+      "fetch_variant": "noahcao/sapiens-pose-coco-1b-coco-wholebody",
+      "gated": true,
+      "disk_gb": 4.7, "disk_measured": false, "min_ram_gb": 16, "rank": 35,
+      "notes": "Meta's Sapiens 1B pose (COCO-WholeBody, 133 keypoints): each person found by the detector, posed in a 1024 x 768 crop -- the most precise poses, about 1-3 s a person. Its 133 keypoints fill the whole DWPose drawing, the face too. Gated: accept its terms on Hugging Face first. Drawn as DWPose draws them, it is the GUIDE MiniMax H3's ControlNet follows. CC BY-NC 4.0: non-commercial."
+    },
+    {
+      "id": "sapiens-pose-2b-coco-wholebody", "name": "Sapiens Pose 2B (COCO-WholeBody, 133 keypoints)",
+      "family": "pose", "role": "pose",
+      "hf_path": "noahcao/sapiens-pose-coco",
+      "file": "sapiens_host/pose/checkpoints/sapiens_2b/sapiens_2b_coco_wholebody_best_coco_wholebody_AP_745.pth",
+      "check": {"files": ["sapiens_host/pose/checkpoints/sapiens_2b/sapiens_2b_coco_wholebody_best_coco_wholebody_AP_745.pth"]},
+      "capabilities": ["pose-estimate"],
+      "requires": ["yolox-l-person"],
+      "comes_with": ["yolox-l-person"],
+      "engine": {"vpipe": {"pose": {"family": "sapiens", "detector": "yolox-l-person", "batch": 4}, "accel": ["i8_gemm", "i8_gemm_tier", "sage_attn", "sage_pv8"]}},
+      "license": "cc-by-nc-4.0",
+      "fetch_variant": "noahcao/sapiens-pose-coco-2b-coco-wholebody",
+      "gated": true,
+      "disk_gb": 8.6, "disk_measured": false, "min_ram_gb": 32, "rank": 40,
+      "notes": "Meta's Sapiens 2B pose (COCO-WholeBody, 133 keypoints): each person found by the detector, posed in a 1024 x 768 crop -- the most precise poses, about 1-3 s a person. The largest: 133 keypoints, the face too. Gated: accept its terms on Hugging Face first. Drawn as DWPose draws them, it is the GUIDE MiniMax H3's ControlNet follows. CC BY-NC 4.0: non-commercial."
+    },
+    {
+      "id": "sapiens-pose-1b-coco", "name": "Sapiens Pose 1B (COCO, 17 keypoints)",
+      "family": "pose", "role": "pose",
+      "hf_path": "noahcao/sapiens-pose-coco",
+      "file": "sapiens_host/pose/checkpoints/sapiens_1b/sapiens_1b_coco_best_coco_AP_821.pth",
+      "check": {"files": ["sapiens_host/pose/checkpoints/sapiens_1b/sapiens_1b_coco_best_coco_AP_821.pth"]},
+      "capabilities": ["pose-estimate"],
+      "requires": ["yolox-l-person"],
+      "comes_with": ["yolox-l-person"],
+      "engine": {"vpipe": {"pose": {"family": "sapiens", "detector": "yolox-l-person", "batch": 4}, "accel": ["i8_gemm", "i8_gemm_tier", "sage_attn", "sage_pv8"]}},
+      "license": "cc-by-nc-4.0",
+      "fetch_variant": "noahcao/sapiens-pose-coco-1b-coco",
+      "gated": true,
+      "disk_gb": 4.7, "disk_measured": false, "min_ram_gb": 16, "rank": 5,
+      "notes": "Meta's Sapiens 1B pose (COCO, 17 keypoints): each person found by the detector, posed in a 1024 x 768 crop -- the most precise poses, about 1-3 s a person. The body alone (17 keypoints): no hands or face. Gated. Drawn as DWPose draws them, it is the GUIDE MiniMax H3's ControlNet follows. CC BY-NC 4.0: non-commercial."
+    },
+    {
+      "id": "sapiens-pose-2b-coco", "name": "Sapiens Pose 2B (COCO, 17 keypoints)",
+      "family": "pose", "role": "pose",
+      "hf_path": "noahcao/sapiens-pose-coco",
+      "file": "sapiens_host/pose/checkpoints/sapiens_2b/sapiens_2b_coco_best_coco_AP_822.pth",
+      "check": {"files": ["sapiens_host/pose/checkpoints/sapiens_2b/sapiens_2b_coco_best_coco_AP_822.pth"]},
+      "capabilities": ["pose-estimate"],
+      "requires": ["yolox-l-person"],
+      "comes_with": ["yolox-l-person"],
+      "engine": {"vpipe": {"pose": {"family": "sapiens", "detector": "yolox-l-person", "batch": 4}, "accel": ["i8_gemm", "i8_gemm_tier", "sage_attn", "sage_pv8"]}},
+      "license": "cc-by-nc-4.0",
+      "fetch_variant": "noahcao/sapiens-pose-coco-2b-coco",
+      "gated": true,
+      "disk_gb": 8.6, "disk_measured": false, "min_ram_gb": 32, "rank": 6,
+      "notes": "Meta's Sapiens 2B pose (COCO, 17 keypoints): each person found by the detector, posed in a 1024 x 768 crop -- the most precise poses, about 1-3 s a person. The body alone (17 keypoints): no hands or face. Gated. Drawn as DWPose draws them, it is the GUIDE MiniMax H3's ControlNet follows. CC BY-NC 4.0: non-commercial."
+    },
+    {
+      "id": "rtmw-m-256x192", "name": "RTMW-m 256 x 192",
+      "family": "pose", "role": "pose",
+      "hf_path": "akore/rtmw-m-256x192",
+      "check": {"files": ["config.json", "model.safetensors"]},
+      "capabilities": ["pose-estimate"],
+      "requires": ["yolox-l-person"],
+      "comes_with": ["yolox-l-person"],
+      "engine": {"vpipe": {"pose": {"family": "rtmw", "detector": "yolox-l-person", "batch": 8}}},
+      "license": "apache-2.0",
+      "disk_gb": 0.13, "disk_measured": false, "min_ram_gb": 8, "rank": 50,
+      "notes": "OpenMMLab's RTMW-m (256x192 crops): real-time whole-body pose, 133 COCO-WholeBody keypoints -- body, hands, feet and face -- in milliseconds a person. Drawn as DWPose draws them, the GUIDE MiniMax H3's ControlNet follows."
+    },
+    {
+      "id": "rtmw-l-256x192", "name": "RTMW-l 256 x 192",
+      "family": "pose", "role": "pose",
+      "hf_path": "akore/rtmw-l-256x192",
+      "check": {"files": ["config.json", "model.safetensors"]},
+      "capabilities": ["pose-estimate"],
+      "requires": ["yolox-l-person"],
+      "comes_with": ["yolox-l-person"],
+      "engine": {"vpipe": {"pose": {"family": "rtmw", "detector": "yolox-l-person", "batch": 8}}},
+      "license": "apache-2.0",
+      "disk_gb": 0.23, "disk_measured": false, "min_ram_gb": 8, "rank": 55,
+      "notes": "OpenMMLab's RTMW-l (256x192 crops): real-time whole-body pose, 133 COCO-WholeBody keypoints -- body, hands, feet and face -- in milliseconds a person. Drawn as DWPose draws them, the GUIDE MiniMax H3's ControlNet follows."
+    },
+    {
+      "id": "rtmw-x-256x192", "name": "RTMW-x 256 x 192",
+      "family": "pose", "role": "pose",
+      "hf_path": "akore/rtmw-x-256x192",
+      "check": {"files": ["config.json", "model.safetensors"]},
+      "capabilities": ["pose-estimate"],
+      "requires": ["yolox-l-person"],
+      "comes_with": ["yolox-l-person"],
+      "engine": {"vpipe": {"pose": {"family": "rtmw", "detector": "yolox-l-person", "batch": 8}}},
+      "license": "apache-2.0",
+      "disk_gb": 0.37, "disk_measured": false, "min_ram_gb": 8, "rank": 58,
+      "notes": "OpenMMLab's RTMW-x (256x192 crops): real-time whole-body pose, 133 COCO-WholeBody keypoints -- body, hands, feet and face -- in milliseconds a person. Drawn as DWPose draws them, the GUIDE MiniMax H3's ControlNet follows."
+    },
+    {
+      "id": "rtmw-l-384x288", "name": "RTMW-l 384 x 288",
+      "family": "pose", "role": "pose",
+      "hf_path": "akore/rtmw-l-384x288",
+      "check": {"files": ["config.json", "model.safetensors"]},
+      "capabilities": ["pose-estimate"],
+      "requires": ["yolox-l-person"],
+      "comes_with": ["yolox-l-person"],
+      "engine": {"vpipe": {"pose": {"family": "rtmw", "detector": "yolox-l-person", "batch": 8}}},
+      "license": "apache-2.0",
+      "disk_gb": 0.23, "disk_measured": false, "min_ram_gb": 8, "rank": 60,
+      "notes": "OpenMMLab's RTMW-l (384x288 crops): real-time whole-body pose, 133 COCO-WholeBody keypoints -- body, hands, feet and face -- in milliseconds a person. Drawn as DWPose draws them, the GUIDE MiniMax H3's ControlNet follows."
+    },
+    {
+      "id": "rtmw-x-384x288", "name": "RTMW-x 384 x 288",
+      "family": "pose", "role": "pose",
+      "hf_path": "akore/rtmw-x-384x288",
+      "check": {"files": ["config.json", "model.safetensors"]},
+      "capabilities": ["pose-estimate"],
+      "requires": ["yolox-l-person"],
+      "comes_with": ["yolox-l-person"],
+      "engine": {"vpipe": {"pose": {"family": "rtmw", "detector": "yolox-l-person", "batch": 8}}},
+      "license": "apache-2.0",
+      "disk_gb": 0.37, "disk_measured": false, "min_ram_gb": 8, "rank": 65,
+      "notes": "OpenMMLab's RTMW-x (384x288 crops): real-time whole-body pose, 133 COCO-WholeBody keypoints -- body, hands, feet and face -- in milliseconds a person. Drawn as DWPose draws them, the GUIDE MiniMax H3's ControlNet follows. The most accurate of the RTMWs."
     },
     {
       "id": "minimax-h3-image-vae", "name": "MiniMax H3 Image VAE",
@@ -2735,6 +3094,14 @@
       "notes": "Pika Labs' six-step post-training of the Ref2VA partition (rank 128, FP32): up to twelve pictures, clips and sounds referenced. Sampled as its manifest.json states (its grid at shifts 12 / 3, each step re-noised; vpipe 24246ed1), six steps. Takes the adapter slot the Turbo LoRA would; refused beside HyperFlow. Favor's Custom: Pika H3 Flex."
     },
     {"id": "magi2-preview", "name": "MAGI-2-preview", "family": "magi2", "role": "video", "hf_path": "sand-ai/MAGI-2-preview", "preview_with": "taew2_2", "check": {"files": ["preview/model.safetensors.index.json", "refiner/model.safetensors.index.json", "text_encoder/config.json", "text_encoder/model.safetensors.index.json", "turbo_vae/checkpoint.ckpt", "stable-audio-open-1.0/model.safetensors", "vae/Wan2.2_VAE.pth"], "scan": true}, "capabilities": ["text-to-video", "image-to-video", "audio-output"], "disk_gb": 307, "disk_measured": false, "min_ram_gb": 64, "rank": 1, "license": "apache-2.0", "prompting": {"enhance": {"generate": "magi2-t2v", "first": "magi2-i2v"}}, "notes": "sand-ai's MAGI-2-preview: a 10-second clip with its soundtrack from words, or words and a picture, by a 114B mixture-of-experts DiT conditioned on Qwen3.5-27B -- 896 x 512 at 12.5 fps, 125 frames (what it was trained on). Asked past 544 on the short side (Large, 768P, or 1080p typed), the preview is made at 512 and refined by its 1080p refiner to the size asked, at 25 fps. Its 228 GB DiT streams its experts from the drive each step, so the drive is the cost: keep it on the fastest one. Slow: Fine's 100 steps take over an hour on an M5 Ultra (Fast 20, Med 50), a 1080p refine 10-17 minutes more there; 1080p wants 96 GB of memory or more. Apache-2.0.", "compress": {"bits": [8], "parts": [{"target": "preview", "stacks": true}, {"target": "refiner"}, {"target": "text_encoder"}]}, "engine": {"vpipe": {"tensor_parallel": {"heads": 24, "ffn": 256, "needs": "magi2", "adapters": false, "packs": "magi2-packs"}, "config_stage": "magi2-model-config", "large_short_side": 1088, "weights": false, "config": {"video_guidance": 5.0, "audio_guidance": 7.0}, "config_steps": true, "config_shift": 7.0, "negative": "conditioner", "keyframes_to_encoder": true, "conditioner": {"unload_when_idle": "always"}, "generate": {"unload_when_idle": "always"}, "defaults": {"width": 896, "height": 512, "frames": 125, "fps": 12.5, "steps": 100}, "align": 32, "frame_grid": {"step": 4, "offset": 1}, "refine": {"above": 544, "preview": 512, "fps": 25.0, "align": 16, "step_cost": 3.5, "step_cost_at": [1920, 1088]}, "first_frame": true, "accel": ["sol_attn", "sol_tau_steps", "sage_attn", "sage_pv8", "i8_gemm", "i8_gemm_tier"], "presets": {"speed": {"steps": 20, "sol_tau": 0.0, "sage_attn": true, "sage_pv8": true, "i8_gemm": true, "i8_gemm_tier": "token"}, "balanced": {"steps": 50, "sol_tau": 0.0, "sage_attn": true, "sage_pv8": true, "i8_gemm": true, "i8_gemm_tier": "token"}, "quality": {"steps": 100, "sol_tau": 0.0, "sage_attn": true, "sage_pv8": false, "i8_gemm": true, "i8_gemm_tier": "accurate"}}, "options": [{"key": "video_guidance", "type": "real", "min": 1.0, "max": 10.0, "step": 0.5, "default": 5.0, "stage": "config", "group": "steps", "label": "Video guidance", "note": "CFG of the picture against its negative prompt (5: its own); 1 runs one pass a step"}, {"key": "audio_guidance", "type": "real", "min": 1.0, "max": 10.0, "step": 0.5, "default": 7.0, "stage": "config", "group": "steps", "label": "Audio guidance", "note": "CFG of the soundtrack (7: its own)"}, {"key": "refine_steps", "type": "int", "min": 1, "max": 20, "step": 1, "default": 5, "stage": "config", "group": "schedule", "label": "Refine steps", "note": "The 1080p refine's steps, past 544 on the short side (5: its own)"}, {"key": "refine_guidance", "type": "real", "min": 1.0, "max": 6.0, "step": 0.5, "default": 2.0, "stage": "config", "group": "schedule", "label": "Refine guidance", "note": "The refine's CFG (2: its own); 1 runs one forward a step"}]}}},
+    {"id": "vidu-s3-avatar-pro", "name": "Vidu S3 Avatar Pro", "family": "vidu-s3", "role": "video", "hf_path": "GensPI/Vidu-S3", "subdir": "avatar-pro", "fetch_variant": "GensPI/Vidu-S3-avatar-pro", "check": {"files": ["model_index.json", "backbone/quantized/model.safetensors.index.json"], "scan": true}, "requires": ["t5gemma-9b", "wan22-vae", "wav2vec2-base"], "comes_with": ["wan22-vae", "wav2vec2-base", "taew2_2", "vidu-s3-prompt-skills"], "preview_with": "taew2_2", "prompting": {"language": "english", "enhance": {"generate": "vidu-s3-avatar"}}, "capabilities": ["image-to-video", "audio-output"], "disk_gb": 107, "disk_measured": false, "min_ram_gb": 32, "rank": 1, "license": "vidu-s3", "notes": "ShengShu's Vidu S3 Avatar Pro (GensPI/Vidu-S3): a picture of a character and its soundtrack made a clip of it speaking -- lips following the sound, the body moving as the words direct -- at 24 fps, the sound its soundtrack. The row's first picture speaks, the row's first sound is what it says (as long as the clip at least: the clip is cut to it), up to three more pictures brought in. Its 40-block W4A8 mixture-of-experts backbone writes the clip at an area preset, its int8 refiner doubles it; the clip keeps the picture's shape, the card's size choosing the preset nearest its area. Lengths in half seconds. Its text encoder T5Gemma 9B is GATED (accept Google's Gemma terms, then download it with a token); Wan2.2's VAE and wav2vec2 come with it. 107 GB; from 32 GB of memory, its experts streamed from the drive where they do not fit (vpipe 2c44ea41: 10 s at 1920 x 1088 in about 4 minutes on an M5 Ultra). Every clip carries the release's 'AI-generated' mark. Vidu S3 Community Model License: not licensed in the European Union, the United Kingdom, the United States or South Korea; 'This product is based on Vidu S3.'", "engine": {"vpipe": {"shape": "vidu-s3", "task": "avatar", "supplements": {"text_encoder": "t5gemma-9b", "video_vae": "wan22-vae", "wav2vec": "wav2vec2-base"}, "steps_fixed": true, "weights": false, "align": 16, "frame_grid": {"step": 12, "offset": 1}, "defaults": {"width": 1024, "height": 1024, "frames": 121, "fps": 24.0}, "accel": ["sol_attn", "sage_attn", "sage_pv8", "i8_gemm", "i8_gemm_tier"], "presets": {"speed": {"sol_attn": true, "sol_tau": 1.0, "sage_attn": true, "sage_pv8": true, "i8_gemm": true, "i8_gemm_tier": "fast"}, "balanced": {"sol_attn": false, "sage_attn": true, "sage_pv8": false, "i8_gemm": false}, "quality": {"sol_attn": false, "sage_attn": false, "sage_pv8": false, "i8_gemm": false}}, "options": [{"key": "refine_sol_attn", "type": "bool", "default": false, "presets": {"speed": true, "balanced": true, "quality": false}, "stage": "generate", "group": "attention", "label": "Refine Sol-Attn", "note": "Sparse attention in the 2x refine (lossy, 1.3x the refine; nothing compounds: each window its own)"}, {"key": "refine_sol_tau", "type": "real", "min": 0.0, "max": 3.0, "step": 0.25, "default": 1.0, "needs": "refine_sol_attn", "stage": "generate", "group": "attention", "label": "Refine Sol threshold", "note": "Higher keeps fewer key blocks exact (1: vpipe's; 2 shimmers in fine detail)"}, {"key": "watermark", "type": "bool", "default": true, "stage": "generate", "group": "output", "label": "AI-generated mark", "note": "The licence forbids removing the mark except as the licensor or the law permits"}], "first_frame": true, "audio_guide": true, "references": {"with_keyframes": true, "max_pictures": 3}, "tensor_parallel": {"heads": 32, "ffn": 32, "heads_only": true, "head_group": 8, "needs": "vidu-s3", "adapters": false}}}},
+    {"id": "vidu-s3-avatar-mini", "name": "Vidu S3 Avatar Mini", "family": "vidu-s3", "role": "video", "hf_path": "GensPI/Vidu-S3", "subdir": "avatar-mini", "fetch_variant": "GensPI/Vidu-S3-avatar-mini", "check": {"files": ["model_index.json", "backbone/quantized/model.safetensors.index.json"], "scan": true}, "requires": ["t5gemma-9b", "wan22-vae", "wav2vec2-base"], "comes_with": ["wan22-vae", "wav2vec2-base", "taew2_2", "vidu-s3-prompt-skills"], "preview_with": "taew2_2", "prompting": {"language": "english", "enhance": {"generate": "vidu-s3-avatar"}}, "capabilities": ["image-to-video", "audio-output"], "disk_gb": 44, "disk_measured": false, "min_ram_gb": 24, "rank": 0, "license": "vidu-s3", "notes": "ShengShu's Vidu S3 Avatar Mini (GensPI/Vidu-S3): Avatar Pro's task -- a picture of a character and its soundtrack made a clip of it speaking, at 24 fps, the sound its soundtrack -- on a dense 24-block W8A8 backbone, held whole (16.6 GB): under a third of Pro's size on disk, nothing streamed during a run. Pro's refiner, LightVAE, audio VAE, T5Gemma (GATED), Wan2.2's VAE and wav2vec2 shared: fetching both variants downloads the refiner once. 44 GB; from 24 GB of memory, where it is the variant to run (a 10 s clip at 384 in about a minute on an M5 Ultra planned as 24 GB). It may drift on long clips at the larger presets (vpipe's note: a backdrop changing at 540p, a second subject at 768); Pro keeps them. Every clip carries the release's 'AI-generated' mark. Vidu S3 Community Model License: not licensed in the European Union, the United Kingdom, the United States or South Korea; 'This product is based on Vidu S3.'", "engine": {"vpipe": {"shape": "vidu-s3", "task": "avatar", "supplements": {"text_encoder": "t5gemma-9b", "video_vae": "wan22-vae", "wav2vec": "wav2vec2-base"}, "steps_fixed": true, "weights": false, "align": 16, "frame_grid": {"step": 12, "offset": 1}, "defaults": {"width": 1024, "height": 1024, "frames": 121, "fps": 24.0}, "accel": ["sol_attn", "sage_attn", "sage_pv8", "i8_gemm", "i8_gemm_tier"], "presets": {"speed": {"sol_attn": true, "sol_tau": 1.0, "sage_attn": true, "sage_pv8": true, "i8_gemm": true, "i8_gemm_tier": "fast"}, "balanced": {"sol_attn": false, "sage_attn": true, "sage_pv8": false, "i8_gemm": false}, "quality": {"sol_attn": false, "sage_attn": false, "sage_pv8": false, "i8_gemm": false}}, "options": [{"key": "refine_sol_attn", "type": "bool", "default": false, "presets": {"speed": true, "balanced": true, "quality": false}, "stage": "generate", "group": "attention", "label": "Refine Sol-Attn", "note": "Sparse attention in the 2x refine (lossy, 1.3x the refine; nothing compounds: each window its own)"}, {"key": "refine_sol_tau", "type": "real", "min": 0.0, "max": 3.0, "step": 0.25, "default": 1.0, "needs": "refine_sol_attn", "stage": "generate", "group": "attention", "label": "Refine Sol threshold", "note": "Higher keeps fewer key blocks exact (1: vpipe's; 2 shimmers in fine detail)"}, {"key": "watermark", "type": "bool", "default": true, "stage": "generate", "group": "output", "label": "AI-generated mark", "note": "The licence forbids removing the mark except as the licensor or the law permits"}], "first_frame": true, "audio_guide": true, "references": {"with_keyframes": true, "max_pictures": 3}, "tensor_parallel": {"heads": 32, "ffn": 32, "heads_only": true, "head_group": 1, "needs": "vidu-s3", "adapters": false}}}},
+    {"id": "vidu-s3-editing-pro", "name": "Vidu S3 Editing Pro", "family": "vidu-s3", "role": "video", "hf_path": "GensPI/Vidu-S3", "subdir": "editing-pro", "fetch_variant": "GensPI/Vidu-S3-editing-pro", "check": {"files": ["model_index.json", "backbone/quantized/model.safetensors.index.json"], "scan": true}, "requires": ["t5gemma-9b", "wan22-vae"], "comes_with": ["wan22-vae", "taew2_2", "vidu-s3-prompt-skills"], "preview_with": "taew2_2", "prompting": {"language": "english", "enhance": {"generate": "vidu-s3-editing"}}, "capabilities": ["reference-to-video"], "disk_gb": 91, "disk_measured": false, "min_ram_gb": 32, "rank": 1, "license": "vidu-s3", "notes": "ShengShu's Vidu S3 Editing Pro (GensPI/Vidu-S3): a clip changed as the words instruct -- clothes, props, surroundings -- following its motion, up to two pictures of what to bring in; with none, its first frame stands in. The row's first clip is edited (its own sound kept), as long as the Length at most; its first two pictures are the references. 24 fps, at the clip's shape, the card's size choosing the area preset nearest it, doubled by its refiner. Its text encoder T5Gemma 9B is GATED (accept Google's Gemma terms, then download it with a token); Wan2.2's VAE comes with it. 91 GB; from 32 GB of memory, its experts streamed from the drive where they do not fit. Every clip carries the release's 'AI-generated' mark. Vidu S3 Community Model License: not licensed in the European Union, the United Kingdom, the United States or South Korea; 'This product is based on Vidu S3.'", "engine": {"vpipe": {"shape": "vidu-s3", "task": "editing", "supplements": {"text_encoder": "t5gemma-9b", "video_vae": "wan22-vae"}, "steps_fixed": true, "weights": false, "align": 16, "frame_grid": {"step": 1, "offset": 1}, "defaults": {"width": 1024, "height": 576, "frames": 120, "fps": 24.0}, "accel": ["sol_attn", "sage_attn", "sage_pv8", "i8_gemm", "i8_gemm_tier"], "presets": {"speed": {"sol_attn": true, "sol_tau": 1.0, "sage_attn": true, "sage_pv8": true, "i8_gemm": true, "i8_gemm_tier": "fast"}, "balanced": {"sol_attn": false, "sage_attn": true, "sage_pv8": false, "i8_gemm": false}, "quality": {"sol_attn": false, "sage_attn": false, "sage_pv8": false, "i8_gemm": false}}, "options": [{"key": "refine_sol_attn", "type": "bool", "default": false, "presets": {"speed": true, "balanced": true, "quality": false}, "stage": "generate", "group": "attention", "label": "Refine Sol-Attn", "note": "Sparse attention in the 2x refine (lossy, 1.3x the refine; nothing compounds: each window its own)"}, {"key": "refine_sol_tau", "type": "real", "min": 0.0, "max": 3.0, "step": 0.25, "default": 1.0, "needs": "refine_sol_attn", "stage": "generate", "group": "attention", "label": "Refine Sol threshold", "note": "Higher keeps fewer key blocks exact (1: vpipe's; 2 shimmers in fine detail)"}, {"key": "watermark", "type": "bool", "default": true, "stage": "generate", "group": "output", "label": "AI-generated mark", "note": "The licence forbids removing the mark except as the licensor or the law permits"}], "tensor_parallel": {"heads": 32, "ffn": 32, "heads_only": true, "head_group": 8, "needs": "vidu-s3", "adapters": false}}}},
+    {"id": "vidu-s3-editing-mini", "name": "Vidu S3 Editing Mini", "family": "vidu-s3", "role": "video", "hf_path": "GensPI/Vidu-S3", "subdir": "editing-mini", "fetch_variant": "GensPI/Vidu-S3-editing-mini", "check": {"files": ["model_index.json", "backbone/quantized/model.safetensors.index.json"], "scan": true}, "requires": ["t5gemma-9b", "wan22-vae"], "comes_with": ["wan22-vae", "taew2_2", "vidu-s3-prompt-skills"], "preview_with": "taew2_2", "prompting": {"language": "english", "enhance": {"generate": "vidu-s3-editing"}}, "capabilities": ["reference-to-video"], "disk_gb": 27, "disk_measured": false, "min_ram_gb": 24, "rank": 0, "license": "vidu-s3", "notes": "ShengShu's Vidu S3 Editing Mini (GensPI/Vidu-S3): Editing Pro's task -- a clip changed as the words instruct, up to two pictures what it brings in, its motion and its own sound kept -- on a dense 24-block W8A8 backbone, held whole (11.5 GB), nothing streamed during a run. Pro's refiner, LightVAE, T5Gemma (GATED) and Wan2.2's VAE shared. 27 GB; from 24 GB of memory. Every clip carries the release's 'AI-generated' mark. Vidu S3 Community Model License: not licensed in the European Union, the United Kingdom, the United States or South Korea; 'This product is based on Vidu S3.'", "engine": {"vpipe": {"shape": "vidu-s3", "task": "editing", "supplements": {"text_encoder": "t5gemma-9b", "video_vae": "wan22-vae"}, "steps_fixed": true, "weights": false, "align": 16, "frame_grid": {"step": 1, "offset": 1}, "defaults": {"width": 1024, "height": 576, "frames": 120, "fps": 24.0}, "accel": ["sol_attn", "sage_attn", "sage_pv8", "i8_gemm", "i8_gemm_tier"], "presets": {"speed": {"sol_attn": true, "sol_tau": 1.0, "sage_attn": true, "sage_pv8": true, "i8_gemm": true, "i8_gemm_tier": "fast"}, "balanced": {"sol_attn": false, "sage_attn": true, "sage_pv8": false, "i8_gemm": false}, "quality": {"sol_attn": false, "sage_attn": false, "sage_pv8": false, "i8_gemm": false}}, "options": [{"key": "refine_sol_attn", "type": "bool", "default": false, "presets": {"speed": true, "balanced": true, "quality": false}, "stage": "generate", "group": "attention", "label": "Refine Sol-Attn", "note": "Sparse attention in the 2x refine (lossy, 1.3x the refine; nothing compounds: each window its own)"}, {"key": "refine_sol_tau", "type": "real", "min": 0.0, "max": 3.0, "step": 0.25, "default": 1.0, "needs": "refine_sol_attn", "stage": "generate", "group": "attention", "label": "Refine Sol threshold", "note": "Higher keeps fewer key blocks exact (1: vpipe's; 2 shimmers in fine detail)"}, {"key": "watermark", "type": "bool", "default": true, "stage": "generate", "group": "output", "label": "AI-generated mark", "note": "The licence forbids removing the mark except as the licensor or the law permits"}], "tensor_parallel": {"heads": 32, "ffn": 32, "heads_only": true, "head_group": 1, "needs": "vidu-s3", "adapters": false}}}},
+    {"id": "vidu-s3-prompt-skills", "name": "Vidu S3 prompt-writing skills", "family": "vidu-s3", "role": "prompt", "hf_path": "shengshu-ai/Vidu-S3", "subdir": "skills", "file": "s3-avatar-prompt-writing/SKILL.md", "source": {"host": "GitHub", "page": "https://github.com/shengshu-ai/Vidu-S3/tree/8bbc0e7fa769264212d85b4ab2eb1d3572b6bf85/.agents/skills", "base": "https://raw.githubusercontent.com/shengshu-ai/Vidu-S3/8bbc0e7fa769264212d85b4ab2eb1d3572b6bf85/", "files": [{"from": ".agents/skills/s3-avatar-prompt-writing/SKILL.md", "to": "s3-avatar-prompt-writing/SKILL.md", "bytes": 10793, "sha256": "22e617d2cfe59e9c7cec023db4b9b49d6c7e4a9a8963acf858a593e2275bb631"}, {"from": ".agents/skills/s3-avatar-prompt-writing/references/prompt-writing.md", "to": "s3-avatar-prompt-writing/references/prompt-writing.md", "bytes": 12501, "sha256": "3c40a8d3f071fffc6a6be3daaccf558a1c9f13b85a21c20459aa283a19640805"}, {"from": ".agents/skills/s3-editing-prompt-writing/SKILL.md", "to": "s3-editing-prompt-writing/SKILL.md", "bytes": 3839, "sha256": "1689b11ea3f5d2e993b37a9ff737f76cc4e3fa2f32edc52d8a6e552862189be6"}, {"from": ".agents/skills/s3-editing-prompt-writing/references/output-contract.md", "to": "s3-editing-prompt-writing/references/output-contract.md", "bytes": 9997, "sha256": "ead6460cb9c5567b56ded3a6015b9ce99e8b71b485808a1a2993de53a372a381"}, {"from": ".agents/skills/s3-editing-prompt-writing/references/task-guides.md", "to": "s3-editing-prompt-writing/references/task-guides.md", "bytes": 9573, "sha256": "f77e8c52f7d91239183684fe3fc5f02826b223fa89d08066c5dba9aef9a604ab"}, {"from": ".agents/skills/s3-editing-prompt-writing/references/examples.md", "to": "s3-editing-prompt-writing/references/examples.md", "bytes": 9696, "sha256": "b2d7fedfffb36c24c7cf2ac3ade3e625d055b9eea215f967527907a64bac69bf"}, {"from": "LICENSE", "to": "LICENSE", "bytes": 20246, "sha256": "090d8ad7967af11932e2fcb815d70ee9cdb2effd40096277edb243d0f2e1bc45"}, {"from": "NOTICE", "to": "NOTICE", "bytes": 4451, "sha256": "8f41d03783c45021e5e7be861ba2cbcd078d9ad8ee839b563a81d0d6a2ee5492"}]}, "capabilities": [], "disk_gb": 0.0001, "disk_measured": true, "min_ram_gb": 32, "rank": 0, "license": "vidu-s3", "prompting": {"provides": {"vidu-s3-avatar": "s3-avatar-prompt-writing", "vidu-s3-editing": "s3-editing-prompt-writing"}}, "notes": "ShengShu's own skills for writing Vidu S3 prompts -- Avatar Pro's seven sections and its prompt timeline, Editing Pro's six -- which Enhance follows for those models. Under the Vidu S3 Community Model License (its LICENSE and NOTICE downloaded beside them), as the models are: not shipped with Valtz, fetched from ShengShu's GitHub repository, pinned to one commit, each file checked."},
+    {"id": "t5gemma-9b", "name": "T5Gemma 9B-9B (Vidu S3 text encoder)", "family": "vidu-s3", "role": "encoder", "hf_path": "google/t5gemma-9b-9b-prefixlm-it", "check": {"files": ["config.json", "tokenizer.json", "model-00001-of-00009.safetensors", "model-00004-of-00009.safetensors"], "some_shards": true}, "capabilities": [], "disk_gb": 18.5, "disk_measured": false, "min_ram_gb": 16, "rank": 0, "license": "gemma", "gated": true, "notes": "Google's T5Gemma 9B-9B (prefix-LM, instruction-tuned): Vidu S3's text encoder, its encoder alone read -- the four shards that hold it (18.5 GB of the repository's 40.7). Gated on Hugging Face: accept the Gemma terms, then download it with a Read token. Gemma Terms of Use."},
+    {"id": "wan22-vae", "name": "Wan2.2 VAE (Vidu S3)", "family": "vidu-s3", "role": "vae", "hf_path": "Wan-AI/Wan2.2-TI2V-5B", "file": "Wan2.2_VAE.pth", "capabilities": [], "disk_gb": 2.8, "disk_measured": false, "min_ram_gb": 16, "rank": 0, "license": "apache-2.0", "notes": "Wan2.2's video VAE (Wan2.2_VAE.pth alone, not the 5B model beside it): its encoder turns Vidu S3's pictures and source clips into latents. Apache-2.0."},
+    {"id": "wav2vec2-base", "name": "wav2vec2-base-960h (Vidu S3 Avatar)", "family": "vidu-s3", "role": "encoder", "hf_path": "facebook/wav2vec2-base-960h", "check": {"files": ["config.json", "model.safetensors"]}, "capabilities": [], "disk_gb": 0.4, "disk_measured": false, "min_ram_gb": 16, "rank": 0, "license": "apache-2.0", "notes": "Meta's wav2vec2-base-960h: Vidu S3 Avatar's speech features. Apache-2.0."},
     {"id": "minimax-h3-fl2va-hyperflow-flash", "name": "MiniMax H3 FL2VA HyperFlow H3 Flash DiT, int8", "family": "minimax-h3", "role": "dit", "hf_path": "VideoRebirthAI/hyperflow-h3-flash", "file": "fl2va_int8_convrot_comfyui/minimax_h3_fl2va_hyperflow_flash_14b-int8_convrot.safetensors", "fetch_variant": "VideoRebirthAI/hyperflow-h3-flash-fl2va-int8-convrot", "check": {"tensors": ["endpoint_time_embedder.proj_in.weight"]}, "capabilities": [], "disk_gb": 16.0, "disk_measured": true, "min_ram_gb": 16, "rank": 0, "license": "minimax", "notes": "Video Rebirth's HyperFlow H3 Flash: MiniMax H3 FL2VA compressed (13.7B: blocks left out, low-rank projections, ComfyUI int8 ConvRot) and distilled to 4, 6 or 8 steps, its two-time embedding built in (vpipe: HyperFlow H3 Flash). Custom's HyperFlow H3 Flash runs it; its text encoder and VAEs are FL2VA's, which must be here too. MiniMax H3 Community License."},
     {"id": "minimax-h3-ref2va-hyperflow-flash", "name": "MiniMax H3 Ref2VA HyperFlow H3 Flash DiT, int8", "family": "minimax-h3", "role": "dit", "hf_path": "VideoRebirthAI/hyperflow-h3-flash", "file": "ref2va_int8_convrot_comfyui/minimax_h3_ref2va_hyperflow_flash_14b-int8_convrot.safetensors", "fetch_variant": "VideoRebirthAI/hyperflow-h3-flash-ref2va-int8-convrot", "check": {"tensors": ["endpoint_time_embedder.proj_in.weight"]}, "capabilities": [], "disk_gb": 16.4, "disk_measured": true, "min_ram_gb": 16, "rank": 0, "license": "minimax", "notes": "Video Rebirth's HyperFlow H3 Flash for Ref2VA (13.9B, block 9 left out), 4, 6 or 8 steps. Custom's HyperFlow H3 Flash runs it; its encoder and VAEs are Ref2VA's. MiniMax H3 Community License."},
     {"id": "minimax-h3-fl2va-pruned-int8", "name": "MiniMax H3 FL2VA pruned DiT, int8 (pi-H3's base)", "family": "minimax-h3", "role": "dit", "hf_path": "Comfy-Org/MiniMax-H3", "file": "diffusion_models/minimax_h3_fl2va_pruned_int8_convrot.safetensors", "fetch_variant": "Comfy-Org/MiniMax-H3-FL2VA-pruned-int8-convrot", "check": {"tensors": ["adaln_t_table"]}, "capabilities": [], "disk_gb": 21.0, "disk_measured": true, "min_ram_gb": 16, "rank": 0, "license": "minimax", "notes": "Comfy-Org's PRUNED FL2VA DiT -- each block's AdaLN folded onto the time embedding's curve -- in ComfyUI's int8 ConvRot, the one ComfyUI-piFlow runs: what pi-H3's adapters are trained on and run over (vpipe 7b863a88). Its text encoder and VAEs are FL2VA's, which must be here too. MiniMax H3 Community License."},
@@ -2747,6 +3114,10 @@
     {"id": "minimax-h3-pi-2step-dwd-v1.5", "name": "MiniMax H3 pi-H3 1.5 2-step DWD adapter", "family": "minimax-h3", "role": "lora", "hf_path": "Lakonik/pi-H3", "file": "pi_h3_1_5_2step_dwd_adapter/diffusion_pytorch_model.safetensors", "beside": ["config.json"], "fetch_variant": "Lakonik/pi-H3-1.5-2step-dwd", "version": "v1.5", "version_of": "minimax-h3-pi-2step-dwd", "check": {"tensors": ["lora", "dwd_"]}, "capabilities": [], "disk_gb": 3.8, "disk_measured": true, "min_ram_gb": 16, "rank": 0, "license": "minimax", "notes": "pi-H3 1.5 (2026-12): Lakonik's 2-step pi-Flow v2 distillation of FL2VA retrained -- image-to-video drifting less from its picture, DWD flickering less (self-distilled); more sensitive to the prompt (MiniMax H3's own format best, a short prompt may come out worse than 1.0's) -- with DWD's pixel head, the last step's features decoded straight to frames, no VAE decoder (the release's recommendation). Its grid its own (max_raw_t 1.0, final_step_size_scale 0.5; 4 / 2 Euler steps at shifts 12 / 3), read by vpipe off its folder's name. Runs only on the pruned DiT. Favor's Custom: pi-H3. MiniMax H3 Community License."},
     {"id": "minimax-h3-pi-2step", "name": "MiniMax H3 pi-H3 1.0 2-step adapter", "family": "minimax-h3", "role": "lora", "hf_path": "Lakonik/pi-H3", "file": "pi_h3_2step_adapter/diffusion_pytorch_model.safetensors", "beside": ["config.json"], "fetch_variant": "Lakonik/pi-H3-2step", "version": "v1.0", "versions": ["minimax-h3-pi-2step-v1.5", "minimax-h3-pi-2step"], "check": {"tensors": ["lora"]}, "capabilities": [], "disk_gb": 0.5, "disk_measured": true, "min_ram_gb": 16, "rank": 0, "license": "minimax", "notes": "Lakonik's pi-Flow v2 2-step distillation of FL2VA (Hansheng Chen et al.): a rank-64 LoRA plus whole-tensor overwrites of the pruned DiT's AdaLN, output norm and heads; decoded by the video VAE. Runs only on the pruned DiT; its grid (2 Euler steps at shifts 12 / 3) read by vpipe off its header and folder (vpipe 7b863a88). Favor's Custom: pi-H3. MiniMax H3 Community License."},
     {"id": "minimax-h3-pi-2step-v1.5", "name": "MiniMax H3 pi-H3 1.5 2-step adapter", "family": "minimax-h3", "role": "lora", "hf_path": "Lakonik/pi-H3", "file": "pi_h3_1_5_2step_adapter/diffusion_pytorch_model.safetensors", "beside": ["config.json"], "fetch_variant": "Lakonik/pi-H3-1.5-2step", "version": "v1.5", "version_of": "minimax-h3-pi-2step", "check": {"tensors": ["lora"]}, "capabilities": [], "disk_gb": 0.5, "disk_measured": true, "min_ram_gb": 16, "rank": 0, "license": "minimax", "notes": "pi-H3 1.5 (2026-12): Lakonik's 2-step pi-Flow v2 distillation of FL2VA retrained -- image-to-video drifting less from its picture; more sensitive to the prompt (MiniMax H3's own format best, a short prompt may come out worse than 1.0's) -- decoded by the video VAE. Its grid its own (max_raw_t 1.0, final_step_size_scale 0.5; 4 / 2 Euler steps at shifts 12 / 3), read by vpipe off its folder's name. Runs only on the pruned DiT. Favor's Custom: pi-H3. MiniMax H3 Community License."},
+    {"id": "minimax-h3-dwd-ultraframe", "name": "MiniMax H3 DWD UltraFrame adapter (Ref2VA)", "family": "minimax-h3", "role": "lora", "hf_path": "Relic-Studios/DWD-UltraFrame", "file": "DWD_Ultraframe.safetensors", "fetch_variant": "Relic-Studios/DWD-UltraFrame", "check": {"tensors": ["dwd_"]}, "capabilities": [], "disk_gb": 2.74, "disk_measured": true, "min_ram_gb": 24, "rank": 0, "license": "agpl-3.0", "notes": "Relic Studios' DWD UltraFrame: a few-step adapter of Ref2VA -- a rank-64 LoRA, whole-tensor overwrites of the pruned DiT's AdaLN, blocks 46-49, output norm and heads, and DWD's pixel head -- that makes a clip in TWO STAGES: a draft at about half the size on the first steps of its grid, the draft's latent enlarged by Alissonerdx's LMS upscaler, then a refine of it at the size asked, its soundtrack carried and denoised again; the last step's features decoded straight to frames, no VAE decoder (the release's recipe 768 x 1344 -> 1440 x 2560). Runs only on Comfy-Org's PRUNED Ref2VA DiT; its modes Fast (2 + 1 steps), Cinema (3 + 1), Draft (1 + 1), its grid its own (vpipe 483e1b2a). From words or references. Favor's Custom on Ref2VA: DWD UltraFrame. AGPL-3.0 (the adapter); its base under the MiniMax H3 Community License."},
+    {"id": "minimax-h3-ref2va-pruned-int8", "name": "MiniMax H3 Ref2VA pruned DiT, int8 (UltraFrame's base)", "family": "minimax-h3", "role": "dit", "hf_path": "Comfy-Org/MiniMax-H3", "file": "diffusion_models/minimax_h3_ref2va_pruned_int8_convrot.safetensors", "fetch_variant": "Comfy-Org/MiniMax-H3-Ref2VA-pruned-int8-convrot", "check": {"tensors": ["adaln_t_table"]}, "capabilities": [], "disk_gb": 21.0, "disk_measured": false, "min_ram_gb": 16, "rank": 0, "license": "minimax", "notes": "Comfy-Org's PRUNED Ref2VA DiT -- each block's AdaLN folded onto the time embedding's curve -- in ComfyUI's int8 ConvRot: what DWD UltraFrame is trained on and runs over (vpipe 483e1b2a). On an M5 its int8 Per Token tier runs the codes as stored. Its text encoder and VAEs are Ref2VA's, which must be here too. MiniMax H3 Community License."},
+    {"id": "minimax-h3-ref2va-pruned-bf16", "name": "MiniMax H3 Ref2VA pruned DiT, bf16 (UltraFrame's base)", "family": "minimax-h3", "role": "dit", "hf_path": "Comfy-Org/MiniMax-H3", "file": "diffusion_models/minimax_h3_ref2va_pruned_bf16.safetensors", "fetch_variant": "Comfy-Org/MiniMax-H3-Ref2VA-pruned-bf16", "check": {"tensors": ["adaln_t_table"]}, "capabilities": [], "disk_gb": 40.2, "disk_measured": false, "min_ram_gb": 16, "rank": 0, "license": "minimax", "notes": "The pruned Ref2VA DiT at bf16: DWD UltraFrame's base where the int8 copy is not here (the int8 one is taken first). MiniMax H3 Community License."},
+    {"id": "minimax-h3-lms-upscaler", "name": "MiniMax H3 LMS latent upscaler (UltraFrame's)", "family": "minimax-h3", "role": "latent-upscaler", "hf_path": "Alissonerdx/Minimax-H3-ComfyUI", "file": "latent_upscaler/h3_upscaler_lms_v0.1.safetensors", "fetch_variant": "Alissonerdx/Minimax-H3-ComfyUI-lms-upscaler", "check": {"tensors": ["in_blocks", "dwconv"]}, "capabilities": [], "disk_gb": 0.7, "disk_measured": false, "min_ram_gb": 16, "rank": 0, "license": "", "notes": "Alissonerdx's LMS latent upscaler: Open-H3-Regenerate-2K's network (the same tensors, stored F16) trained on its twice-normalized latent -- the upscaler DWD UltraFrame's release runs between its draft and its refine. Its repository states no licence of its own (its upstream's terms)."},
     {
       "id": "minimax-h3-turbo-3step", "name": "MiniMax H3 TaoMate adapter",
       "family": "minimax-h3", "role": "lora",

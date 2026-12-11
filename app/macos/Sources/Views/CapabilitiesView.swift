@@ -625,6 +625,7 @@ private struct MemberRow: View {
         case "preview": String(localized: "Preview")
         case "lora": String(localized: "LoRA")
         case "branch": String(localized: "Branch")
+        case "controlnet": String(localized: "ControlNet")
         case "vae": String(localized: "VAE")
         case "encoder": String(localized: "Encoder")
         case "prompt": String(localized: "Prompt guide")

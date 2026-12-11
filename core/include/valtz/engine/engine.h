@@ -114,6 +114,10 @@ inline constexpr std::string_view kOpUpscaleRelay = "upscale-relayvsr";
 // DESIGN §4f): an upscale-image whose model is it, on a vpipe with its
 // stage (kandinsky-image-sr, §15 0zzzzu): supports() says.
 inline constexpr std::string_view kOpUpscaleKandinsky = "upscale-kandinsky";
+// ...a VIDU S3 clip (catalog `shape` "vidu-s3", DESIGN §4y): a
+// generate-video whose model is Avatar Pro or Editing Pro, on a vpipe
+// with its stage (vidu-s3-generate, §15 0zzzzzzz): supports() says.
+inline constexpr std::string_view kOpGenerateVidu = "generate-vidu-s3";
 // What an engine runs that is no job of its own: a clip REGENERATED at a
 // larger size (Open-H3-Regenerate-2K, DESIGN §4q) -- a generate-video
 // past 768P drafted and refined, or an upscale-video by the refiner
@@ -124,6 +128,11 @@ inline constexpr std::string_view kOpRegenerateVideo = "regenerate-video";
 // §4q): a newer vpipe's, supports() says.
 inline constexpr std::string_view kOpRegenerateInContext =
     "regenerate-in-context";
+// A clip FOLLOWING A CONTROL CLIP (MiniMax H3's ControlNet, ModelRef::
+// controlnet; vpipe 09df9cab): generate-video's `control_latent` port,
+// minimax-h3-model-config's `controlnet` -- a newer vpipe's, supports()
+// says.
+inline constexpr std::string_view kOpFollowControl = "follow-control";
 // A picture RESTORED at a larger size (VOSR, DINOv2 its eyes:
 // ModelRef::encoder): input "source", params `width`, `height`. The
 // output is a 16-bit PNG.
@@ -186,6 +195,21 @@ inline constexpr std::string_view kOpMakeRefMod = "make-refmod";
 // vpipe's temporal-resample -- input "source", its span `first` /
 // `count`, made at `fps` (its length kept), its sound kept.
 inline constexpr std::string_view kOpInterpolateVideo = "interpolate-video";
+// A GUIDE EXTRACTED (DESIGN §4e Guides): what a control clip -- the
+// ControlNet's -- is made of, from a picture or a clip (input "source"):
+// its DEPTH by Depth Pro 2 (ModelRef::dir; params "look" gray | color,
+// "short_side" the size read at, 0 its own, "video_mode", "window"), its
+// PEOPLE'S POSES by Sapiens or RTMW drawn as DWPose draws them on black
+// (params "detector_path" YOLOX's CoreML package, "style", "body",
+// "hands", "face", "feet", "flip_test", "confidence", "keypoint_score",
+// "line_scale", "over" black | picture), or its EDGES by vpipe's
+// edge-detect -- Canny, OpenCV's to the byte, no model (params
+// "low_threshold", "high_threshold", "aperture" 3 | 5, "l2_gradient",
+// "channels" color | luma, "invert"). The result a picture or a clip of
+// the source's length, its sound left out.
+inline constexpr std::string_view kOpEstimateDepth = "estimate-depth";
+inline constexpr std::string_view kOpEstimatePose = "estimate-pose";
+inline constexpr std::string_view kOpExtractEdges = "extract-edges";
 inline constexpr std::string_view kOpFetchModel = "fetch-model";
 // One input (role "source") written again in another format: a still as
 // a 16-bit PNG / TIFF, OpenEXR, or 8-bit; a movie as ProRes 4444 (with
@@ -286,6 +310,9 @@ struct ModelRef {
   // A second checkpoint beside the model's (param "branch": H3's VDN
   // linear attention branch), as its folder; empty when none.
   std::filesystem::path branch;
+  // A CONTROLNET beside the DiT (param "controlnet": a catalog id --
+  // MiniMax H3's VideoX-Fun ControlNet), as its file; empty when none.
+  std::filesystem::path controlnet;
   // A vision tower the conditioner reads (VOSR's DINOv2: param "encoder",
   // a catalog id), as its folder; empty when none.
   std::filesystem::path encoder;
@@ -372,6 +399,8 @@ inline constexpr std::string_view kPhaseRestore = "restore";
 // A clip's frames made between its frames (DESIGN §4u), counted by its
 // writer.
 inline constexpr std::string_view kPhaseInterpolate = "interpolate";
+// A guide extracted, frame by frame (its writer's count).
+inline constexpr std::string_view kPhaseExtract = "extract";
 // A clip REGENERATED at a larger size (DESIGN §4q): its latent ENLARGED
 // by the latent upscaler, then REGENERATED -- the refine's denoise,
 // counted per block as any. A clip made so is drafted first (DENOISE).

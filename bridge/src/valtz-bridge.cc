@@ -2014,6 +2014,9 @@ Core::generate_video(const std::string& request_json)
     if (auto g = AssetId::parse(jget<std::string>(*j, "audio_guide", ""))) {
       req.audio_guide = *g;
     }
+    if (auto k = AssetId::parse(jget<std::string>(*j, "control", ""))) {
+      req.control = *k;
+    }
     req.tail_seconds = jget(*j, "tail_seconds", 0.0);
     req.continue_latents = jget(*j, "continue_latents", false);
     req.continue_through = jget(*j, "continue_through", false);
@@ -2672,7 +2675,7 @@ Core::tuning(const std::string& request_json) const
         jget<std::string>(*j, "model", ""),
         jget<std::string>(*j, "preference", "balanced"),
         jget(*j, "edit", false), jget(*j, "tuning", Json::object()),
-        jget(*j, "continues", false));
+        jget(*j, "continues", false), jget(*j, "controls", false));
     return r.ok() ? ok(*r) : err(r.error());
   });
 }

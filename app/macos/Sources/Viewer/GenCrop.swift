@@ -336,6 +336,7 @@ extension AppModel {
             return
         }
         genResolveOpen = false
+        genGuideOpen = false
         genTrim = nil
         withAnimation(Self.motion) {
             genCrop = GenCrop(asset: a.id, pixels: px,

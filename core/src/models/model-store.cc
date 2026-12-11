@@ -4,6 +4,7 @@
 #include "valtz/base/paths.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cstdlib>
 #include <format>
 #include <fstream>
@@ -162,6 +163,50 @@ InstallInfo::part(const std::string& name) const
                                                  : fs::path();
 }
 
+namespace {
+
+// Laid out as a repack -- Comfy-Org's, or vpipe's model-quantize of one:
+// diffusion_models/, text_encoders/, vae/ -- with the DiT there, and of
+// this partition where its config names one (the quantizer writes
+// `_minimax_h3_partition`; a repo's subdir is its partition's name).
+bool
+repack_of(const ModelEntry& e, const fs::path& dir)
+{
+  std::error_code ec;
+  const fs::path dit = dir / "diffusion_models";
+  if (!fs::is_directory(dit, ec)) {
+    return false;
+  }
+  std::ifstream in(dit / "config.json");
+  const Json cfg = in ? Json::parse(in, nullptr, false) : Json();
+  const auto part = jget<std::string>(cfg, "_minimax_h3_partition", "");
+  std::string want = e.subdir;
+  std::ranges::transform(want, want.begin(), [](unsigned char c) {
+    return static_cast<char>(std::tolower(c));
+  });
+  return part.empty() || want.empty() || part == want;
+}
+
+}  // namespace
+
+// A folder linked for a folder model: its own paths there (catalog
+// `only`), as in a folder of the roots -- a folder linked for a MiniMax
+// H3 partition holding only the VAEs is not the partition -- or, a
+// repack holding none of them, the folder whole, as the engine reads it
+// (a 16 GB Mac's 8-bit FL2VA, vpipe's quantize of Comfy-Org's files).
+InstallInfo
+ModelStore::scan_linked_dir_(const ModelEntry& e, const fs::path& dir,
+                             const InstallInfo& info) const
+{
+  InstallInfo i = scan_dir_(e, dir, info, /*own=*/true);
+  if (i.state != InstallState::Installed && !e.only.empty() &&
+      repack_of(e, dir)) {
+    i = scan_dir_(e, dir, info, /*own=*/false);
+  }
+  i.linked = true;
+  return i;
+}
+
 // A linked file or folder, as the entry takes it.
 InstallInfo
 ModelStore::scan_link_(const ModelEntry& e, const fs::path& target) const
@@ -174,9 +219,7 @@ ModelStore::scan_link_(const ModelEntry& e, const fs::path& target) const
     // A folder model linked to one of its files: the folder.
     info.file = e.file.empty() ? fs::path() : target.filename();
     if (e.file.empty()) {
-      InstallInfo i = scan_dir_(e, info.dir, info, /*own=*/true);
-      i.linked = true;
-      return i;
+      return scan_linked_dir_(e, info.dir, info);
     }
     info.state = InstallState::Installed;
     info.bytes = fs::file_size(target, ec);
@@ -185,13 +228,8 @@ ModelStore::scan_link_(const ModelEntry& e, const fs::path& target) const
   if (!fs::is_directory(target, ec)) {
     return info;
   }
-  // Its own paths there (catalog `only`), as in a folder of the roots: a
-  // folder linked for a MiniMax H3 partition holding only the VAEs is not
-  // the partition.
   if (e.file.empty()) {
-    InstallInfo i = scan_dir_(e, target, info, /*own=*/true);
-    i.linked = true;
-    return i;
+    return scan_linked_dir_(e, target, info);
   }
   // A folder for a one-file model: the file it names, or -- a LoRA's
   // folder -- the largest .safetensors in it.
@@ -591,8 +629,12 @@ ModelStore::scan_dir_(const ModelEntry& e, const fs::path& dir,
       }
     }
   }
+  // ...unless its index names more shards than it is (catalog
+  // `check.some_shards`: T5Gemma, its encoder's shards alone fetched --
+  // its decoder's never are).
+  const bool every_shard = !jget(e.check, "some_shards", false);
   for (const auto& w : walk) {
-    if (info.state != InstallState::Installed) {
+    if (info.state != InstallState::Installed || !every_shard) {
       break;
     }
     for (auto it = fs::recursive_directory_iterator(

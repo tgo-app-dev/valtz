@@ -950,10 +950,11 @@ final class CoreService: @unchecked Sendable {
     /// Favor's options for `model` at `preference` with Custom's values
     /// laid on, settled by the core (models/tuning.h).
     func tuning(model: String, preference: String, edit: Bool,
-                continues: Bool = false,
+                continues: Bool = false, controls: Bool = false,
                 overrides: [String: Any]) -> TuningInfo? {
         let req: [String: Any] = ["model": model, "preference": preference,
                                   "edit": edit, "continues": continues,
+                                  "controls": controls,
                                   "tuning": overrides]
         guard let d = try? JSONSerialization.data(withJSONObject: req),
               let s = String(data: d, encoding: .utf8) else { return nil }

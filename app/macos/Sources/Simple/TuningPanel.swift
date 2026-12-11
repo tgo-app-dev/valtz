@@ -335,6 +335,7 @@ struct TuningPanel: View {
         let blocked = turbo && (info.tuning.flags["hyperflow"] == true ||
                                 info.tuning.flags["pika_flex"] == true ||
                                 info.tuning.flags["pi_h3"] == true ||
+                                info.tuning.flags["ultraframe"] == true ||
                                 info.tuning.flags["hyperflow_flash"] == true ||
                                 info.tuning.flags["taomate"] == true)
         return weightRow(
@@ -348,6 +349,8 @@ struct TuningPanel: View {
                                    ? String(localized: "Pika H3 Flex runs in its place")
                                    : info.tuning.flags["pi_h3"] == true
                                    ? String(localized: "pi-H3 runs in its place")
+                                   : info.tuning.flags["ultraframe"] == true
+                                   ? String(localized: "DWD UltraFrame runs in its place")
                                    : info.tuning.flags["hyperflow_flash"] == true
                                    ? String(localized: "HyperFlow H3 Flash runs in its place")
                                    : String(localized: "HyperFlow runs in its place"))
@@ -628,6 +631,8 @@ struct TuningPanel: View {
         case "pi_h3": String(localized: "pi-H3")
         case "pi_h3_steps": String(localized: "pi-H3 steps")
         case "pi_h3_vae": String(localized: "Decode with the VAE")
+        case "ultraframe": String(localized: "DWD UltraFrame")
+        case "ultraframe_mode": String(localized: "UltraFrame mode")
         case "hyperflow_flash": String(localized: "HyperFlow H3 Flash")
         case "hyperflow_flash_steps": String(localized: "Flash steps")
         case "taomate": String(localized: "TaoMate")
@@ -670,6 +675,7 @@ struct TuningPanel: View {
         case "window": String(localized: "Keyframe window")
         case "model_scale": String(localized: "Model scale")
         case "creativity": String(localized: "Creativity")
+        case "controlnet_scale": String(localized: "ControlNet strength")
         default: key
         }
     }
@@ -716,6 +722,8 @@ struct TuningPanel: View {
         case "pi_h3": String(localized: "pi-Flow's 2- or 4-step adapter, over the pruned DiT")
         case "pi_h3_steps": String(localized: "Four, or two for a draft")
         case "pi_h3_vae": String(localized: "Off: DWD, its pixel head makes the frames (recommended)")
+        case "ultraframe": String(localized: "A draft, enlarged, then refined at the size; no VAE decoder")
+        case "ultraframe_mode": String(localized: "Fast 2 + 1 steps, Cinema 3 + 1, Draft 1 + 1")
         case "hyperflow_flash": String(localized: "Video Rebirth's compressed few-step DiT")
         case "hyperflow_flash_steps": String(localized: "Six, four for speed, eight for quality")
         case "taomate": String(localized: "3-step streaming method; its cache on disk")
@@ -751,6 +759,7 @@ struct TuningPanel: View {
         case "window": String(localized: "A keyframe every this many frames, less one")
         case "model_scale": String(localized: "At 2x or less: the 2x model, or the 4x fitted down")
         case "creativity": String(localized: "0 faithful to the picture ... 8 invents the most detail")
+        case "controlnet_scale": String(localized: "How closely a clip follows its control clip")
         default: ""
         }
     }
@@ -759,6 +768,8 @@ struct TuningPanel: View {
         switch own(key) {
         case "hyperflow": String(localized: "Video Rebirth's flow-map adapter brings its own 8-step grid. It takes a LoRA slot, in place of the Turbo LoRA; keep the shifts at 12 and 3, which it was trained at.")
         case "pi_h3": String(localized: "Lakonik's pi-H3: pi-Flow v2 distillations of MiniMax H3 FL2VA into four or two steps, for a clip from words, a first frame, a last frame or both, with its soundtrack. Each is an adapter trained on Comfy-Org's PRUNED FL2VA DiT, which runs in place of FL2VA's own (21 GB at int8; its text encoder and VAEs are FL2VA's). Its steps, its grid and its shifts are its own; it takes a LoRA slot in place of the Turbo LoRA, and HyperFlow, Pika H3 Flex, TaoMate, VDN and MotionCache are off with it. Split with a paired Mac where both Macs' vpipe does it. No Favor preset turns it on.")
+        case "ultraframe": String(localized: "Relic Studios' DWD UltraFrame: an adapter of MiniMax H3 Ref2VA that makes a clip in two stages -- a draft at about half the size on the first steps of its grid, its latent enlarged by Alissonerdx's LMS latent upscaler, then refined at the size asked on the rest, its soundtrack carried and denoised again -- the last step's features decoded straight to frames by its pixel head, no VAE decoder. The release's recipe is 768 × 1344 to 1440 × 2560. From words or references. It runs on Comfy-Org's PRUNED Ref2VA DiT (21 GB at int8; its text encoder and VAEs are Ref2VA's); its steps, grid and shifts are its own; it takes a LoRA slot in place of the Turbo LoRA, and HyperFlow, Pika H3 Flex, TaoMate, VDN and MotionCache are off with it. Not for a clip continued, never split with a paired Mac; past 768P no refiner runs after it. On an M5, Fast's int8 Per Token tier runs its int8 base as stored. The adapter is under the AGPL-3.0. No Favor preset turns it on.")
+        case "ultraframe_mode": String(localized: "The release's three modes: Fast (two draft steps and one refine, the default), Cinema (three and one) and Draft (one and one).")
         case "pi_h3_steps": String(localized: "Four steps, or two -- each its own adapter, a download of its own. The release finds four the better clip; two is a quick draft.")
         case "pi_h3_vae": String(localized: "Off -- the release's recommendation -- pi-H3's DWD adapter runs (Decoding Without a Decoder): at the last step the DiT's features become the frames through the adapter's own pixel head, and the video VAE is never loaded, a lighter decode (3.1 GB against 5.8 at 832 × 480 × 73); a clip past 768P is then made at its size in one pass (there is no latent to regenerate) and keeps no latents. On, its VAE-decoded adapter runs and the clip is decoded as usual.")
         case "hyperflow_flash": String(localized: "Video Rebirth's HyperFlow H3 Flash: MiniMax H3 compressed to a 14B DiT -- three blocks left out, low-rank projections, int8 -- and distilled to 4, 6 or 8 steps, each step conditioned on where it lands. Its own DiT (a 16 GB download), the Turbo LoRA off; less than half the memory of the released model. Split with a paired Mac where both Macs' vpipe does it; past 768P made in one pass.")
@@ -795,6 +806,7 @@ struct TuningPanel: View {
         case "read_at": String(localized: "RelayVSR makes exactly four times the frames it reads. Its Own Size, the default, reads the clip as it is wherever four times that reaches the size shown, then fits the four-times frames down to it by lanczos: all of the clip's detail read, at more memory and time. A Quarter of the Size reads the clip at a quarter of the size it is shown at, so a layer scaled 2x is read at half its clip's size: the least memory and time. Its memory grows with the frames it reads: about 12 GB at 480 × 270 read, 22 GB at 960 × 540, 32 GB at 1280 × 720.")
         case "creativity": String(localized: "Kandinsky ImageSR 2.0's presets, as its release calibrates them: each level a time step the model was trained at, how far its one step may move from the picture. Low keeps it faithful -- sharper edges, cleaner texture, little else changed; high invents more detail and can change what is there, faces and lettering among it. 4, the release's default, sits between. The levels differ by its factor (2x, 4x): 4 is a stronger step at 4x.")
         case "model_scale": String(localized: "Where a layer is scaled up 2x or less, which RelayVSR makes it. The 2x model -- RelayVSR retrained by the LightX2V team for exactly twice the size, in ComfyUI's int8 files -- reads the frames as they are and makes twice them: about a third of the time and half the memory of the 4x model. The 4x model makes four times the frames and fits them down by lanczos; some find its detail finer at 2x, fur and foliage especially. Past 2x the 4x model runs either way. Needs RelayVSR 2x, in Settings › Capabilities › Upscalers.")
+        case "controlnet_scale": String(localized: "With a clip in the prompt's row marked Control Clip, MiniMax H3 FL2VA follows its edges, depth or pose through alibaba-pai's ControlNet Union 2.0: each control block's output is scaled by this before it is added to the main stack. 1, as released, follows the control most closely; lower lets the words and the model's own motion take over; 0 turns it off. Only a clip with a control clip reads it.")
         case "window": String(localized: "RelayVSR's large model writes a keyframe every this many frames less one (16: every 15th, as released), and its small decoder makes every frame against the two keyframes around it. Larger is faster, leaning more on the small decoder; smaller runs the large model more often. A frame comes out at most this many frames after it went in.")
         case "guidance_scale": String(localized: "Classifier-free guidance: each step runs the model twice, with the prompt and with an empty one, and moves the picture away from the empty one's by this much. MOSS-Image's own setting is 3. Higher follows the words more literally, with harder colours; 1 runs one forward a step, about twice as fast, the prompt followed less.")
         case "refine_start": String(localized: "How much of the draft the refine keeps. It puts the enlarged draft back to a level of noise and denoises it again in three steps. Keep the Draft starts at 0.7: in a test at 1920×1088, a woman's face and the words on a sign stayed the draft's, their detail sharper. NVIDIA's Recipe, Open-H3-Regenerate-2K as released, starts at 0.909, keeping about 9% of the draft: it redraws more, and in the same test it gave the woman another face and garbled the sign. The refine follows the prompt's words only weakly either way, so they do not bring back what it redraws.")
@@ -825,6 +837,9 @@ struct TuningPanel: View {
         case ("ane_int8_tier", "token_plain"):
             String(localized: "Per Token, Unrotated")
         case ("pi_h3_steps", "4"): String(localized: "4 Steps")
+        case ("ultraframe_mode", "fast"): String(localized: "Fast")
+        case ("ultraframe_mode", "cinema"): String(localized: "Cinema")
+        case ("ultraframe_mode", "draft"): String(localized: "Draft")
         case ("pi_h3_steps", "2"): String(localized: "2 Steps")
         case ("hyperflow_flash_steps", "4"): String(localized: "4 Steps")
         case ("hyperflow_flash_steps", "6"): String(localized: "6 Steps")
@@ -989,7 +1004,7 @@ private enum TuningGroup: CaseIterable, Identifiable {
         return switch key {
         case "steps", "hyperflow", "pika_flex", "pi_h3", "pi_h3_steps",
              "pi_h3_vae", "hyperflow_flash", "hyperflow_flash_steps",
-             "taomate", "taomate_lora":
+             "ultraframe", "ultraframe_mode", "taomate", "taomate_lora":
             .steps
         case "loras", "dits", "vaes", "dials": .weights
         case "vdn", "vdn_range", "sol_attn", "sol_threshold", "sol_tau",

@@ -260,11 +260,32 @@ public:
         !vpipe::catalog_all_by_path(
              "Efficient-Large-Model/Open-H3-Regenerate-2K-IC")
              .empty();
+    // MiniMax H3's ControlNet (vpipe 09df9cab: generate-video's
+    // `control_latent`, the config's `controlnet`): no stage tells it --
+    // an older one takes the key as no error and runs without it -- so
+    // the catalogue does, which gained the release's records with it.
+    _controlnet = !vpipe::catalog_all_by_path(
+                       "alibaba-pai/MiniMax-H3-Fun-Controlnet-Union-2.0")
+                       .empty();
     // RIFE (DESIGN §4u, §15 0zzzh): temporal-resample's `rife` method --
     // an older stage refuses the method by name.
     _interpolates = has_stage_(
         "temporal-resample",
         R"({"output_fps": 48, "method": "rife", "hf_dir": "probe"})");
+    // GUIDES (DESIGN §4e Guides, §15 0zzzzzzzzzzzz): Depth Pro 2's
+    // depth-estimate -- its inverse depth drawn grey by the plugin's
+    // valtz-depth-map -- and pose-estimate with the detector, the tracker
+    // and skeleton-to-video (vpipe c14ce551).
+    _depth = has_stage_("depth-estimate", R"({"hf_dir": "probe"})") &&
+             has_stage_("depth-pro2-model-config") &&
+             has_stage_(valtz::exchange::kDepthMapType);
+    _pose = has_stage_("pose-estimate", R"({"hf_dir": "probe"})") &&
+            has_stage_("skeleton-to-video") &&
+            has_stage_("yolo-detection",
+                       R"({"model_path": "probe"})") &&
+            has_stage_("byte-track");
+    // ...and EDGES (vpipe 40f687ab): edge-detect's Canny, no model.
+    _edges = has_stage_("edge-detect", R"({"method": "canny"})");
     // A sound's beats (DESIGN §4v, §15 0zzzj): vpipe's beat-track.
     _tracks_beats = has_stage_("beat-track");
     _trains_loras = has_stage_("train-lora");
@@ -272,6 +293,13 @@ public:
     _relays = has_stage_("relayvsr-upscale");
     // Kandinsky ImageSR 2.0 (DESIGN §4f, §15 0zzzzu): kandinsky-image-sr.
     _kandinsky_sr = has_stage_("kandinsky-image-sr");
+    // Vidu S3 Pro (DESIGN §4y, §15 0zzzzzzz): vidu-s3-generate.
+    _vidu = has_stage_("vidu-s3-generate", R"({"hf_dir": "probe"})");
+    // ...and its live preview (its third port, "preview"): an older stage
+    // has two, and a sink on a port it lacks would fail the graph.
+    _vidu_previews =
+        _vidu && stage_oports_("vidu-s3-generate",
+                               R"({"hf_dir": "probe"})") > 2;
     // A MiniMax H3 partition's text encoder and VAEs read from folders of
     // their own (vpipe's minimax-h3-parts/1): without it, from its folder
     // alone.
@@ -356,6 +384,15 @@ public:
       _split_families.emplace_back("fibo2-bands");
     }
 #endif
+    // ...and Ideogram 4.6 (vpipe's tensor-parallel-ideogram46/1: two
+    // partials a block, banded under `min_band_rows`).
+#ifdef VPIPE_FEATURE_TENSOR_PARALLEL_IDEOGRAM46
+    if (_splits_dit &&
+        vpipe::host_has_feature(VPIPE_FEATURE_TENSOR_PARALLEL_IDEOGRAM46)) {
+      _split_families.emplace_back("ideogram46");
+      _split_families.emplace_back("ideogram46-bands");
+    }
+#endif
     // ...and a MiniMax H3 rank under the Neural Engine's share (§15
     // 0zzzu: its modules the share's), said as a family of its own.
 #ifdef VPIPE_FEATURE_TENSOR_PARALLEL_ANE
@@ -388,6 +425,16 @@ public:
     if (_splits_dit &&
         vpipe::host_has_feature(VPIPE_FEATURE_TENSOR_PARALLEL_MAGI2)) {
       _split_families.emplace_back("magi2");
+    }
+#endif
+    // ...and Vidu S3 (vpipe's tensor-parallel-vidu-s3/1: the backbone and
+    // the refiner by heads, the feed-forward following -- Pro in whole
+    // quarters, Mini at any head -- each rank making the whole clip),
+    // its checkpoint checked across the ranks.
+#ifdef VPIPE_FEATURE_TENSOR_PARALLEL_VIDU_S3
+    if (_splits_dit &&
+        vpipe::host_has_feature(VPIPE_FEATURE_TENSOR_PARALLEL_VIDU_S3)) {
+      _split_families.emplace_back("vidu-s3");
     }
 #endif
     // ...and a rank of its COMPRESSED copy (vpipe's
@@ -969,11 +1016,16 @@ public:
            op == kOpSeparateAudio || op == kOpMakeRefMod ||
            (op == kOpRegenerateVideo && _regenerates) ||
            (op == kOpRegenerateInContext && _regenerates_ic) ||
+           (op == kOpFollowControl && _controlnet) ||
            (op == kOpInterpolateVideo && _interpolates) ||
+           (op == kOpEstimateDepth && _depth) ||
+           (op == kOpEstimatePose && _pose) ||
+           (op == kOpExtractEdges && _edges) ||
            (op == kOpTrackBeats && _tracks_beats) ||
            (op == kOpTrainLora && _trains_loras) ||
            (op == kOpUpscaleRelay && _relays) ||
-           (op == kOpUpscaleKandinsky && _kandinsky_sr);
+           (op == kOpUpscaleKandinsky && _kandinsky_sr) ||
+           (op == kOpGenerateVidu && _vidu);
   }
 
   Status
@@ -1083,6 +1135,20 @@ private:
   plugin_loaded_()
   {
     return has_stage_(valtz::exchange::kSourceType);
+  }
+
+  // How many output ports a stage of `type` has (0: none made).
+  unsigned
+  stage_oports_(const std::string& type, const std::string& config = "")
+  {
+    vpipe::PipelineHandle p = _session->create_pipeline("valtz-probe");
+    if (!p) {
+      return 0;
+    }
+    vpipe::StageHandle st = p.insert_stage(type, "probe", {}, config);
+    const unsigned n = st.valid() ? st.num_oports() : 0;
+    _session->unload_pipeline(p);
+    return n;
   }
 
   // Whether a stage of `type` can be made: what a loaded plugin
@@ -1654,6 +1720,13 @@ private:
         take.push_back(t.get<std::string>());
       }
     }
+    // Files one by one from a base URL -- a repository's own, at one
+    // commit -- each checked by its SHA-256: no archive of the whole.
+    if (const Json files = jget(src, "files", Json::array());
+        files.is_array() && !files.empty()) {
+      fetch_url_files_(lane, q, src, files, dest);
+      return;
+    }
     if (url.empty() || dest.empty() || take.empty()) {
       fail_(q, Code::InvalidArgument, "a download names its URL, its "
                                       "folder and the files it keeps");
@@ -1744,6 +1817,110 @@ private:
       return;
     }
     // In the model's place whole: what was there before goes.
+    fs::create_directories(dest.parent_path(), ec);
+    fs::remove_all(dest, ec);
+    fs::rename(staged, dest, ec);
+    if (ec) {
+      fail_(q, Code::Io, std::format("cannot write {}: {}", dest.string(),
+                                     ec.message()));
+      return;
+    }
+    JobEvent done;
+    done.job = spec.id;
+    done.kind = JobEventKind::Finished;
+    done.progress = 1.0f;
+    q.sink(done);
+  }
+
+  // fetch_url_model_'s files one by one: `base` + each one's `from`,
+  // kept as its `to` under the model's folder, its SHA-256 checked;
+  // counted by bytes (each one's `bytes`), the folder replaced whole once
+  // every one is here.
+  void
+  fetch_url_files_(Lane& lane, Queued& q, const Json& src, const Json& files,
+                   const fs::path& dest)
+  {
+    const JobSpec& spec = q.spec;
+    const auto base = jget<std::string>(src, "base", "");
+    const auto host = jget<std::string>(src, "host", "its makers' site");
+    const auto label = jget<std::string>(spec.params, "label", "");
+    if (base.empty() || dest.empty()) {
+      fail_(q, Code::InvalidArgument, "a download names its URL and its "
+                                      "folder");
+      return;
+    }
+    std::uint64_t whole = 0;
+    for (const auto& f : files) {
+      whole += jget<std::uint64_t>(f, "bytes", 0);
+    }
+    JobEvent started;
+    started.job = spec.id;
+    started.kind = JobEventKind::Started;
+    started.text = _desc;
+    q.sink(started);
+    std::error_code ec;
+    struct Gone {
+      fs::path path;
+      ~Gone()
+      {
+        std::error_code e;
+        fs::remove_all(path, e);
+      }
+    } tmp{dest.parent_path() / (".fetch-" + dest.filename().string())};
+    fs::remove_all(tmp.path, ec);
+    const fs::path staged = tmp.path / "files";
+    fs::create_directories(staged, ec);
+    std::uint64_t before = 0;
+    for (const auto& f : files) {
+      const auto from = jget<std::string>(f, "from", "");
+      const auto to = jget<std::string>(f, "to", from);
+      const auto sha = jget<std::string>(f, "sha256", "");
+      const fs::path rel = fs::path(to).lexically_normal();
+      if (from.empty() || rel.empty() || rel.is_absolute() ||
+          rel.begin()->string() == "..") {
+        fail_(q, Code::InvalidArgument, "a download's file has no place");
+        return;
+      }
+      const fs::path out = staged / rel;
+      fs::create_directories(out.parent_path(), ec);
+      const auto progress = [&](std::uint64_t done, std::uint64_t) {
+        if (lane.cancel.load()) {
+          return false;
+        }
+        JobEvent ev;
+        ev.job = spec.id;
+        ev.kind = JobEventKind::Progress;
+        ev.progress = whole > 0 ? static_cast<float>(
+            static_cast<double>(std::min(before + done, whole)) / whole)
+                                : -1.0f;
+        ev.data = {{"phase", kPhaseDownload}, {"done", before + done},
+                   {"total", whole}, {"label", label}};
+        q.sink(ev);
+        return true;
+      };
+      auto got = fetch_url(base + from, out, progress);
+      if (!got.ok()) {
+        if (got.code() == Code::Cancelled || lane.cancel.load()) {
+          JobEvent c;
+          c.job = spec.id;
+          c.kind = JobEventKind::Cancelled;
+          q.sink(c);
+        } else {
+          fail_(q, got.code(), got.error().message);
+        }
+        return;
+      }
+      if (!sha.empty()) {
+        auto h = hash_file(out);
+        if (!h.ok() || h->hex() != sha) {
+          fail_(q, Code::Corrupt, std::format(
+              "{} sent a {} that is not the one Valtz knows (its SHA-256 "
+              "differs): not kept", host, rel.filename().string()));
+          return;
+        }
+      }
+      before += got->bytes;
+    }
     fs::create_directories(dest.parent_path(), ec);
     fs::remove_all(dest, ec);
     fs::rename(staged, dest, ec);
@@ -1986,11 +2163,22 @@ private:
           built->exif_from = *exif;
         }
       }
+    } else if (spec.op == kOpGenerateVideo && vidu_(spec)) {
+      // Vidu S3 (DESIGN §4y): its own stage, its media by file.
+      auto media = vidu_media_(spec);
+      // No preview where the stage has no port for it.
+      JobSpec here = spec;
+      if (!_vidu_previews) {
+        here.params["preview"] = false;
+      }
+      built = media.ok() ? vp::build_vidu(here, *media)
+                         : Result<vp::BuiltGraph>(media.error());
     } else if (spec.op == kOpGenerateVideo) {
       auto first = keyframe_(spec, "first");
       auto last = keyframe_(spec, "last");
       auto refs = reference_media_(spec, refmod_scratch.path);
       auto guide = guide_media_(spec);
+      auto control = control_media_(spec);
       // Its guide CLEANED (DESIGN §4e) -- inside this job, before its
       // graph: the guide read from what that made.
       if (guide.ok() && *guide &&
@@ -2020,6 +2208,7 @@ private:
               : !last.ok() ? Result<vp::BuiltGraph>(last.error())
               : !refs.ok() ? Result<vp::BuiltGraph>(refs.error())
               : !guide.ok() ? Result<vp::BuiltGraph>(guide.error())
+              : !control.ok() ? Result<vp::BuiltGraph>(control.error())
                             : [&] {
                                 // This Mac's keep rule for H3's DiT (a
                                 // split rank's share too), as a picture's.
@@ -2027,12 +2216,17 @@ private:
                                 here.params["keep_models"] = _keep_models;
                                 return vp::build_video(
                                     here, *first, *refs, *last, enc,
-                                    *guide ? &**guide : nullptr);
+                                    *guide ? &**guide : nullptr,
+                                    *control ? &**control : nullptr);
                               }();
     } else if (spec.op == kOpMakeRefMod) {
       built = vp::build_make_refmod(spec);
     } else if (spec.op == kOpInterpolateVideo) {
       built = vp::build_interpolate_video(spec);
+    } else if (spec.op == kOpEstimateDepth ||
+               spec.op == kOpEstimatePose ||
+               spec.op == kOpExtractEdges) {
+      built = vp::build_guide(spec);
     } else if (spec.op == vp::kOpCleanDecode) {
       built = vp::build_clean_decode(spec);
     } else if (spec.op == vp::kOpCleanEncode) {
@@ -2370,10 +2564,16 @@ private:
     const bool regen = !spec.model.regenerate_lora.empty();
     // An interpolation, as an upscale: its frames written are the whole.
     const bool interpolating = spec.op == kOpInterpolateVideo;
+    // A guide, as an interpolation: its frames written are the whole.
+    const bool extracting = spec.op == kOpEstimateDepth ||
+                            spec.op == kOpEstimatePose ||
+                            spec.op == kOpExtractEdges;
     vp::JobProgress progress(
         vp::JobProgress::last_id(vp::from_flex(_session->progress())),
         spec.op == kOpFetchModel, spec.op == kOpExportMedia,
-        (spec.op == kOpUpscaleVideo && !regen) || interpolating, group,
+        (spec.op == kOpUpscaleVideo && !regen) || interpolating ||
+            extracting,
+        group,
         parts.is_array() ? static_cast<int>(parts.size()) : 0);
     if (regen) {
       progress.set_regenerate(spec.op == kOpGenerateVideo);
@@ -2405,6 +2605,9 @@ private:
           progress.read(vp::from_flex(_session->progress()), t);
       if (interpolating && now.phase == kPhaseRestore) {
         now.phase = std::string(kPhaseInterpolate);
+      }
+      if (extracting && now.phase == kPhaseRestore) {
+        now.phase = std::string(kPhaseExtract);
       }
       if (!beat && phase && phase->same(now)) {
         return;
@@ -2918,7 +3121,9 @@ private:
         spec.op == kOpGenerateVideo || spec.op == kOpGenerateAudio ||
         spec.op == kOpGenerateSpeech ||
         spec.op == kOpExportMedia || spec.op == kOpUpscaleVideo ||
-        spec.op == kOpUpscaleImage || spec.op == kOpInterpolateVideo) {
+        spec.op == kOpUpscaleImage || spec.op == kOpInterpolateVideo ||
+        spec.op == kOpEstimateDepth || spec.op == kOpEstimatePose ||
+        spec.op == kOpExtractEdges) {
       if (!fs::is_regular_file(g.output, ec)) {
         fail_(q, Code::Engine, no_file_(lane, "its file"));
         return;
@@ -3192,6 +3397,54 @@ private:
     return refs;
   }
 
+  // A Vidu S3 clip (catalog `shape` "vidu-s3", DESIGN §4y).
+  static bool
+  vidu_(const JobSpec& spec)
+  {
+    return jget<std::string>(jget(spec.model.engine, "vpipe",
+                                  Json::object()),
+                             "shape", "") == "vidu-s3";
+  }
+
+  // Its media, each a file vpipe reads (input roles "first", "reference",
+  // "audio_guide", "source"): the pictures as readable_pictures_ makes
+  // them -- the one that speaks with the look the request lays on it --
+  // the sound and the clip as they are (a trimmed one drawn for the job).
+  static Result<vp::ViduMedia>
+  vidu_media_(const JobSpec& spec)
+  {
+    vp::ViduMedia m;
+    std::vector<vp::RefImage> pics;
+    for (const auto& in : spec.inputs) {
+      if ((in.role == "first" || in.role == "reference") &&
+          in.info.type == media::MediaType::Image) {
+        VALTZ_ASSIGN(media::PixelSize sz, media::oriented_size(in.path));
+        pics.push_back({in.path, sz,
+                        in.info.frame.alpha != media::AlphaMode::None,
+                        in.role == "first", in.hash});
+      } else if (in.role == "audio_guide") {
+        m.audio = in.path;
+      } else if (in.role == "source") {
+        m.video = in.path;
+        m.video_sound = in.info.has_audio;
+      }
+    }
+    // The one that speaks first, then those brought in, in order.
+    std::ranges::stable_partition(pics, [](const vp::RefImage& r) {
+      return r.base;
+    });
+    VALTZ_TRY(readable_pictures_(spec, pics));
+    for (const auto& r : pics) {
+      if (r.base && m.image.empty()) {
+        m.image = r.path;
+      } else {
+        m.pictures.push_back(r.path);
+      }
+    }
+    m.duration = jget(spec.params, "duration", 0.0);
+    return m;
+  }
+
   // A model whose edit reads its pictures BY FILE (catalog `shape`
   // "h3-image": P-H3-Image, through its encoder's `references` list).
   static bool
@@ -3279,6 +3532,29 @@ private:
       }
     }
     return w;
+  }
+
+  // The CONTROL CLIP a clip follows (param "controlnet", input
+  // "control": a clip, or a timeline drawn for the job), if it has one.
+  static Result<std::optional<vp::ControlMedia>>
+  control_media_(const JobSpec& spec)
+  {
+    if (!spec.params.contains("controlnet")) {
+      return std::optional<vp::ControlMedia>();
+    }
+    for (const auto& in : spec.inputs) {
+      if (in.role != "control") {
+        continue;
+      }
+      if (in.info.type != media::MediaType::Video) {
+        return make_error(Code::InvalidArgument,
+                          "a control is a clip: this is none");
+      }
+      return std::optional<vp::ControlMedia>(
+          vp::ControlMedia{in.path, in.hash});
+    }
+    return make_error(Code::InvalidArgument,
+                      "a clip following a control clip names no clip");
   }
 
   // An FL2VA clip GUIDED through the tail of the clip it continues
@@ -3622,13 +3898,14 @@ private:
                          {"color_transfer", f.linear ? 8 : 13},
                          {"color_matrix", 0},
                          {"color_full_range", true}};
+      const bool u8 = f.sample == media::Sample::U8;
       VALTZ_ASSIGN(auto lease, src.lease(
-          Tensor::DType::F16, {f.channels, f.size.height, f.size.width},
-          tags));
+          u8 ? Tensor::DType::U8 : Tensor::DType::F16,
+          {f.channels, f.size.height, f.size.width}, tags));
       // Drawn by the GPU straight into the lease's Metal buffer.
       auto st = media::decode_planar(
           f.path, f.size, f.channels, media::Fit::Crop, f.adjust,
-          media::Sample::F16, lease.data(), lease.size(),
+          f.sample, lease.data(), lease.size(),
           f.linear ? media::Space::Linear : media::Space::Srgb, f.crop,
           {lease.mtl_buffer(), lease.mtl_offset()});
       if (!st.ok()) {
@@ -3873,7 +4150,11 @@ private:
   std::array<FlopsHold, 2>              _flops_hold;  // the GPU's, the ANE's
   bool                                  _regenerates = false;
   bool                                  _regenerates_ic = false;
+  bool                                  _controlnet = false;
   bool                                  _interpolates = false;
+  bool                                  _depth = false;
+  bool                                  _pose = false;
+  bool                                  _edges = false;
   bool                                  _tracks_beats = false;
   bool                                  _trains_loras = false;
   // The running job whose stage takes commands (a LoRA's training),
@@ -3883,6 +4164,8 @@ private:
   vpipe::StageHandle                    _cmd_stage{};
   bool                                  _relays = false;
   bool                                  _kandinsky_sr = false;
+  bool                                  _vidu = false;
+  bool                                  _vidu_previews = false;
   bool                                  _splits_dit = false;
   fs::path                              _plugin_path;
   std::once_flag                        _traffic_once;

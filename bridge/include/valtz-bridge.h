@@ -316,6 +316,9 @@ public:
   //  video model alone, unseen by the prompt encoder],
   //  "continue"?: a clip to carry on from (its tail), "audio_guide"?: a
   //  sound (or a clip's) the clip is made to -- FL2VA: lips follow it,
+  //  "control"?: a clip it FOLLOWS -- an edge map, a depth map, a pose --
+  //  through MiniMax H3's ControlNet, cut to its length (FL2VA, words
+  //  alone),
   //  "tail_seconds"?, "continue_latents"?: bool (from the latents it
   //  kept), "continue_through"?: bool (through its end, on a model
   //  whose guide is asked for -- Ref2VA), "keep_latents"?: bool (this

@@ -316,6 +316,13 @@ inline constexpr Message kSplitPiH3{
     "core.split_pi_h3",
     "Made whole: this Mac's vpipe or the paired Mac's does not split "
     "pi-H3 -- update both."};
+inline constexpr Message kSplitUltraFrame{
+    "core.split_ultraframe",
+    "Made whole: DWD UltraFrame's draft and refine run on one Mac."};
+inline constexpr Message kSplitControl{
+    "core.split_control",
+    "Made whole: a clip following a control clip runs its ControlNet on "
+    "one Mac."};
 inline constexpr Message kSplitPack{
     "core.split_pack",
     "Made whole: {model} runs from its compressed copy here, and this "
@@ -579,12 +586,12 @@ inline constexpr Message kProjectLocked{
     "core.project_locked",
     "“{name}” is locked: unlock it to change it, or duplicate it."};
 // Locked with changes not saved: they could never be.
-// A package holding the same project as one open -- copied in the Finder
-// -- is not opened beside it: they would be one project (its id).
-inline constexpr Message kProjectSameOpen{
-    "core.project_same_open",
-    "“{name}” is a copy of “{open}”, which is open: close it first, or use "
-    "Duplicate in its title's panel to make a copy that opens beside it."};
+// The project's own composition asked to go to the Scratch Tray (Gen):
+// cleared with the tray, hidden from Assets, left out of a save.
+inline constexpr Message kScratchIsProjects{
+    "core.scratch_is_projects",
+    "The project's own composition stays in the project: it does not go "
+    "to the Scratch Tray."};
 inline constexpr Message kProjectLockEdited{
     "core.project_lock_edited",
     "“{name}” has changes not saved: save them first, then lock it."};
@@ -906,6 +913,51 @@ inline constexpr Message kAudioGuideWithContinue{
     "core.audio_guide_with_continue",
     "A clip continued through its end keeps that clip's sound: it is "
     "not made to another one too."};
+// A clip that FOLLOWS A CONTROL CLIP (MiniMax H3's ControlNet, DESIGN
+// §4e): an edge map, a depth map, a pose -- FL2VA's words alone beside it.
+inline constexpr Message kControlNotForModel{
+    "core.control_not_for_model",
+    "{model} does not follow a control clip."};
+inline constexpr Message kControlNeedsClip{
+    "core.control_needs_clip",
+    "“{name}” is not a clip: a control is a clip (an edge map, a depth "
+    "map, a pose)."};
+inline constexpr Message kControlAlone{
+    "core.control_alone",
+    "A clip that follows a control clip is made from words alone: no "
+    "first or last frame, reference, sound or continuation beside it."};
+inline constexpr Message kControlNotInstalled{
+    "core.control_not_installed",
+    "{model} is not downloaded: get it in Settings › Capabilities › "
+    "MiniMax H3."};
+inline constexpr Message kControlNeedsEngine{
+    "core.control_needs_engine",
+    "{model} follows a control clip only on a newer engine: update "
+    "Valtz."};
+inline constexpr Message kControlWithOption{
+    "core.control_with_option",
+    "{option} does not run with a control clip: turn it off in Custom."};
+// Vidu S3 (DESIGN §4y): what each task makes its clip of.
+inline constexpr Message kViduNeedsPicture{
+    "core.vidu_needs_picture",
+    "{model} makes a picture speak: put the picture in the prompt's row."};
+inline constexpr Message kViduNeedsSound{
+    "core.vidu_needs_sound",
+    "{model} needs what the picture says: put a sound, or a clip with "
+    "sound, in the prompt's row."};
+inline constexpr Message kViduSoundTooShort{
+    "core.vidu_sound_too_short",
+    "“{name}” is shorter than half a second: {model} makes a clip as long "
+    "as its sound, in half seconds."};
+inline constexpr Message kViduNeedsClip{
+    "core.vidu_needs_clip",
+    "{model} edits a clip: put the clip in the prompt's row."};
+inline constexpr Message kViduNotContinued{
+    "core.vidu_not_continued",
+    "{model} does not continue a clip: choose MiniMax H3 to continue it."};
+inline constexpr Message kViduNeedsEngine{
+    "core.vidu_needs_engine",
+    "{model} needs a newer engine: update Valtz."};
 inline constexpr Message kContinueThroughNotForModel{
     "core.continue_through_not_for_model",
     "{model} does not continue a clip through its end: choose MiniMax "
@@ -948,6 +1000,26 @@ inline constexpr Message kNoInterpolator{
     "core.no_interpolator",
     "No frame interpolation model is here: get RIFE in Settings › "
     "Capabilities › Frame Interpolation."};
+inline constexpr Message kGuideKind{
+    "core.guide_kind",
+    "A guide is extracted from a picture or a clip: \"{name}\" is "
+    "neither."};
+inline constexpr Message kNoDepthModel{
+    "core.no_depth_model",
+    "No depth model is here: get Depth Pro 2 in Settings › Capabilities "
+    "› Depth Estimation."};
+inline constexpr Message kNoPoseModel{
+    "core.no_pose_model",
+    "No pose model is here: get Sapiens or RTMW, and the person detector "
+    "beside it, in Settings › Capabilities › Pose Estimation."};
+inline constexpr Message kNoPoseDetector{
+    "core.no_pose_detector",
+    "{model} finds people with the YOLOX person detector: get it in "
+    "Settings › Capabilities › Pose Estimation."};
+inline constexpr Message kEdgesNeedEngine{
+    "core.edges_need_engine",
+    "This engine has no edge detector (vpipe's edge-detect): update "
+    "Valtz for a newer vpipe to extract edges."};
 inline constexpr Message kInterpolateNothing{
     "core.interpolate_nothing",
     "\"{name}\" already has the frames its timeline shows ({fps} a "
