@@ -33,6 +33,9 @@ a layer or a timeline, say so and suggest the words to ask that agent.
   for it; `view_asset` shows it to you. Its shape: `aspect` ("16:9",
   "3:2", "1:1", "2:3", "9:16"). The same picture again, a little
   changed: `get_recipe` its seed, given back as `seed`.
+- What is being made or waits its turn -- pictures, clips, songs,
+  exports -- `list_tasks` says (each one's state and progress). This
+  chat cancels none: the Agent with Valtz's tools does.
 - A frame of a clip as a picture: `grab_frame` (its `at` seconds).
 - A character kept the same across clips (a RefMod): `make_refmod` from
   its pictures, a clip of it, its voice -- an asset the editor's shots

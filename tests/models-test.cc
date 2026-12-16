@@ -370,12 +370,13 @@ TEST(models, auto_order_is_catalog_data)
                                   "magi2-preview"}));
   CHECK((c->auto_order("video", "edit") ==
          std::vector<std::string>{"minimax-h3-ref2va"}));
-  // Songs first -- YuE2, then MiniMax-Music3 (far slower) -- speech when
-  // nothing sings; and, with a voice in the row (a sound's `edit`),
-  // speech alone: Drama 3 (the release, then its int4), then MOSS-TTS,
-  // the 8-bit pack first.
+  // Songs first -- ACE Music (fast, its licence commercial), YuE2, then
+  // MiniMax-Music3 (far slower) -- speech when nothing sings; and, with
+  // a voice in the row (a sound's `edit`), speech alone: Drama 3 (the
+  // release, then its int4), then MOSS-TTS, the 8-bit pack first.
   CHECK((c->auto_order("audio", "generate") ==
-         std::vector<std::string>{"yue2-3b", "minimax-music3", "drama-3",
+         std::vector<std::string>{"ace-music-v1-flash", "yue2-3b",
+                                  "minimax-music3", "drama-3",
                                   "drama-3-int4", "moss-tts-v1.5-w8g64",
                                   "moss-tts-v1.5"}));
   CHECK((c->auto_order("audio", "edit") ==
@@ -729,6 +730,99 @@ TEST(models, minimax_music3_sings_a_caption_to_lyrics)
                         f.features == std::vector<std::string>{"audio-gen"});
   }
   CHECK(listed);
+}
+
+// ACE MUSIC V1 FLASH: a song from a description in sentences (needed)
+// and lyrics or none, a score planned or not (no melody-only plan),
+// decoded by its own folder. Auto's first song model. Its DiT's 15 steps
+// at every preference, int8 Per Token on matrix cores at Fast and Med;
+// its own options -- the language model's precision (Fast 4-bit, Med the
+// release's own pick, Fine bf16) and the lyrics' language -- go on its
+// model-config stage. Its family names the attribution its license asks.
+TEST(models, ace_music_writes_a_song_from_a_description)
+{
+  auto c = Catalog::builtin();
+  REQUIRE_OK(c);
+  const ModelEntry* m = c->find("ace-music-v1-flash");
+  REQUIRE(m);
+  CHECK(m->role == "audio" && m->has(Capability::TextToAudio));
+  const Json vp = jget(m->engine, "vpipe", Json::object());
+  CHECK(jget<std::string>(vp, "decoder", "") == m->id);
+  const Json sb = jget(vp, "song", Json::object());
+  CHECK(jget<std::string>(sb, "style", "") == "caption");
+  CHECK(!jget(sb, "lyrics_required", true) && jget(sb, "score", false));
+  CHECK(jget(sb, "style_required", false));
+  CHECK(jget(sb, "score_plans", Json()) == Json::array({"full", "off"}));
+  CHECK(jget<std::string>(sb, "config_stage", "") ==
+        "ace-music-model-config");
+  CHECK(jget(vp, "sample_rate", 0) == 48000);
+  for (const char* p : {"speed", "balanced", "quality"}) {
+    CHECK(preset_steps(*m, p, false, false) == 15);
+  }
+  TuningContext m5;
+  m5.matrix_cores = true;
+  Json fast = resolve_tuning(*m, m5, "speed", false);
+  CHECK(fast["i8_gemm"] == true && fast["i8_gemm_tier"] == "token");
+  CHECK(fast["lm_weights"] == "bits4");
+  Json med = resolve_tuning(*m, m5, "balanced", false);
+  CHECK(med["lm_weights"] == "auto");
+  Json fine = resolve_tuning(*m, m5, "quality", false);
+  CHECK(fine["i8_gemm"] == false && fine["lm_weights"] == "bf16");
+  CHECK(fine["language"] == "auto");
+  std::vector<std::string> keys;
+  const Json opts = tuning_options(*m, m5, "speed", false);
+  for (const auto& o : opts["options"]) {
+    keys.push_back(o["key"].get<std::string>());
+  }
+  for (const char* k : {"lm_weights", "language", "i8_gemm_tier",
+                        "sage_attn"}) {
+    CHECK(std::ranges::find(keys, k) != keys.end());
+  }
+  CHECK(std::ranges::find(keys, "loras") == keys.end());
+  CHECK(c->auto_order("audio", "generate").front() == m->id);
+  bool credited = false;
+  for (const auto& f : c->families()) {
+    credited = credited || (f.id == "ace-music" &&
+                            f.credit_name == "ACE Music" &&
+                            f.credit_url == "https://acemusic.ai");
+  }
+  CHECK(credited);
+}
+
+// MOSS-SOUNDEFFECT v2.0: a sound effect, not a song (catalog song.kind
+// "effect") -- its caption the whole prompt, no lyrics or score, the
+// Length row's seconds (Auto its 10), at most 30. 100 Euler steps at
+// every preference, its DiT int8 on matrix cores at Fast (Per Token) and
+// Med (Fast); Custom's Guidance (cfg_scale) on generate-audio. Chosen by
+// name: not in Auto's song list.
+TEST(models, moss_soundeffect_is_a_sound_of_a_length)
+{
+  auto c = Catalog::builtin();
+  REQUIRE_OK(c);
+  const ModelEntry* m = c->find("moss-soundeffect-v2");
+  REQUIRE(m);
+  CHECK(m->role == "audio" && m->has(Capability::TextToAudio));
+  CHECK(!m->has(Capability::TextToSpeech));
+  const Json vp = jget(m->engine, "vpipe", Json::object());
+  CHECK(jget<std::string>(vp, "decoder", "") == m->id);
+  const Json sb = jget(vp, "song", Json::object());
+  CHECK(jget<std::string>(sb, "kind", "") == "effect");
+  CHECK(!jget(sb, "score", true) && jget(sb, "style_required", false));
+  CHECK(jget(sb, "default_seconds", 0) == 10);
+  CHECK(jget(vp, "max_seconds", 0) == 30);
+  for (const char* p : {"speed", "balanced", "quality"}) {
+    CHECK(preset_steps(*m, p, false, false) == 100);
+  }
+  TuningContext m5;
+  m5.matrix_cores = true;
+  Json fast = resolve_tuning(*m, m5, "speed", false);
+  CHECK(fast["i8_gemm"] == true && fast["i8_gemm_tier"] == "token");
+  Json med = resolve_tuning(*m, m5, "balanced", false);
+  CHECK(med["i8_gemm_tier"] == "fast");
+  CHECK(resolve_tuning(*m, m5, "quality", false)["i8_gemm"] == false);
+  CHECK(fast["cfg_scale"] == 4.0);
+  const auto& songs = c->auto_order("audio", "generate");
+  CHECK(std::ranges::find(songs, m->id) == songs.end());
 }
 
 // One repo, two models: MiniMax-H3's partitions are installed apart.
@@ -1337,6 +1431,159 @@ TEST(models, pika_h3_flex_runs_its_six_steps)
   CHECK(f["pika_flex"] == true && f["steps"] == 6);
 }
 
+// AnyFlow 2.0 (NVlabs; dc-ai/AnyFlow2-LoRA-Collections): Custom's
+// switch on either partition, an adapter whose inference.yml beside it
+// states its grid -- four Euler steps at shifts 12 / 3 -- offered once
+// downloaded, no preset turning it on. On: its four steps, the Turbo LoRA
+// off, the other samplers of their own, MotionCache and VDN excluded, and
+// no Turbo LoRA to download; partial without its inference.yml.
+TEST(models, anyflow2_runs_its_four_steps)
+{
+  auto c = Catalog::builtin();
+  REQUIRE_OK(c);
+  const auto dir = test::temp_dir("anyflow2");
+  const auto file = [&](const char* name) {
+    const auto p = (dir / name).string();
+    std::ofstream(p) << "x";
+    return p;
+  };
+  const ModelEntry& fl = *c->find("minimax-h3-fl2va");
+  const ModelEntry& ref = *c->find("minimax-h3-ref2va");
+  const auto lora_of = [](const ModelEntry& m) {
+    return jget<std::string>(jget(jget(m.engine, "vpipe", Json::object()),
+                                  "anyflow2", Json::object()),
+                             "lora", "");
+  };
+  CHECK(lora_of(fl) == "minimax-h3-anyflow2");
+  CHECK(lora_of(ref) == "minimax-h3-ref2va-anyflow2");
+  TuningContext h;
+  h.matrix_cores = true;
+  h.ram_gb = 64;
+  h.loras["minimax-h3-turbo-4step"] = {"4-step", file("four.safetensors")};
+  h.taomate_installed = true;
+  h.hyperflow_installed = true;
+  h.pika_installed = true;
+  {
+    const Json t = tuning_options(fl, h, "speed", false);
+    bool seen = false;
+    for (const auto& o : t["options"]) {
+      if (o["key"] == "anyflow2") {
+        seen = true;
+        CHECK(o["available"] == false && o["why"] == "not-installed");
+        CHECK(o["fixes"]["steps"] == 4);
+      }
+    }
+    CHECK(seen && t["values"]["anyflow2"] == false);
+  }
+  h.anyflow2_installed = true;
+  for (const char* p : {"speed", "balanced", "quality"}) {
+    CHECK(resolve_tuning(fl, h, p, false)["anyflow2"] == false);
+  }
+  Json f = resolve_tuning(fl, h, "quality", false,
+                          {{"anyflow2", true}, {"hyperflow", true},
+                           {"taomate", true},
+                           {"motion_cache", true}, {"vdn", true},
+                           {"steps", 20}, {"video_shift", 6}});
+  CHECK(f["anyflow2"] == true);
+  CHECK(f["hyperflow"] == false && f["pika_flex"] == false &&
+        f["taomate"] == false && f["motion_cache"] == false &&
+        f["vdn"] == false);
+  CHECK(f["steps"] == 4 && f["video_shift"] == 12 && f["audio_shift"] == 3);
+  for (const auto& l : f["loras"]) {
+    CHECK(l["on"] == false);
+  }
+  // At Fast, the preset's Turbo LoRA turned off in its place.
+  f = resolve_tuning(fl, h, "speed", false, {{"anyflow2", true}});
+  CHECK(f["anyflow2"] == true && f["steps"] == 4);
+  CHECK(!f["loras"].empty() && f["loras"][0]["on"] == false);
+  // Pika on keeps it off.
+  f = resolve_tuning(fl, h, "speed", false, {{"pika_flex", true}});
+  CHECK(f["pika_flex"] == true && f["anyflow2"] == false);
+  h.loras.erase("minimax-h3-turbo-4step");
+  CHECK(missing_loras(fl, h, "speed", {{"anyflow2", true}}).empty());
+  f = resolve_tuning(ref, h, "speed", false, {{"anyflow2", true}});
+  CHECK(f["anyflow2"] == true && f["steps"] == 4);
+  // Its inference.yml beside it, or the download is not finished.
+  for (const char* id : {"minimax-h3-anyflow2", "minimax-h3-ref2va-anyflow2"}) {
+    const auto* e = c->find(id);
+    REQUIRE(e != nullptr);
+    REQUIRE(e->beside.size() == 1);
+    CHECK(e->beside[0] == "inference.yml");
+    auto root = test::temp_dir("anyflow2-beside");
+    const auto pt = root / e->hf_path / e->file;
+    std::filesystem::create_directories(pt.parent_path());
+    std::ofstream(pt) << "x";
+    {
+      ModelStore store({root});
+      CHECK(store.info(*e).state == InstallState::Partial);
+    }
+    std::ofstream(pt.parent_path() / "inference.yml") << "name: x\n";
+    ModelStore store({root});
+    CHECK(store.info(*e).state == InstallState::Installed);
+    CHECK(store.info(*e).path() == pt);
+  }
+}
+
+// TWO PASSES (MiniMax H3's FL2VA and Ref2VA): a switch no preset turns
+// on; the first way of enlarging that is here by default; a second pass's
+// sigmas start below 1 and set its steps and noise; a Turbo LoRA moved to
+// the second pass leaves the draft the model's own steps.
+TEST(models, two_passes_have_a_second_pass_of_their_own)
+{
+  auto c = Catalog::builtin();
+  REQUIRE_OK(c);
+  const ModelEntry& m = *c->find("minimax-h3-ref2va");
+  TuningContext h;
+  h.matrix_cores = true;
+  h.ram_gb = 64;
+  h.two_pass = true;
+  h.hyperflow_installed = true;
+  Json on = {{"two_pass", true}};
+  CHECK(resolve_tuning(m, h, "speed", false, on)["two_pass"] == false);
+  h.two_pass_upscalers = {"ultrasharp"};
+  for (const char* p : {"speed", "balanced", "quality"}) {
+    CHECK(resolve_tuning(m, h, p, false)["two_pass"] == false);
+  }
+  Json f = resolve_tuning(m, h, "quality", false, on);
+  CHECK(f["two_pass"] == true && f["two_pass_upscaler"] == "ultrasharp");
+  CHECK(f["two_pass_steps"] == 3 && f["two_pass_noise"] == 0.64 &&
+        f["two_pass_scale"] == 0.8);
+  h.two_pass_upscalers.insert("latent");
+  CHECK(resolve_tuning(m, h, "quality", false, on)["two_pass_upscaler"] ==
+        "latent");
+  on["hyperflow"] = true;
+  f = resolve_tuning(m, h, "quality", false, on);
+  CHECK(f["two_pass"] == true && f["hyperflow"] == false);
+  on.erase("hyperflow");
+  on["two_pass_sigmas"] = "[0.7, 0.4, 0]";
+  on["video_sigmas"] = "0.7, 0.4, 0";  // a whole denoise starts at 1
+  f = resolve_tuning(m, h, "quality", false, on);
+  CHECK(f["two_pass_sigmas"] == "0.7,0.4,0" && f["two_pass_steps"] == 2 &&
+        f["two_pass_noise"] == 0.7);
+  CHECK(f["video_sigmas"] == "");
+  h.continuation = true;
+  CHECK(resolve_tuning(m, h, "quality", false, on)["two_pass"] == false);
+  h.continuation = false;
+  const std::filesystem::path dir = test::temp_dir("two-pass-turbo");
+  const std::filesystem::path file = dir / "turbo.safetensors";
+  std::ofstream(file) << "w";
+  h.loras["minimax-h3-ref2va-turbo-4step"] = {"4-step", file.string()};
+  f = resolve_tuning(m, h, "speed", false, {{"two_pass", true}});
+  REQUIRE(f["loras"].size() >= 1);
+  CHECK(f["loras"][0]["on"] == true && f["steps"] == 4);
+  // In both passes: 0.6 of its strength in the second.
+  CHECK(std::abs(jget(f["loras"][0], "second_scale", 0.0) - 0.6) < 1e-9);
+  CHECK(!resolve_tuning(m, h, "speed", false)["loras"][0].contains(
+      "second_scale"));
+  Json ls = f["loras"];
+  ls[0]["pass"] = 2;
+  f = resolve_tuning(m, h, "speed", false,
+                     {{"two_pass", true}, {"loras", ls}});
+  CHECK(f["loras"][0]["on"] == true && f["loras"][0]["pass"] == 2);
+  CHECK(f["steps"].get<int>() > 4);
+  CHECK(!f["loras"][0].contains("second_scale"));
+}
+
 // DWD UltraFrame (Ref2VA's, vpipe 483e1b2a): Custom's switch, offered
 // with its adapter, a pruned DiT and its upscaler here -- not on FL2VA,
 // not for a continuation, no preset turning it on. On: the mode's steps
@@ -1394,6 +1641,35 @@ TEST(models, ultraframe_is_refs_two_stage_switch)
                      {{"ultraframe", true}, {"ultraframe_mode", "draft"}});
   CHECK(f["steps"] == 2);
   CHECK(missing_loras(ref, h, "speed", {{"ultraframe", true}}).empty());
+  // What enlarges its draft: the latent upscaler, or a pixel upscaler
+  // that is here -- one not here the latent's -- and the refine's noise
+  // beside it: the mode's own, else as asked. The draft by the VAE is a
+  // pixel upscaler's alone.
+  f = resolve_tuning(ref, h, "speed", false, {{"ultraframe", true}});
+  CHECK(f["ultraframe_upscaler"] == "latent" && f["ultraframe_noise"] == 0.72);
+  f = resolve_tuning(ref, h, "speed", false,
+                     {{"ultraframe", true}, {"ultraframe_mode", "draft"}});
+  CHECK(f["ultraframe_noise"] == 0.9);
+  const Json kand = {{"ultraframe", true},
+                     {"ultraframe_upscaler", "kandinsky"}};
+  f = resolve_tuning(ref, h, "speed", false, kand);
+  CHECK(f["ultraframe_upscaler"] == "latent" && f["ultraframe_noise"] == 0.72);
+  h.ultraframe_upscalers = {"kandinsky"};
+  f = resolve_tuning(ref, h, "speed", false, kand);
+  CHECK(f["ultraframe_upscaler"] == "kandinsky" &&
+        f["ultraframe_noise"] == 0.72 && f["ultraframe_vae"] == false);
+  f = resolve_tuning(ref, h, "speed", false,
+                     {{"ultraframe", true}, {"ultraframe_vae", true},
+                      {"ultraframe_upscaler", "kandinsky"}});
+  CHECK(f["ultraframe_vae"] == true);
+  f = resolve_tuning(ref, h, "speed", false,
+                     {{"ultraframe", true}, {"ultraframe_vae", true}});
+  CHECK(!jget(f, "ultraframe_vae", false));
+  f = resolve_tuning(ref, h, "speed", false,
+                     {{"ultraframe", true},
+                      {"ultraframe_upscaler", "kandinsky"},
+                      {"ultraframe_noise", 0.7}});
+  CHECK(f["ultraframe_noise"] == 0.7);
   // Not for a clip continued.
   h.continuation = true;
   CHECK(offered(ref, h, "ultraframe")["available"] == false);
@@ -1721,7 +1997,8 @@ TEST(models, a_schedule_as_run_sets_the_steps_and_takes_the_shifts_place)
   const ModelEntry& h3 = *c->find("minimax-h3-fl2va");
   CHECK(keys(tuning_options(krea, t, "balanced", false)) ==
         std::vector<std::string>{"sigmas"});
-  const std::vector<std::string> two = {"video_sigmas", "audio_sigmas"};
+  const std::vector<std::string> two = {"two_pass_sigmas", "video_sigmas",
+                                        "audio_sigmas"};
   CHECK(keys(tuning_options(h3, t, "balanced", false)) == two);
   CHECK(keys(tuning_options(*c->find("flux3-klein"), t, "balanced", false))
             .empty());
@@ -2446,6 +2723,38 @@ TEST(models, dials_are_told_offered_and_settled)
     offered = offered || o["key"] == "dials";
   }
   CHECK(!offered);
+}
+
+// Every family with run-time LoRAs takes vpipe's eight, not H3 alone:
+// Krea 2 was reported to take one (2026-12-14).
+TEST(models, a_picture_model_takes_eight_loras)
+{
+  auto c = Catalog::builtin();
+  REQUIRE_OK(c);
+  const auto dir = test::temp_dir("loras-pictures");
+  Json list = Json::array();
+  for (int i = 0; i < 9; ++i) {
+    const auto p = dir / std::format("l{}.safetensors", i);
+    std::ofstream(p) << "x";
+    list.push_back({{"path", p.string()}, {"scale", 0.5}, {"on", true}});
+  }
+  for (const char* id : {"krea2-turbo", "qwen-image-2.1", "flux2-klein-9b",
+                         "z-image-turbo"}) {
+    const ModelEntry* e = c->find(id);
+    REQUIRE(e);
+    for (const char* pref : {"speed", "balanced", "quality"}) {
+      Json v = resolve_tuning(*e, TuningContext{}, pref, false,
+                              {{"loras", list}});
+      int on = 0;
+      for (const auto& l : v["loras"]) {
+        on += jget(l, "on", false) ? 1 : 0;
+      }
+      if (on != kLoraSlots) {
+        std::fprintf(stderr, "%s %s: %d on\n", id, pref, on);
+      }
+      CHECK(on == kLoraSlots);
+    }
+  }
 }
 
 TEST(models, tuning_loras)

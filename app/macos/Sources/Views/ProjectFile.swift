@@ -193,7 +193,7 @@ struct ProjectFilePanel: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             TextField("Name", text: $name)
-                .textFieldStyle(.roundedBorder)
+                .capsuleTextField()
                 .font(.body.weight(.semibold))
                 .focused($naming)
                 .onSubmit { commitName() }

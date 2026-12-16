@@ -95,7 +95,7 @@ struct CanvasSizePopover: View {
     private func dimension(_ text: Binding<String>) -> some View {
         HStack(spacing: 4) {
             TextField("", text: text)
-                .textFieldStyle(.roundedBorder)
+                .capsuleTextField()
                 .frame(width: 70)
                 .monospacedDigit()
             Text("px").foregroundStyle(.secondary)

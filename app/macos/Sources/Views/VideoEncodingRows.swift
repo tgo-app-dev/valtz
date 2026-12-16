@@ -207,6 +207,10 @@ final class VideoEncodingRows: NSObject, NSTextFieldDelegate {
         keyRow = keyMenu
         bRow = bFrames
         super.init()
+        for c: NSControl in [proresMenu, profileMenu, levelMenu, entropyMenu,
+                             rateMenu, keyMenu, bitrate, peak] {
+            capsuleShaped(c)
+        }
         rows = [
             [label(String(localized: "Type:")), proresRow],
             [label(String(localized: "Profile:")), profileRow],

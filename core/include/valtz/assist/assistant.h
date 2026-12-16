@@ -91,6 +91,9 @@ struct EnhanceRequest {
   // length is the words', and `voice` says a reference voice is given --
   // the instruction then describes the delivery, not the voice.
   bool                    speech = false;
+  // A SOUND EFFECT, not a song (MOSS-SoundEffect): its length told as
+  // a sound's.
+  bool                    sound_effect = false;
   bool                    voice = false;
   // A model of several speakers (Drama 3's script): `voices` given in the
   // row, which its speakers take in the order they first speak.

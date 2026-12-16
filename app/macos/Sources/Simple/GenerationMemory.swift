@@ -28,6 +28,10 @@ struct GenerationMemoryButtons: View {
     var frozen = false
     /// The intro's targets on M and slot 1 (the card's group alone).
     var tour = false
+    /// Another's settings kept and recalled in the target's slots -- the
+    /// planner's segment -- in the card's place.
+    var keep: ((Int) -> Void)? = nil
+    var recall: ((Int) -> Void)? = nil
 
     /// What the next number does: recall (none), keep (M), empty (MC).
     private enum Armed { case none, store, clear }
@@ -111,7 +115,9 @@ struct GenerationMemoryButtons: View {
         armed = .none
         switch was {
         case .store:
-            if let node {
+            if let keep {
+                keep(n)
+            } else if let node {
                 model.storeNodeMemory(node, n)
             } else {
                 model.storeGenerationMemory(n)
@@ -119,7 +125,9 @@ struct GenerationMemoryButtons: View {
         case .clear:
             model.clearGenerationMemory(target, n)
         case .none:
-            if let node {
+            if let recall {
+                recall(n)
+            } else if let node {
                 model.recallNodeMemory(node, n)
             } else {
                 model.recallGenerationMemory(n)

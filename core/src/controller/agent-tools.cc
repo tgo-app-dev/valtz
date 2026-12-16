@@ -1054,6 +1054,7 @@ constexpr ModelTask kModelTasks[] = {
     {"shot_references", "generate_video with references or continues",
      "shots drawing on references or carrying one on"},
     {"music", "generate_music", "music"},
+    {"sound_effect", "generate_sound_effect", "sound effects"},
     {"voiceover", "generate_voiceover", "voice-overs"},
     {"transcribe", "transcribe", "transcripts"},
     {"separate", "separate_sound", "a song's voice and accompaniment"},
@@ -1086,7 +1087,9 @@ task_runs(std::string_view task)
   if (task == "edit") return {"image", "edit"};
   if (task == "shot") return {"video", "generate"};
   if (task == "shot_references") return {"video", "edit"};
-  if (task == "music" || task == "voiceover") return {"audio", "generate"};
+  if (task == "music" || task == "voiceover" || task == "sound_effect") {
+    return {"audio", "generate"};
+  }
   return {};
 }
 
@@ -1102,6 +1105,17 @@ task_capability(std::string_view task, const models::ModelEntry& m)
   if (task == "depth") return C::EstimateDepth;
   if (task == "pose") return C::EstimatePose;
   return m.has(C::UpscaleVideo) ? C::UpscaleVideo : C::UpscaleImage;
+}
+
+// A SOUND EFFECT model (MOSS-SoundEffect: catalog song.kind "effect"),
+// not a song's.
+bool
+makes_effects(const models::ModelEntry& m)
+{
+  return jget<std::string>(
+             jget(jget(m.engine, "vpipe", Json::object()), "song",
+                  Json::object()),
+             "kind", "song") == "effect";
 }
 
 // Does `m` do the task at all -- here, or once downloaded? A quantized
@@ -1127,7 +1141,10 @@ does_task(const models::ModelEntry& m, std::string_view task)
                  false));
   }
   if (task == "shot_references") return m.has(C::ReferenceToVideo);
-  if (task == "music") return m.has(C::TextToAudio);
+  if (task == "music") return m.has(C::TextToAudio) && !makes_effects(m);
+  if (task == "sound_effect") {
+    return m.has(C::TextToAudio) && makes_effects(m);
+  }
   if (task == "voiceover") return m.has(C::TextToSpeech);
   if (task == "transcribe") return m.has(C::Transcribe);
   if (task == "separate") return m.has(C::AudioSeparate);
@@ -2553,6 +2570,14 @@ constexpr OptionWords kOptionWords[] = {
      "Pika Labs' six-step post-training of MiniMax H3: its adapter AND its "
      "own sampling (6 steps, shifts 12 / 3) together -- the Turbo LoRA, "
      "HyperFlow, TaoMate and MotionCache off"},
+    {"anyflow2", "AnyFlow 2.0",
+     "anyflow|anyflow2|anyflow 2|anyflow 2.0|any flow|anyflow lora|"
+     "anyflow2 lora|anyflow adapter|nvidia anyflow|nvlabs anyflow|"
+     "anyflow distillation",
+     "NVlabs' AnyFlow 2.0 four-step distillation of MiniMax H3 (FL2VA or "
+     "Ref2VA): its adapter AND its own grid (4 Euler steps, shifts 12 / 3) "
+     "together -- the Turbo LoRA, HyperFlow, Pika, TaoMate, MotionCache and "
+     "VDN off"},
     {"pi_h3", "pi-H3",
      "pi-h3|pi h3|pih3|pi flow|pi-flow|piflow|pi-h3 lora|pi h3 lora|"
      "pi-h3 adapter|lakonik|dwd|decoding without a decoder",
@@ -2579,6 +2604,52 @@ constexpr OptionWords kOptionWords[] = {
      "ultraframe cinema|ultraframe fast|ultraframe draft|cinema mode",
      "DWD UltraFrame's mode: \"fast\" (2 + 1 steps, the default), "
      "\"cinema\" (3 + 1) or \"draft\" (1 + 1)"},
+    {"ultraframe_upscaler", "UltraFrame's upscaler",
+     "ultraframe upscaler|draft upscaler|enlarge the draft with|"
+     "pixel upscaler|pixel space upscaler|pixel-space upscaler|"
+     "upscale the draft in pixel space",
+     "What enlarges DWD UltraFrame's draft: \"latent\" (its LMS upscaler, "
+     "the default, the fastest) or a pixel upscaler over its frames, "
+     "encoded back by the VAE -- \"relayvsr\" (4x fitted down), "
+     "\"relayvsr-x2\", \"kandinsky\" (each frame by itself, the slowest), "
+     "\"ultrasharp\" (4x-UltraSharp, an ESRGAN, each frame by itself) "
+     "-- cleaner lettering and faces kept as drafted; each a download of "
+     "its own"},
+    {"ultraframe_noise", "UltraFrame's refine noise",
+     "ultraframe noise|refine noise|refine strength",
+     "The noise the enlarged draft is given before UltraFrame's refine, "
+     "0.2 to 0.95 (the mode's own by default): lower keeps more of it, its "
+     "slips too, higher redraws more"},
+    {"ultraframe_vae", "UltraFrame's draft by the VAE",
+     "ultraframe vae|draft by the vae|vae decoded draft|"
+     "decode the draft with the vae",
+     "With a pixel upscaler: UltraFrame's draft decoded by the VAE in "
+     "place of its pixel head -- crisper, more contrast, some colour "
+     "fringes"},
+    {"two_pass", "Two Passes",
+     "two pass|two passes|two-pass|2 pass|2-pass|second pass|two samplers|"
+     "draft and refine|refine pass",
+     "MiniMax H3 (FL2VA or Ref2VA) made twice over by the model itself: a "
+     "smaller draft (two_pass_scale of the size) with the steps and LoRAs "
+     "set, enlarged (two_pass_upscaler), then refined at the size over "
+     "two_pass_steps from two_pass_noise, its sound carried through both; "
+     "not for a clip continued or following a control clip"},
+    {"two_pass_scale", "Two Passes' draft size",
+     "draft size|draft scale|first pass size|first pass scale",
+     "the draft's side as a share of the clip's, 0.4 to 1 (0.8)"},
+    {"two_pass_upscaler", "Two Passes' upscaler",
+     "two pass upscaler|second pass upscaler|between the passes",
+     "what enlarges the draft: \"latent\", or its frames by \"relayvsr\", "
+     "\"relayvsr-x2\", \"kandinsky\", \"ultrasharp\" -- each a download"},
+    {"two_pass_noise", "Second pass noise",
+     "second pass noise|second pass strength|second pass denoise",
+     "the noise the second pass starts from, 0.05 to 1 (0.64): lower keeps "
+     "more of the draft"},
+    {"two_pass_steps", "Second pass steps", "second pass steps",
+     "the second pass's steps (3)"},
+    {"two_pass_sigmas", "Second pass sigmas", "second pass sigmas",
+     "the second pass's schedule as run, \"0.636,0.498,0.1579,0\": its "
+     "noise and steps in one"},
     {"hyperflow_flash", "HyperFlow H3 Flash",
      "hyperflow flash|hyperflow h3 flash|hyper flow flash|h3 flash|"
      "flash dit|hyperflow-flash",
@@ -3897,10 +3968,12 @@ Controller::AgentHost::tools()
          "for reads best (its makers' guide), in the fields of the tool "
          "that makes it -- generate_image's `prompt`, generate_video's "
          "`description` / `soundscape` / `music` (`subjects`, `summary`), "
-         "generate_music's `style` / `lyrics`, generate_voiceover's "
+         "generate_music's `style` / `lyrics`, generate_sound_effect's "
+         "`description`, generate_voiceover's "
          "`text` / `voice`. It does not check: read and correct it first "
          "(`notes`: what to look at).",
-         schema({{"for", one_of({"picture", "shot", "music", "voiceover"},
+         schema({{"for", one_of({"picture", "shot", "music", "sound_effect",
+                                 "voiceover"},
                                 "what it is a prompt for; picture by "
                                 "default")},
                  {"idea", str("what you want, in your words; pictures "
@@ -3988,6 +4061,63 @@ Controller::AgentHost::tools()
                  "Waits until the pictures and sounds you asked for have "
                  "landed; says where each went.",
                  schema(Json::object()), &H::t_wait_for_generations});
+    // ---- the task queue (DESIGN §3a)
+    t.push_back(
+        {"list_tasks", "read", "List the tasks",
+         "The project's TASKS: what is being made or waits its turn -- "
+         "pictures, clips, songs, speech, upscales, exports -- in the "
+         "order they run. Each: its `job` id (cancel_task's), kind, model "
+         "op, title, state (running | queued), position (0 the one "
+         "running on its Mac), where it runs, its progress (0...1), the "
+         "asset it makes, the models whose downloads it waits for, and "
+         "`yours` -- asked for in this session. Downloads are "
+         "download_status's.",
+         schema(Json::object()), &H::t_list_tasks});
+    t.push_back(
+        {"task_preview_status", "read", "Check a task's live preview",
+         "A running task's LIVE PREVIEW -- its model's TAE drawing what "
+         "the denoise has so far, each step (a picture; a clip whole), a "
+         "2K clip's decoded draft -- as the stage shows it: whether one "
+         "is asked and the model has a previewer here (`tae`: its id, "
+         "name, `installed`), how many have come (`previews`), and the "
+         "latest's step / steps, progress, phase, kind (picture | clip), "
+         "frames, fps, size and age; `note` says why there is none. No "
+         "`job`: every task of this project. A task ended keeps none: "
+         "its result is the asset it made.",
+         schema({{"job", str("a task's job id (list_tasks); none: every "
+                             "task of the project")}}),
+         &H::t_task_preview_status});
+    t.push_back(
+        {"get_task_preview", "read", "Get a task's live preview",
+         "A running task's latest LIVE PREVIEW, fetched: a clip's as a "
+         "movie (`as`: clip, the default for a clip -- H.264 .mp4 at its "
+         "rate; its `file`, and the clip itself to an MCP client) and its "
+         "last frame shown; a picture's (or `as`: frame, a clip's `frame` "
+         "by its index, -1 the last) as a PNG, shown. Small: the TAE draws "
+         "at half the size or less. Look at it to judge a clip before it "
+         "is done -- and cancel_task one going wrong.",
+         schema({{"job", str("the task's job id (list_tasks)")},
+                 {"as", Json{{"type", "string"},
+                             {"enum", {"clip", "frame"}},
+                             {"description",
+                              "clip: the movie (a clip's default); "
+                              "frame: one picture"}}},
+                 {"frame", Json{{"type", "integer"},
+                                {"description",
+                                 "with as: frame, which (0 the first, "
+                                 "-1 the last: the default)"}}}},
+                {"job"}),
+         &H::t_get_task_preview});
+    t.push_back(
+        {"cancel_task", "edit", "Cancel a task",
+         "Stops a task of this project -- running, or queued -- by its "
+         "`job` id from list_tasks: what it was making is not made (a "
+         "picture being generated, an export being written). Only when "
+         "the person asks for it, or for one you asked for that you no "
+         "longer need.",
+         schema({{"job", str("the task's job id (list_tasks)")}},
+                {"job"}),
+         &H::t_cancel_task});
     // ---- timelines: clips, sounds, music
     const Json seconds_list = {
         {"type", "array"},
@@ -4166,6 +4296,19 @@ Controller::AgentHost::tools()
                  {"layers", ids("which layers, in the order they play; "
                                 "omitted: every clip and picture")}}),
          &H::t_cut_to_beats});
+    t.push_back({"make_inpaint_mask", "edit", "Make an inpaint mask",
+                 "An INPAINT MASK to draw over a clip: a timeline of it "
+                 "and a markup layer over its whole length (when "
+                 "`can_inpaint`). Draw on that layer -- add_shape / "
+                 "draw_strokes with `composition` the mask and `layer` "
+                 "the one returned, filled white, `start` / `duration` "
+                 "where it should change -- then generate_video with "
+                 "`inpaint_mask` the mask: the clip is made again where "
+                 "you drew, kept elsewhere.",
+                 schema({{"clip", str("the clip's id")},
+                         {"name", str("the mask's name")}},
+                        {"clip"}),
+                 &H::t_make_inpaint_mask});
     t.push_back({"grab_frame", "edit", "Grab a frame",
                  "A FRAME of a clip or a timeline, at `at` seconds of its "
                  "own (\"end\" its last), made a picture in Assets (a "
@@ -4366,6 +4509,31 @@ Controller::AgentHost::tools()
                 {"style", "seconds"}),
          &H::t_generate_music});
     t.push_back(
+        {"generate_sound_effect", "generate", "Generate a sound effect",
+         "A SOUND EFFECT made by a sound-effect model from a DESCRIPTION "
+         "-- a door slamming, rain on a roof, a dog barking, a crowd, an "
+         "engine passing -- in the background: it LANDS on the timeline "
+         "at `start` as a new sound layer, exactly `seconds` long. Not "
+         "music, not speech (generate_music, generate_voiceover).",
+         schema({{"description", str("what is heard, in a sentence or two: "
+                                     "the source, what it does over time, "
+                                     "the place -- e.g. \"a heavy wooden "
+                                     "door slams shut in a tiled hallway, "
+                                     "then the latch clicks\"; English or "
+                                     "Chinese")},
+                 {"seconds", num("its length, 1 to 30; 10 by default")},
+                 {"start", num("timeline seconds; 0 by default")},
+                 {"volume", num("0 to 1; 1 by default")},
+                 {"fade_in", num("seconds; 0 by default")},
+                 {"fade_out", num("seconds; 0 by default")},
+                 {"composition", str(kCompDoc)},
+                 {"model", str(kModelDoc)},
+                 {"favor", favor_prop()},
+                 {"options", options_prop()},
+                 {"name", str("the asset's name")}},
+                {"description"}),
+         &H::t_generate_sound_effect});
+    t.push_back(
         {"generate_voiceover", "generate", "Generate a voice-over",
          "Words spoken by a speech model, in the background: they LAND "
          "on the timeline from `start` as a new sound layer -- in a voice "
@@ -4431,7 +4599,8 @@ Controller::AgentHost::tools()
          "a place the same, clips (a motion, a camera move), sounds (a "
          "voice, a song sung), RefMods. A `soundtrack` is a song used as "
          "the shot's own sound, as it is (a music video). `high_res`: at "
-         "the timeline's own size, past 768P drafted and regenerated.",
+         "the timeline's own size, past 768P drafted and regenerated; "
+         "`one_pass`: at that size too, made there directly.",
          schema({{"description",
                   str("what is seen and heard: the style and framing in a "
                       "sentence, then \"[Shot 1] ...\" -- who is where, "
@@ -4484,6 +4653,16 @@ Controller::AgentHost::tools()
                                       "Open-H3-Regenerate-2K, several "
                                       "times as long: only when a large "
                                       "size is asked for")},
+                 {"one_pass", boolean("made at its timeline's own size "
+                                      "(4096 at most) in ONE pass, past "
+                                      "768P too: no draft, no refiner "
+                                      "needed. Past the size the model was "
+                                      "trained at: its composition may "
+                                      "repeat or drift, and it needs more "
+                                      "memory. When the person asks for a "
+                                      "single pass, or a large size is "
+                                      "asked for and "
+                                      "can_make_high_res_shots is false")},
                  {"continues", boolean("carry on from the end of the shot "
                                        "before it on this timeline: the "
                                        "next moment of the same scene. "
@@ -4534,16 +4713,52 @@ Controller::AgentHost::tools()
                                      "them speaking or singing; no "
                                      "soundscape of other voices. Not "
                                      "with continues")},
+                 {"pins",
+                  {{"type", "array"},
+                   {"items", {{"type", "object"}}},
+                   {"description",
+                    "PICTURES PINNED in the shot (when can_pin_pictures): "
+                    "[{\"picture\": id, \"at\": seconds into the shot, "
+                    "\"steps\"?: n}] -- the shot passes through each at its "
+                    "time, held for the denoise's first n steps (left out: "
+                    "all -- exact; fewer, looser). For a picture that IS "
+                    "the frame then; give it in `references` too when the "
+                    "shot should also draw on it. A character's picture is "
+                    "a reference alone"}}},
                  {"control", str("a clip's id the shot FOLLOWS -- its "
                                  "motion, layout or edges: a GUIDE "
                                  "extract_guide made (depth, pose) or an "
                                  "edge clip -- cut to the shot's length "
-                                 "and fitted to its frame (MiniMax H3 "
-                                 "FL2VA's ControlNet; downloaded apart). "
-                                 "From words alone: no first, last, "
-                                 "references, audio_guide or continues")},
+                                 "and fitted to its frame (MiniMax H3's "
+                                 "ControlNet, FL2VA or Ref2VA; downloaded "
+                                 "apart). SEVERAL (when "
+                                 "can_follow_several_controls): a list of "
+                                 "ids -- a depth and a pose -- their "
+                                 "contributions summed. From words alone "
+                                 "unless can_follow_control_beside: then "
+                                 "first, last, references (Ref2VA's, a "
+                                 "character drawn on), audio_guide and "
+                                 "continues may go with it")},
                  {"control_strength", num("how closely it follows the "
-                                          "control, 0..2 (1)")},
+                                          "control, 0..2 (1; several: "
+                                          "shared between them)")},
+                 {"control_strengths",
+                  {{"type", "array"}, {"items", {{"type", "number"}}},
+                   {"description", "SEVERAL controls: a strength each, "
+                                   "in `control`'s order, 0..2 -- keep "
+                                   "their total near 1 (they sum: a depth "
+                                   "0.3 and a pose 0.7)"}}},
+                 {"inpaint_mask", str("INPAINTED (when can_inpaint): a "
+                                      "mask's id -- make_inpaint_mask's, "
+                                      "drawn on, or a clip or picture "
+                                      "white where it is made again -- "
+                                      "the clip made again there, kept "
+                                      "elsewhere (MiniMax H3 FL2VA's "
+                                      "ControlNet); with `control` the "
+                                      "regions follow it")},
+                 {"inpaint", str("the clip an inpaint_mask masks; "
+                                 "omitted: the clip a drawn mask was "
+                                 "made over")},
                  {"references", picture_ids},
                  {"start", num("where it lands, timeline seconds; omitted "
                                "(best): after the shots before it. A shot "
@@ -4583,6 +4798,120 @@ Controller::AgentHost::tools()
     for (auto& x : program_tools()) {
       t.push_back(std::move(x));
     }
+    // THE MULTI-SHOT PLANNER (DESIGN §4aa): a long clip planned on one
+    // timeline and made segment by segment.
+    t.push_back(
+        {"create_plan", "edit", "Make a multi-shot plan",
+         "A MULTI-SHOT PLAN: a clip longer than one generation -- a scene "
+         "of several shots -- held on one timeline of FRAMES at its rate: "
+         "SUBJECTS (a track each: a character, an object, or the "
+         "environment; a block says what it is during that time, its "
+         "words naming the plan's REFERENCE ROW by tags, "
+         "<valtz_ref_img_0> its first picture, <valtz_ref_vid_0> its "
+         "first clip), ACTIONS (one track: what happens, each block "
+         "\"new\" -- a cut, a new shot -- or \"append\" -- the same shot "
+         "goes on; its words name subjects as <valtz_subject_ID>), CAMERA "
+         "(one track: movement, angle, lens, focus), LIGHTING, and its "
+         "SOUND, four tracks: DIALOGUE (the lines spoken), FOLEY (the "
+         "sounds of what is seen), AMBIENCE, MUSIC; GUIDES (a sound the "
+         "clips are made to, or a control clip: depth, pose, edges) and "
+         "SEGMENTS (contiguous from 0, each one generation, continued from "
+         "the take before it). Made empty; fill it with edit_plan. Its "
+         "prompts are written for each segment from what falls in it, at "
+         "the times its model counts.",
+         schema({{"name", str("its name")},
+                 {"fps", num("its frame rate; 24 by default (MiniMax "
+                             "H3's)")},
+                 {"width", integer("its frame's width; 960")},
+                 {"height", integer("its frame's height; 544")},
+                 {"references", ids("assets for its reference row, in "
+                                    "order: pictures, clips, sounds")}}),
+         &H::t_create_plan});
+    t.push_back(
+        {"get_plan", "read", "Look at a multi-shot plan",
+         "A plan's document -- its tracks' blocks (ids, start / end in "
+         "frames, words), its segments with their models, continuation, "
+         "prompt and takes -- the SHOTS its actions make, each segment's "
+         "STATES (prompt none / built / stale, generation none / current / "
+         "stale, continuation none / current / stale), the models that "
+         "make its rate, and its takes (made / making / failed). Omitted: "
+         "the project's plans listed.",
+         schema({{"plan", str("the plan's asset id; omitted: list "
+                              "them")}}),
+         &H::t_get_plan});
+    t.push_back(
+        {"edit_plan", "edit", "Edit a multi-shot plan",
+         "Changes to a plan, in order, ONE undo step. Each op an object "
+         "with \"op\": set {fields: {fps, width, height, refs: [asset "
+         "ids], ripple}} | add_track {group: "
+         "\"subjects\" | \"guides\", name, kind: subject | environment "
+         "| sound | depth | pose | edges, text (a subject's first block), "
+         "asset (a guide's medium), start} | set_track {track, name, kind, "
+         "asset, start, in, out, strength} | remove_track {track} | "
+         "add_block {track: a subject track's id | \"actions\" | "
+         "\"camera\" | \"lighting\" | \"dialogue\" | \"foley\" | "
+         "\"ambience\" | \"music\", text, shot: new | append, frames | "
+         "start / end -- "
+         "or after: a block, the next one right after it} | set_block "
+         "{block, start, end, text, shot} (an edge on a block it meets "
+         "moves both) | move_block {block, start} | split_block {block, "
+         "at} | remove_block {block} (but for a subject's, what is after "
+         "it on its track moves back) | shift {block, frames: + or -} (its end and what follows; "
+         "with ripple, the subjects too) | insert_before {block, frames, "
+         "text} | add_segment {after?, frames?, model?} | set_segment "
+         "{segment, model (list_models; its length snaps to what it "
+         "makes), preference: speed | balanced | quality, seed, "
+         "regenerate (past 768P on the plan's short side: true, drafted "
+         "and regenerated; false, made at its size in ONE pass; unset, "
+         "regenerated where the refiner is here), continue: "
+         "{method: \"\" | reference | latents | through | cleaned, "
+         "seconds}, frames | end} | remove_segment {segment} | "
+         "set_prompt {segment, raw?, enhanced_text?, use: raw | "
+         "enhanced} (the words a segment is made from: its raw "
+         "prompt or its enhanced one) | "
+         "choose_take {segment, asset} | remove_take {segment, asset} | "
+         "add_pin {asset: a picture, start, steps?, reference?} (PINNED: "
+         "the clip passes through that picture at that frame of the plan; "
+         "steps: held for that many of the denoise's first steps, 0 to "
+         "its end; reference false: only pinned, not read too) | set_pin "
+         "{pin, start, steps, asset, reference} | remove_pin {pin}. "
+         "Times are the plan's frames (24 a second at 24 fps).",
+         schema({{"plan", str("the plan's asset id")},
+                 {"ops", {{"type", "array"},
+                          {"items", {{"type", "object"}}},
+                          {"description", "the ops, in order"}}}},
+                {"plan", "ops"}),
+         &H::t_edit_plan});
+    t.push_back(
+        {"plan_segment", "generate", "Build, enhance or make a segment",
+         "One segment of a plan: `build` its prompt (MiniMax H3's guide "
+         "form from what falls in it, its references named as its model "
+         "reads them -- shown back), `enhance` it (the prompt enhancer "
+         "rewrites the built one; it comes as the reply does), or `make` "
+         "it: a TAKE -- a clip from its prompt (built first where it is "
+         "not), its length, its guides, continued from the take chosen "
+         "before it (held until that one is made) -- chosen for it. "
+         "wait_for_generations waits for a take.",
+         schema({{"plan", str("the plan's asset id")},
+                 {"segment", str("the segment's id")},
+                 {"do", one_of({"build", "enhance", "make"},
+                               "what to do")}},
+                {"plan", "segment", "do"}),
+         &H::t_plan_segment});
+    t.push_back(
+        {"start_plan", "generate", "Make a whole multi-shot plan",
+         "Every segment without a current take made, in order -- each "
+         "continued from the one before -- then the chosen takes PUT "
+         "TOGETHER: a timeline at the plan's size and rate, each take "
+         "from its segment's start, a redone guide cut. `landing`: "
+         "\"library\" (an asset, by default), \"timeline\" (landed on "
+         "the composition the person works on), \"tray\" (the scratch "
+         "tray). wait_for_generations waits for the takes.",
+         schema({{"plan", str("the plan's asset id")},
+                 {"landing", one_of({"library", "timeline", "tray"},
+                                    "where it lands")}},
+                {"plan"}),
+         &H::t_start_plan});
     t.push_back({"ask_user", "read", "Ask the person",
                  "A question for the person, waiting for their answer. "
                  "Only when you cannot go on without it.",
@@ -4610,7 +4939,8 @@ Controller::AgentHost::chat_tools()
         "view_frames",  "describe_clip", "transcribe",
         "detect_beats", "get_timeline_marks",
         "enhance_prompt", "apply_enhancement", "prompt_skill",
-        "create_prompt", "wait_for_generations"};
+        "create_prompt", "wait_for_generations", "list_tasks",
+        "task_preview_status", "get_task_preview"};
     std::vector<Tool> t;
     for (const auto name : kKept) {
       for (const auto& x : tools()) {
@@ -4667,11 +4997,49 @@ Controller::AgentHost::chat_tools()
 }
 
 const std::vector<Controller::AgentHost::Tool>&
+Controller::AgentHost::plan_tools()
+{
+  using H = AgentHost;
+  static const std::vector<Tool> table = [] {
+    // What a plan is set up with -- the person's media looked at, the
+    // models here -- and the plan's own tools that make, read and edit
+    // it. Nothing that makes a clip: the person makes the plan.
+    static constexpr std::string_view kKept[] = {
+        "get_project",  "list_models",  "model_options",
+        "view_asset",   "view_frames",  "describe_clip",
+        "create_plan",  "get_plan",     "edit_plan"};
+    std::vector<Tool> t;
+    for (const auto name : kKept) {
+      for (const auto& x : tools()) {
+        if (x.name == name) {
+          t.push_back(x);
+        }
+      }
+    }
+    t.push_back(
+        {"build_segment_prompt", "read", "Build a segment's prompt",
+         "A segment's PROMPT as its model will read it: MiniMax H3's "
+         "guide form, written from what falls in the segment -- its "
+         "subjects, actions, camera, lighting, sound -- at the times its "
+         "model "
+         "counts, its references named as the model reads them. Kept "
+         "with the segment; nothing is made.",
+         schema({{"plan", str("the plan's asset id")},
+                 {"segment", str("the segment's id")}},
+                {"plan", "segment"}),
+         &H::t_build_segment_prompt});
+    return t;
+  }();
+  return table;
+}
+
+const std::vector<Controller::AgentHost::Tool>&
 Controller::AgentHost::tools_for(std::string_view skills)
 {
   static const std::vector<Tool> none;
   return skills == "chat"         ? chat_tools()
          : skills == "procedural" ? procedural_tools()
+         : skills == "plan"       ? plan_tools()
          : skills == "none"       ? none
                                   : tools();
 }
@@ -4705,7 +5073,10 @@ Controller::AgentHost::tools_json() const
                     {"skill", _c.skill_text("valtz-chat")}}},
           // A procedural session's (skills "procedural", DESIGN §4t).
           {"procedural", {{"tools", listed(procedural_tools())},
-                          {"skill", _c.skill_text("valtz-procedural")}}}};
+                          {"skill", _c.skill_text("valtz-procedural")}}},
+          // A planner's (skills "plan", DESIGN §4aa).
+          {"plan", {{"tools", listed(plan_tools())},
+                    {"skill", _c.skill_text("valtz-plan")}}}};
 }
 
 // ---- helpers ----------------------------------------------------------------
@@ -4743,6 +5114,19 @@ Controller::AgentHost::voice_model_() const
   return m;
 }
 
+const models::ModelEntry*
+Controller::AgentHost::effect_model_() const
+{
+  const models::ModelEntry* m = nullptr;
+  for (const auto& e : _c._catalog.models()) {
+    if (does_task(e, "sound_effect") && _c.runs(e, "audio", "generate") &&
+        (!m || e.rank > m->rank)) {
+      m = &e;
+    }
+  }
+  return m;
+}
+
 // The model that performs a SCRIPT of several speakers (a speech model
 // of catalog `speech.format` "drama3"), the best that runs here.
 const models::ModelEntry*
@@ -4773,7 +5157,7 @@ Controller::AgentHost::auto_for_(std::string_view task) const
     }
   };
   if (const auto [modality, op] = task_runs(task);
-      !modality.empty() && task != "voiceover") {
+      !modality.empty() && task != "voiceover" && task != "sound_effect") {
     for (const auto& a : _c.auto_models()) {
       if (a.modality == modality && a.op == op && !a.chosen.empty()) {
         add(_c._catalog.find(a.chosen));
@@ -4781,6 +5165,8 @@ Controller::AgentHost::auto_for_(std::string_view task) const
     }
   } else if (task == "voiceover") {
     add(voice_model_());
+  } else if (task == "sound_effect") {
+    add(effect_model_());
   } else if (task == "transcribe") {
     add(_c.operation_model_(C::Transcribe, "auto"));
   } else if (task == "separate") {
@@ -4951,6 +5337,20 @@ frame_dits_here(const models::Catalog& cat, const models::ModelStore& store,
 }
 
 }  // namespace
+
+std::vector<std::string>
+dits_for_frame(const models::Catalog& cat, const models::ModelStore& store,
+               const models::ModelEntry& m)
+{
+  return frame_dits_here(cat, store, m);
+}
+
+std::string
+dit_switch_label(const std::string& key)
+{
+  const auto* w = option_words(key);
+  return w ? std::string(w->label) : key;
+}
 
 Result<Json>
 Controller::AgentHost::t_list_models(Session&, Step&, const Json& args,
@@ -6294,7 +6694,7 @@ Controller::AgentHost::wait_job_(Session& s, JobId job)
   for (;;) {
     if (s.stop_asked) {
       lk.unlock();
-      (void)_c.cancel(job);
+      (void)_c.cancel(job, "its agent session's stop");
       return false;
     }
     const auto rec = _c._jobs.get(job);
@@ -6469,10 +6869,12 @@ Controller::AgentHost::t_get_project(Session& s, Step&, const Json&,
       !_c.fleet_candidates_(std::string(engine::kOpChat), {}, false)
            .empty();
   // What makes sound here, and whether a clip can be watched.
-  bool music = false, speech = false, watch = false;
+  bool music = false, effects = false, speech = false, watch = false;
   for (const auto& m : _c._catalog.models()) {
     const bool sounds = _c.runs(m, "audio", "generate");
-    music = music || (sounds && m.has(models::Capability::TextToAudio));
+    music = music || (sounds && m.has(models::Capability::TextToAudio) &&
+                      !makes_effects(m));
+    effects = effects || (sounds && makes_effects(m));
     speech = speech || (sounds && m.has(models::Capability::TextToSpeech));
     watch = watch ||
             (m.has(models::Capability::VideoSummary) &&
@@ -6546,6 +6948,7 @@ Controller::AgentHost::t_get_project(Session& s, Step&, const Json&,
               {"auto_edit_model", auto_edit},
               {"can_enhance_prompts", enhance},
               {"can_make_music", music},
+              {"can_make_sound_effects", effects},
               {"can_make_voiceover", speech},
               {"can_describe_clips", watch},
               {"can_transcribe", ready["transcribe/audio"] ||
@@ -6556,6 +6959,12 @@ Controller::AgentHost::t_get_project(Session& s, Step&, const Json&,
               {"can_extract_poses", ready["pose/image"]},
               {"can_extract_edges", ready["edges/image"]},
               {"can_follow_control_clips", follows},
+              {"can_inpaint", follows},
+              {"can_pin_pictures", video && _c.pins_pictures()},
+              {"can_follow_control_beside",
+               follows && _c.control_beside_conditions()},
+              {"can_follow_several_controls",
+               follows && _c.several_controls()},
               {"can_upscale", ready["upscale/image"] ||
                                   ready["upscale/video"]},
               {"can_make_shots", video},
@@ -9750,6 +10159,33 @@ Controller::AgentHost::t_remove_asset(Session& s, Step& step,
 }
 
 // A FRAME of a clip or a timeline as a picture (Grab Frame): a still
+// An INPAINT MASK to draw over a clip (Controller::make_inpaint_mask): a
+// timeline of it and a markup over its length, drawn on by the shape and
+// stroke tools.
+Result<Json>
+Controller::AgentHost::t_make_inpaint_mask(Session& s, Step& step,
+                                           const Json& args,
+                                           std::vector<fs::path>&)
+{
+  const auto t = text_arg(args, "clip");
+  const auto id = AssetId::parse(t);
+  if (!id) {
+    return make_error(Code::InvalidArgument,
+                      std::format("'{}' is not an asset id", t));
+  }
+  const AssetId clip = *id;
+  auto undo = _c.command_(s.project, "agent", {}, "",
+                          {{"tool", step.tool}, {"title", step.title}});
+  VALTZ_ASSIGN(auto made,
+               _c.make_inpaint_mask(s.project, clip,
+                                    one_line(text_arg(args, "name"))));
+  return Json{{"mask", made.first.str()},
+              {"layer", made.second},
+              {"note", "Draw on this layer of the mask (composition: the "
+                       "mask, layer: this) in white where the clip is made "
+                       "again, then generate_video with inpaint_mask."}};
+}
+
 // composition showing it from that moment -- a shot's `first`, a
 // reference, a cover.
 Result<Json>
@@ -9928,8 +10364,8 @@ Controller::AgentHost::runs_with_(const Json& values,
   Json r = {{"favor", favor_label(preference)},
             {"steps", jget(values, "steps", 0)}};
   Json on = Json::array();
-  for (const char* k : {"pika_flex", "hyperflow", "taomate", "taomate_lora",
-                        "vdn", "motion_cache", "sol_attn", "sage_attn",
+  for (const char* k : {"pika_flex", "anyflow2", "hyperflow", "taomate",
+                        "taomate_lora", "vdn", "motion_cache", "sol_attn", "sage_attn",
                         "sage_pv8", "i8_gemm", "vae_i8_gemm", "ane_ffn"}) {
     if (jget(values, k, false)) {
       on.push_back(option_words(k)->label);
@@ -10293,7 +10729,7 @@ Controller::AgentHost::tuned_(const models::ModelEntry& m, const Json& args,
     }
   }
   if (fast_pick) {
-    for (const char* k : {"hyperflow", "pika_flex", "taomate"}) {
+    for (const char* k : {"hyperflow", "pika_flex", "anyflow2", "taomate"}) {
       if (std::ranges::find(on, k) != on.end()) {
         return make_error(Code::InvalidArgument, std::format(
             "a few-step LoRA and {} do not go together: {} brings its own "
@@ -10399,7 +10835,7 @@ Controller::AgentHost::tuned_(const models::ModelEntry& m, const Json& args,
         over[k] = shifts[k];
       }
     }
-    for (const char* k : {"hyperflow", "pika_flex", "taomate",
+    for (const char* k : {"hyperflow", "pika_flex", "anyflow2", "taomate",
                           "taomate_lora"}) {
       if (by_key.contains(k) && !over.contains(k)) {
         over[k] = false;
@@ -10458,7 +10894,7 @@ Controller::AgentHost::t_model_options(Session&, Step&, const Json& args,
     // The first task the model named makes.
     std::optional<Error> first;
     for (const char* tk : {"shot", "shot_references", "picture", "edit",
-                           "music", "voiceover"}) {
+                           "music", "sound_effect", "voiceover"}) {
       auto r = model_for_(tk, named);
       if (r.ok() && *r) {
         m = *r;
@@ -10799,6 +11235,19 @@ Controller::AgentHost::enhance_ask_(Session& s, const Json& args)
     req.target = "audio";
     req.model = m ? m->id : "auto";
     req.seconds = std::max(0.0, number(args, "seconds", 0));
+  } else if (what == "sound_effect") {
+    tool = "generate_sound_effect";
+    VALTZ_ASSIGN(m, model_for_("sound_effect", text_arg(args, "model")));
+    if (!m) {
+      m = effect_model_();
+    }
+    if (!m) {
+      return make_error(Code::Unsupported,
+                        "no sound-effect model runs here");
+    }
+    req.target = "audio";
+    req.model = m->id;
+    req.seconds = std::max(0.0, number(args, "seconds", 0));
   } else if (what == "voiceover") {
     tool = "generate_voiceover";
     // The speech model generate_voiceover speaks with.
@@ -10814,7 +11263,8 @@ Controller::AgentHost::enhance_ask_(Session& s, const Json& args)
     req.seconds = std::max(0.0, number(args, "seconds", 0));
   } else {
     return make_error(Code::InvalidArgument,
-                      "for is picture, shot, music or voiceover");
+                      "for is picture, shot, music, sound_effect or "
+                      "voiceover");
   }
   req.prompt = assist::retag(idea, in);
   ask.what = what;
@@ -11037,6 +11487,8 @@ Controller::AgentHost::enhance_written_(const EnhanceAsk& a,
           "those words.",
           std::string(utf8_prefix(added, 300))));
     }
+  } else if (what == "sound_effect") {
+    out["description"] = one_line(written);
   } else if (what == "music") {
     const assist::SongText song = assist::split_song(written);
     out["style"] = song.style;
@@ -11262,6 +11714,187 @@ Controller::AgentHost::t_generate_image(Session& s, Step& step,
     }
   }
   return r;
+}
+
+Result<Json>
+Controller::AgentHost::t_list_tasks(Session& s, Step&, const Json&,
+                                    std::vector<fs::path>&)
+{
+  std::set<JobId> mine;
+  {
+    std::lock_guard lk(s.mu);
+    mine = s.pending;
+  }
+  auto* p = _c.project(s.project);
+  const std::string pid = s.project.str();
+  Json out = Json::array();
+  int elsewhere = 0;
+  for (const auto& t : _c.tasks()) {
+    if (jget<std::string>(t, "project", "") != pid) {
+      ++elsewhere;
+      continue;
+    }
+    Json x = {{"job", jget<std::string>(t, "job", "")},
+              {"kind", jget<std::string>(t, "kind", "")},
+              {"op", jget<std::string>(t, "op", "")},
+              {"title", jget<std::string>(t, "title", "")},
+              {"state", jget<std::string>(t, "state", "")},
+              {"position", jget(t, "position", 0)},
+              {"runs_on", jget<std::string>(t, "runner", "local") == "local"
+                              ? std::string("this Mac")
+                              : jget<std::string>(t, "runner", "")},
+              {"progress", jget(t, "progress", 0.0)}};
+    const auto job = JobId::parse(jget<std::string>(x, "job", ""));
+    x["yours"] = job && mine.contains(*job);
+    if (const auto a = AssetId::parse(jget<std::string>(t, "asset", ""));
+        a && p) {
+      if (auto as = p->asset(*a); as.ok()) {
+        x["asset"] = a->str();
+        x["asset_name"] = as->name;
+      }
+    }
+    if (const std::string d = jget<std::string>(t, "destination", "");
+        !d.empty()) {
+      x["destination"] = d;
+    }
+    if (const Json w = jget(t, "waiting", Json::array());
+        w.is_array() && !w.empty()) {
+      x["waiting_for_downloads"] = w;
+    }
+    out.push_back(std::move(x));
+  }
+  Json r = {{"tasks", std::move(out)}};
+  if (r["tasks"].empty()) {
+    r["note"] = "Nothing is being made or waits its turn in this project.";
+  }
+  if (elsewhere > 0) {
+    r["other_projects"] = elsewhere;
+  }
+  return r;
+}
+
+// This project's task by its id; another project's, or none, refused.
+static Result<JobId>
+own_task(Controller& c, const ProjectId& project, const std::string& id)
+{
+  const auto job = JobId::parse(id);
+  if (!job) {
+    return make_error(Code::InvalidArgument,
+                      std::format("'{}' is not a job id: list_tasks gives "
+                                  "each task's", id));
+  }
+  const auto rec = c.jobs().get(*job);
+  if (!rec) {
+    return make_error(Code::NotFound,
+                      std::format("no task {}: list_tasks lists them", id));
+  }
+  if (rec->project != project) {
+    return make_error(Code::InvalidArgument,
+                      "that task is another project's");
+  }
+  return *job;
+}
+
+Result<Json>
+Controller::AgentHost::t_task_preview_status(Session& s, Step&,
+                                             const Json& args,
+                                             std::vector<fs::path>&)
+{
+  const std::string id = jget<std::string>(args, "job", "");
+  if (!id.empty()) {
+    VALTZ_ASSIGN(JobId job, own_task(_c, s.project, id));
+    return _c.task_preview(job);
+  }
+  Json all = Json::array();
+  for (const auto& t : _c.tasks()) {
+    if (jget<std::string>(t, "project", "") != s.project.str()) {
+      continue;
+    }
+    if (const auto j = JobId::parse(jget<std::string>(t, "job", ""))) {
+      if (auto r = _c.task_preview(*j); r.ok()) {
+        all.push_back(std::move(*r));
+      }
+    }
+  }
+  Json r = {{"tasks", std::move(all)}};
+  if (r["tasks"].empty()) {
+    r["note"] = "Nothing is being made in this project.";
+  }
+  return r;
+}
+
+Result<Json>
+Controller::AgentHost::t_get_task_preview(Session& s, Step& step,
+                                          const Json& args,
+                                          std::vector<fs::path>& shown)
+{
+  VALTZ_ASSIGN(JobId job,
+               own_task(_c, s.project, jget<std::string>(args, "job", "")));
+  VALTZ_ASSIGN(Json st, _c.task_preview(job));
+  if (jget(st, "previews", 0) == 0) {
+    return st;  // its note says why
+  }
+  const bool clip = jget<std::string>(st, "kind", "") == "clip";
+  const std::string as =
+      jget<std::string>(args, "as", clip ? "clip" : "frame");
+  const std::int64_t frame = jget<std::int64_t>(args, "frame", -1);
+  std::error_code ec;
+  fs::create_directories(s.dir, ec);
+  if (clip && as == "clip") {
+    const fs::path movie =
+        s.dir / std::format("preview-{}-{}.mp4", job.str(), step.n);
+    VALTZ_ASSIGN(Json r, _c.task_preview(job, movie));
+    // Its last frame shown too: a model that cannot read the movie sees
+    // where it got to.
+    const fs::path last =
+        s.dir / std::format("preview-{}-{}.png", job.str(), step.n);
+    if (_c.task_preview(job, last).ok()) {
+      shown.push_back(last);
+    }
+    return r;
+  }
+  const fs::path png =
+      s.dir / std::format("preview-{}-{}.png", job.str(), step.n);
+  VALTZ_ASSIGN(Json r, _c.task_preview(job, png, frame));
+  shown.push_back(png);
+  return r;
+}
+
+Result<Json>
+Controller::AgentHost::t_cancel_task(Session& s, Step&, const Json& args,
+                                     std::vector<fs::path>&)
+{
+  const std::string id = jget<std::string>(args, "job", "");
+  const auto job = JobId::parse(id);
+  if (!job) {
+    return make_error(Code::InvalidArgument,
+                      std::format("'{}' is not a job id: list_tasks gives "
+                                  "each task's", id));
+  }
+  // One of THIS project's tasks: another project's, a download, a job
+  // done, refused.
+  Json task;
+  for (const auto& t : _c.tasks()) {
+    if (jget<std::string>(t, "job", "") == id) {
+      task = t;
+    }
+  }
+  if (task.is_null()) {
+    return make_error(Code::NotFound,
+                      std::format("no task {} is running or queued: it "
+                                  "ended, or it is no task (list_tasks "
+                                  "lists them; a download is "
+                                  "stop_download's)", id));
+  }
+  if (jget<std::string>(task, "project", "") != s.project.str()) {
+    return make_error(Code::InvalidArgument,
+                      "that task is another project's: it is not yours "
+                      "to cancel");
+  }
+  VALTZ_TRY(_c.cancel(*job, "the agent (cancel_task)"));
+  return Json{{"cancelled", id},
+              {"title", jget<std::string>(task, "title", "")},
+              {"was", jget<std::string>(task, "state", "")}};
 }
 
 Result<Json>
@@ -13160,6 +13793,91 @@ Controller::AgentHost::t_generate_music(Session& s, Step& step,
   return r;
 }
 
+// A SOUND EFFECT (MOSS-SoundEffect, DESIGN §4d): its description the
+// whole prompt, exactly `seconds` long, landing at `start` on the
+// timeline named or open -- not cut to the clips (a sound effect is
+// placed, not laid under a scene) -- else an asset alone.
+Result<Json>
+Controller::AgentHost::t_generate_sound_effect(Session& s, Step& step,
+                                               const Json& args,
+                                               std::vector<fs::path>&)
+{
+  const std::string words = one_line(text_arg(args, "description"));
+  if (words.empty()) {
+    return make_error(Code::InvalidArgument,
+                      "the sound effect's description is empty");
+  }
+  VALTZ_ASSIGN(const models::ModelEntry* m,
+               model_for_("sound_effect", text_arg(args, "model")));
+  if (!m) {
+    m = effect_model_();
+  }
+  if (!m) {
+    return make_error(Code::Unsupported,
+                      "no sound-effect model runs here (MOSS-SoundEffect: "
+                      "download_model)");
+  }
+  VALTZ_ASSIGN(Tuned tuned, tuned_(*m, args, false, false, false));
+  const double most = jget(jget(m->engine, "vpipe", Json::object()),
+                           "max_seconds", 30.0);
+  Landing l;
+  l.session = s.id;
+  l.step = step.n;
+  l.project = s.project;
+  l.sound = true;
+  l.seconds = std::clamp(number(args, "seconds", 10), 1.0, most);
+  l.volume = std::clamp(number(args, "volume", 1.0), 0.0, 2.0);
+  l.fade_in = std::max(0.0, number(args, "fade_in", 0));
+  l.fade_out = std::max(0.0, number(args, "fade_out", 0));
+  l.model = m->name;
+  std::optional<AssetId> comp;
+  if (args.contains("composition")) {
+    VALTZ_ASSIGN(AssetId c, timeline_(s, args));
+    comp = c;
+  } else if (auto c = timeline_(s, args); c.ok()) {
+    comp = *c;
+  }
+  if (comp) {
+    l.composition = comp;
+    l.start = frames_of(number(args, "start", 0),
+                        rate_(s.project, *comp).to_double());
+  }
+  GenerateAudioRequest req;
+  req.project = s.project;
+  req.prompt = words;
+  req.model = m->id;
+  req.name = one_line(text_arg(args, "name"));
+  req.preference = tuned.preference;
+  req.tuning = tuned.tuning;
+  req.max_seconds = l.seconds;
+  auto undo = _c.command_(s.project, "agent", comp.value_or(AssetId{}), "",
+                          {{"tool", step.tool}, {"title", step.title}});
+  VALTZ_ASSIGN(JobId job, _c.generate_audio(std::move(req)));
+  {
+    std::lock_guard lk(_mu);
+    _landings[job] = l;
+  }
+  {
+    std::lock_guard lk(s.mu);
+    s.pending.insert(job);
+    s.idle_waits = 0;
+  }
+  step.job = job;
+  Json r = {{"job", job.str()}, {"queued", true}, {"model", m->name},
+            {"seconds", secs(l.seconds)}};
+  told_(r, tuned);
+  if (auto rec = _c._jobs.get(job); rec && !rec->asset.is_nil()) {
+    r["asset"] = rec->asset.str();
+  }
+  if (comp) {
+    const double start = number(args, "start", 0);
+    r["lands_on"] = {{"composition", comp->str()},
+                     {"start", secs(start)},
+                     {"end", secs(start + l.seconds)}};
+  }
+  return r;
+}
+
 Result<Json>
 Controller::AgentHost::t_generate_voiceover(Session& s, Step& step,
                                             const Json& args,
@@ -13356,8 +14074,8 @@ std::optional<Controller::AgentHost::MadeAs>
 Controller::AgentHost::made_before_(Session& s, std::optional<AssetId> comp,
                                     std::optional<AssetId> from)
 {
-  static constexpr std::array<const char*, 5> kMethod = {
-      "pika_flex", "hyperflow", "taomate", "taomate_lora", "vdn"};
+  static constexpr std::array<const char*, 6> kMethod = {
+      "pika_flex", "anyflow2", "hyperflow", "taomate", "taomate_lora", "vdn"};
   auto* p = _c.project(s.project);
   if (!p || (!comp && !from)) {
     return std::nullopt;
@@ -13743,8 +14461,42 @@ Controller::AgentHost::t_generate_video(Session& s, Step& step,
   // has one, the one named or the first here -- refused beside the rest,
   // by the core, by name.
   std::optional<AssetId> control;
-  if (const auto f = text_arg(args, "control"); !f.empty()) {
-    VALTZ_ASSIGN(control, asset_arg(f, AssetKind::Video));
+  // INPAINTED (the same ControlNet's inpaint condition): the mask, and
+  // the clip it masks where named (a drawn mask names its own).
+  std::optional<AssetId> inpaint, inpaint_mask;
+  if (const auto f = text_arg(args, "inpaint_mask"); !f.empty()) {
+    const auto id = AssetId::parse(f);
+    if (!id) {
+      return make_error(Code::InvalidArgument,
+                        std::format("'{}' is not an asset id", f));
+    }
+    inpaint_mask = *id;
+    if (const auto c = text_arg(args, "inpaint"); !c.empty()) {
+      VALTZ_ASSIGN(inpaint, asset_arg(c, AssetKind::Video));
+    }
+  }
+  // `control` one id, or a list of them (several, summed).
+  std::vector<AssetId> more_controls;
+  std::vector<std::string> control_ids;
+  if (const Json cj = jget(args, "control", Json()); cj.is_array()) {
+    for (const Json& e : cj) {
+      if (e.is_string() && !e.get<std::string>().empty()) {
+        control_ids.push_back(e.get<std::string>());
+      }
+    }
+  } else if (const auto f = text_arg(args, "control"); !f.empty()) {
+    control_ids.push_back(f);
+  }
+  const bool follows_any = !control_ids.empty() || inpaint_mask.has_value();
+  if (follows_any) {
+    for (const std::string& f : control_ids) {
+      VALTZ_ASSIGN(AssetId id, asset_arg(f, AssetKind::Video));
+      if (!control) {
+        control = id;
+      } else {
+        more_controls.push_back(id);
+      }
+    }
     const auto follows = [](const models::ModelEntry& e) {
       return jget(jget(e.engine, "vpipe", Json::object()), "controlnet",
                   Json()).is_object();
@@ -13755,7 +14507,19 @@ Controller::AgentHost::t_generate_video(Session& s, Step& step,
       if (m && !follows(*m)) {
         return make_error(Code::Unsupported, std::format(
             "{} follows no control clip: leave `model` out (MiniMax H3 "
-            "FL2VA does)", m->name));
+            "FL2VA and Ref2VA do)", m->name));
+      }
+    }
+    // Beside references, the one that draws on them (Ref2VA), where it
+    // follows one; else the first here.
+    if (!m && refs) {
+      for (const auto& e : _c._catalog.models()) {
+        if (!m && follows(e) && _c.runs_soon(e, "video", "edit") &&
+            std::ranges::find(e.capabilities,
+                              models::Capability::ReferenceToVideo) !=
+                e.capabilities.end()) {
+          m = &e;
+        }
       }
     }
     for (const auto& e : _c._catalog.models()) {
@@ -13782,8 +14546,9 @@ Controller::AgentHost::t_generate_video(Session& s, Step& step,
         }
       }
     }
-    if (m && !jget(jget(m->engine, "vpipe", Json::object()), "audio_guide",
-                   false)) {
+    const Json mv = m ? jget(m->engine, "vpipe", Json::object()) : Json();
+    if (m && !jget(mv, "audio_guide", false) &&
+        !(_c.pins_pictures() && jget(mv, "soundtrack", false))) {
       return make_error(Code::Unsupported, std::format(
           "{} does not make a shot to a sound: leave `model` out (MiniMax "
           "H3 FL2VA does)", m->name));
@@ -13965,13 +14730,15 @@ Controller::AgentHost::t_generate_video(Session& s, Step& step,
   const int align = std::max(16, jget(vp, "align", 16));
   std::pair<int, int> size{jget(defaults, "width", 960),
                            jget(defaults, "height", 544)};
-  const bool high = flag(args, "high_res");
+  // ONE PASS: at the frame's own size too, made there directly.
+  const bool one_pass = flag(args, "one_pass");
+  const bool high = flag(args, "high_res") || one_pass;
   if (high && !comp) {
-    return make_error(Code::InvalidArgument,
-                      "high_res makes a shot at its timeline's size: name "
-                      "the timeline (or work on one)");
+    return make_error(Code::InvalidArgument, std::format(
+        "{} makes a shot at its timeline's size: name the timeline (or "
+        "work on one)", one_pass ? "one_pass" : "high_res"));
   }
-  bool regenerated = false;
+  bool regenerated = false, past_native = false;
   std::optional<media::PixelSize> shot_frame;
   if (comp) {
     VALTZ_ASSIGN(media::PixelSize frame, _c.own_frame(s.project, *comp));
@@ -13980,15 +14747,20 @@ Controller::AgentHost::t_generate_video(Session& s, Step& step,
     const int above = jget(rg, "above", 768);
     const auto plain = shot_size(frame, size.first, size.second, align,
                                  rg.is_object() ? above : 0);
-    size = high ? frame_on_grid(frame, align, 2560) : plain;
-    if (high && std::min(size.first, size.second) > above) {
+    size = high ? frame_on_grid(frame, align, one_pass ? 4096 : 2560)
+                : plain;
+    past_native = rg.is_object() &&
+                  std::min(size.first, size.second) > above;
+    if (high && !one_pass && std::min(size.first, size.second) > above) {
       if (!rg.is_object() || !_c.refiner_of_(*m)) {
         return make_error(Code::Unsupported, std::format(
             "a shot past {}P is drafted at {} and regenerated by "
             "Open-H3-Regenerate-2K, which is not on this Mac (the person "
-            "downloads it in Settings > Capabilities). Without high_res it "
-            "is made at {} x {} and fills the frame.",
-            above, above, plain.first, plain.second));
+            "downloads it in Settings > Capabilities). With one_pass "
+            "instead it is made at {} x {} directly; with neither, at {} x "
+            "{}, scaled up to fill the frame.",
+            above, above, size.first, size.second, plain.first,
+            plain.second));
       }
       regenerated = true;
     }
@@ -14015,7 +14787,35 @@ Controller::AgentHost::t_generate_video(Session& s, Step& step,
   req.last = last;
   req.references = pictures;
   req.audio_guide = voice;
+  // Pictures pinned at times of the shot, its last frame at the latest.
+  for (const auto& e : jget(args, "pins", Json::array())) {
+    const std::string f =
+        e.is_object() ? jget<std::string>(e, "picture", "") : "";
+    if (f.empty()) {
+      return make_error(Code::InvalidArgument,
+                        "pins: each is {\"picture\": a picture's id, "
+                        "\"at\": seconds into the shot}");
+    }
+    VALTZ_ASSIGN(AssetId pic, asset_arg(f, AssetKind::Image));
+    const double rate_at = fps > 0 ? fps : 24.0;
+    const auto at = static_cast<std::int32_t>(
+        std::lround(std::max(0.0, jget(e, "at", 0.0)) * rate_at));
+    req.pins.push_back({pic, frames > 0 ? std::min(at, frames - 1) : at,
+                        std::max(0, jget(e, "steps", 0))});
+  }
   req.control = control;
+  req.more_controls = more_controls;
+  if (const Json sj = jget(args, "control_strengths", Json());
+      sj.is_array() && control) {
+    for (const Json& v : sj) {
+      if (v.is_number()) {
+        req.control_strengths.push_back(
+            std::clamp(v.get<double>(), 0.0, 2.0));
+      }
+    }
+  }
+  req.inpaint = inpaint;
+  req.inpaint_mask = inpaint_mask;
   if (soundtrack) {
     req.reference_sound = true;
   }
@@ -14060,6 +14860,8 @@ Controller::AgentHost::t_generate_video(Session& s, Step& step,
   }
   if (regenerated) {
     req.regenerate = true;
+  } else if (one_pass) {
+    req.regenerate = false;
   }
   req.preference = tuned.preference;
   req.tuning = tuned.tuning;
@@ -14097,8 +14899,8 @@ Controller::AgentHost::t_generate_video(Session& s, Step& step,
         "made at {} x {} -- the most the model makes in one pass at this "
         "shape -- and scaled up to fill the {} x {} frame{}",
         size.first, size.second, shot_frame->width, shot_frame->height,
-        high ? "" : " (high_res: drafted and regenerated at the frame's "
-                    "own size)");
+        high ? "" : " (at the frame's own size: high_res, drafted and "
+                    "regenerated, or one_pass, made there directly)");
   }
   if (regenerated) {
     r["high_res"] = std::format(
@@ -14106,6 +14908,12 @@ Controller::AgentHost::t_generate_video(Session& s, Step& step,
         "several times as long to make",
         jget(jget(vp, "regenerate", Json::object()), "above", 768),
         size.first, size.second);
+  } else if (one_pass && past_native && !guided) {
+    r["one_pass"] = std::format(
+        "made at {} x {} in one pass, past the {}P the model was trained "
+        "at: look at it before making more at this size",
+        size.first, size.second,
+        jget(jget(vp, "regenerate", Json::object()), "above", 768));
   }
   if (soundtrack) {
     r["soundtrack"] = soundtrack->str();
@@ -14285,6 +15093,17 @@ Controller::AgentHost::t_generate_video(Session& s, Step& step,
         }
       }
       r["after_step"] = after;
+      // Guided, made at the size of the shot it waits for.
+      if (guided) {
+        const Json was = jget(
+            s.steps[static_cast<std::size_t>(after - 1)].result, "size",
+            Json());
+        if (was.is_array() && was.size() == 2) {
+          r["size"] = was;
+          r.erase("fills");
+          r.erase("one_pass");
+        }
+      }
       r["note"] = std::format("It is asked for once step {}'s shot lands, "
                               "carrying on from its end.",
                               after);
@@ -14305,7 +15124,8 @@ Controller::AgentHost::t_generate_video(Session& s, Step& step,
             "made at {} x {}, the size of the clip it carries on from "
             "(its latents are that size), and scaled up to fill the {} x "
             "{} frame; a shot that does not continue is made at the "
-            "frame's size (768 on its short side at most)",
+            "frame's size (768 on its short side at most, unless "
+            "high_res or one_pass)",
             own->width, own->height, shot_frame->width,
             shot_frame->height);
       }
@@ -14474,6 +15294,31 @@ Controller::AgentHost::t_make_refmod(Session& s, Step& step,
   return r;
 }
 
+// Whether a clip -- through a part or an edited copy of it -- was
+// generated at its size, not drafted smaller and regenerated.
+bool
+Controller::AgentHost::made_in_one_pass_(project::Project& p, AssetId clip)
+{
+  for (int hop = 0; hop < 4; ++hop) {
+    auto a = p.asset(clip);
+    if (!a.ok()) {
+      return false;
+    }
+    if (!a->recipe.is_nil()) {
+      if (auto r = p.recipe(a->recipe);
+          r.ok() && r->op == engine::kOpGenerateVideo) {
+        return !jget(r->params, "draft", Json()).is_object();
+      }
+    }
+    if (a->cls != AssetClass::Composition || a->layers.size() != 1 ||
+        !a->layers.front().source) {
+      return false;
+    }
+    clip = *a->layers.front().source;
+  }
+  return false;
+}
+
 Result<JobId>
 Controller::AgentHost::submit_shot_(Session& s, const std::string& title,
                                     GenerateVideoRequest req,
@@ -14581,6 +15426,13 @@ Controller::AgentHost::submit_shot_(Session& s, const std::string& title,
   // it kept none that cover its end: then without them.
   const bool continuing = req.continue_from.has_value();
   const bool carried = continuing && req.continue_latents;
+  // Neither way asked for: as the clip it carries on was made. One made
+  // past 768P in one pass kept its latents at its own size, not a
+  // draft's -- drafted, this one could not carry them.
+  if (carried && !req.regenerate &&
+      made_in_one_pass_(*p, *req.continue_from)) {
+    req.regenerate = false;
+  }
   GenerateVideoRequest again = carried ? req : GenerateVideoRequest{};
   auto made = _c.generate_video(std::move(req));
   bool kept = carried;

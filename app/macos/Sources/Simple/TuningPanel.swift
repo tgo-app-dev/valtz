@@ -31,6 +31,9 @@ struct TuningPanel: View {
     @State private var contentSize: CGSize = .zero
     /// The project's tunes, read as the panel opens and after a save.
     @State private var tunes: [SavedTune] = []
+    /// The capsules with a number beside them (VDN's, Sol's), by row: as
+    /// wide as the widest, so their numbers line up.
+    @State private var leadWidths: [String: CGFloat] = [:]
     /// The popover holding it, which it tells its size.
     @Environment(\.popoverFit) private var fit
 
@@ -108,7 +111,7 @@ struct TuningPanel: View {
                                     .font(.caption.weight(.semibold))
                                     .foregroundStyle(.secondary)
                                     .tourTarget("tune.group.\(g.key)")
-                                    .gridCellColumns(3)
+                                    .gridCellColumns(2)
                                     .padding(.top, g == .steps ? 0 : 6)
                             }
                             if g == .weights {
@@ -117,7 +120,13 @@ struct TuningPanel: View {
                                 if g == .regenerate {
                                     regenerateNote
                                 }
-                                ForEach(opts) { o in optionRow(o, info) }
+                                ForEach(TuneRows.plan(opts, info)) { row in
+                                    switch row {
+                                    case .option(let o): optionRow(o, info)
+                                    case .combo(let c): comboRow(c, info)
+                                    case .menu(let m): menuRow(m, info)
+                                    }
+                                }
                             }
                         }
                     }
@@ -130,6 +139,131 @@ struct TuningPanel: View {
         }
         .controlSize(.small)
         .padding(16)
+        // A method's part downloaded (or one on its way): what is offered
+        // changes with it.
+        .onChange(of: model.tuningApp?.modelsRevision) {
+            model.resettleTuning()
+        }
+    }
+
+    /// A capsule row: { its title, its capsule -- a number beside it, a
+    /// method's mark -- its note }.
+    @ViewBuilder
+    private func comboRow(_ c: TuneCombo, _ info: TuningInfo) -> some View {
+        let t = info.tuning
+        // (A row with no Off -- UltraFrame's upscaler -- is off with what
+        // it needs.)
+        let offNow = c.segments.contains { $0.id == "off" }
+            ? !(t.flags[c.master.key] ?? false) : c.blocked != nil
+        GridRow {
+            Text(verbatim: c.title)
+                .gridColumnAlignment(.trailing)
+                .foregroundStyle(c.blocked == nil ? .primary : .secondary)
+            HStack(spacing: 8) {
+                TuneCapsules(segments: c.segments, selected: c.selected,
+                             disabled: c.blocked != nil
+                                 && c.master.why != "not-installed") { s in
+                    if s.id == "off" {
+                        model.setTuning(c.master.key, flag: false)
+                    } else {
+                        model.setTunings(flags: s.flags, choices: s.choices,
+                                         resets: s.resets)
+                    }
+                }
+                .onGeometryChange(for: CGFloat.self) { $0.size.width }
+                    action: { w in
+                        if c.trailing != nil, leadWidths[c.id] != w {
+                            leadWidths[c.id] = w
+                        }
+                    }
+                .frame(minWidth: c.trailing == nil ? 0
+                           : leadWidths.values.max() ?? 0,
+                       alignment: .leading)
+                if let r = c.trailing {
+                    // What the number is: VDN's reach, Sol's threshold.
+                    Text(verbatim: Self.own(r.key) == "sol_tau" ? "τ"
+                         : Self.own(r.key) == "vdn_range"
+                         ? String(localized: "Range") : Self.title(r))
+                        .foregroundStyle(.secondary)
+                        .frame(minWidth: 52, alignment: .trailing)
+                    TuningNumberField(
+                        value: t.numbers[r.key] ?? 0, option: r,
+                        schedule: t.schedules[r.key],
+                        commit: { model.setTuning(r.key, number: $0) },
+                        commitSchedule: {
+                            model.setTuning(r.key, schedule: $0)
+                        })
+                        .disabled(offNow || Self.blocker(r, info) != nil
+                                  && r.needs != c.master.key)
+                        .help(Self.title(r) + " -- " + Self.help(r))
+                }
+                if !c.parts.isEmpty {
+                    MethodBadge(title: c.title, parts: c.parts,
+                                recommended: c.recommended, host: model)
+                }
+                TuneInfoBadge(title: c.title, note: Self.comboNote(c, info),
+                          about: comboHelp(c, info))
+            }
+            .gridColumnAlignment(.leading)
+        }
+        .help(comboHelp(c, info))
+    }
+
+    /// A menu row: { its title, its menu, its number, its note }.
+    @ViewBuilder
+    private func menuRow(_ m: TuneMenuRow, _ info: TuningInfo) -> some View {
+        let t = info.tuning
+        let block = Self.blocker(m.option, info)
+        let picked = t.choices[m.option.key] ?? ""
+        GridRow {
+            Text(verbatim: m.title)
+                .gridColumnAlignment(.trailing)
+                .foregroundStyle(block == nil ? .primary : .secondary)
+            HStack(spacing: 8) {
+                CapsuleMenu(title: m.title, items: m.items,
+                            selection: picked) {
+                    model.setTuning(m.option.key, choice: $0)
+                }
+                if let n = m.number {
+                    Text(verbatim: Self.title(n))
+                        .foregroundStyle(.secondary)
+                        .padding(.leading, 8)
+                    TuningNumberField(
+                        value: t.numbers[n.key] ?? 0, option: n,
+                        schedule: nil,
+                        commit: { model.setTuning(n.key, number: $0) },
+                        commitSchedule: { _ in })
+                        .help(Self.title(n) + " -- " + Self.help(n))
+                }
+                TuneInfoBadge(
+                    title: m.title,
+                    note: Self.choiceNote(m.option.key, picked),
+                    about: m.number.map { Self.help($0) } ?? "")
+            }
+            .disabled(block != nil)
+            .gridColumnAlignment(.leading)
+        }
+    }
+
+    private func comboHelp(_ c: TuneCombo, _ info: TuningInfo) -> String {
+        c.keys.compactMap { k in
+            info.options.first { $0.key == k }.map {
+                $0.declaredHelp ?? Self.help($0)
+            }
+        }.filter { !$0.isEmpty }.joined(separator: "\n\n")
+    }
+
+    /// A capsule row's note: why it cannot be changed (a method not here
+    /// pointing at its mark), else what its number is, else the method's.
+    static func comboNote(_ c: TuneCombo, _ info: TuningInfo) -> String {
+        if c.master.why == "not-installed", !c.parts.isEmpty {
+            return String(localized: "Not downloaded: its mark lists what it needs")
+        }
+        if let b = c.blocked { return b }
+        if let r = c.trailing {
+            return Self.title(r) + ": " + Self.note(r)
+        }
+        return c.master.declaredNote ?? Self.note(c.master)
     }
 
     /// Custom's values saved in the project as a TUNE asset (Assets'
@@ -177,7 +311,6 @@ struct TuningPanel: View {
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: 480, alignment: .leading)
-                .gridCellColumns(2)
         }
     }
 
@@ -191,27 +324,32 @@ struct TuningPanel: View {
                 .foregroundStyle(block == nil ? .primary : .secondary)
             Group {
                 if o.type == "bool" {
-                    Toggle(Self.title(o), isOn: Binding(
-                        get: { t.flags[o.key] ?? false },
-                        set: { model.setTuning(o.key, flag: $0) }))
-                        .labelsHidden()
-                        .toggleStyle(.switch)
+                    HStack(spacing: 8) {
+                        Toggle(Self.title(o), isOn: Binding(
+                            get: { t.flags[o.key] ?? false },
+                            set: { model.setTuning(o.key, flag: $0) }))
+                            .labelsHidden()
+                            .toggleStyle(.switch)
+                            .disabled(block != nil)
+                        if !o.parts.isEmpty {
+                            MethodBadge(title: Self.title(o), parts: o.parts,
+                                        host: model)
+                        }
+                    }
                 } else if o.type == "sigmas" {
                     TuningSigmasField(
                         text: t.schedules[o.key] ?? "", option: o,
                         commit: { model.setTuning(o.key, schedule: $0) })
                 } else if o.type == "choice" {
-                    Picker(Self.title(o), selection: Binding(
-                        get: { t.choices[o.key] ?? o.choices.first ?? "" },
-                        set: { model.setTuning(o.key, choice: $0) })) {
-                        ForEach(o.choices, id: \.self) { c in
-                            Text(Self.choiceLabel(o.key, c)).tag(c)
-                                .selectionDisabled(
-                                    Self.isWithheld(o, c, t))
-                        }
-                    }
-                    .labelsHidden()
-                    .fixedSize()
+                    CapsuleMenu(
+                        title: Self.title(o),
+                        items: o.choices.map { c in
+                            CapsuleMenu.Item(
+                                value: c, label: Self.choiceLabel(o.key, c),
+                                disabled: Self.isWithheld(o, c, t))
+                        },
+                        selection: t.choices[o.key] ?? o.choices.first ?? ""
+                    ) { model.setTuning(o.key, choice: $0) }
                 } else {
                     TuningNumberField(
                         value: t.numbers[o.key] ?? 0, option: o,
@@ -222,19 +360,30 @@ struct TuningPanel: View {
                         })
                 }
             }
-            .disabled(block != nil)
+            .disabled(block != nil && o.type != "bool")
+            .modifier(InfoAfter(
+                title: Self.title(o),
+                note: Self.rowNote(o, info, block: block),
+                about: o.declaredHelp ?? Self.help(o),
+                alarm: o.type == "sigmas"
+                    && Self.sigmasClash(o, info) != nil))
             .gridColumnAlignment(.leading)
-            let clash = o.type == "sigmas" ? Self.sigmasClash(o, info) : nil
-            Text(block ?? clash ?? o.declaredNote
-                 ?? (o.type == "choice" ? Self.choiceNote(o, info)
-                     : o.type == "sigmas" ? Self.sigmasNote(o, info)
-                     : Self.note(o)))
-                .font(.caption)
-                .foregroundStyle(clash == nil ? .secondary : Color.red)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: 340, alignment: .leading)
         }
         .help(o.declaredHelp ?? Self.help(o))
+    }
+
+    /// What a row's (i) says first: why it cannot be changed, a clash,
+    /// else what it is.
+    static func rowNote(_ o: TuningOption, _ info: TuningInfo,
+                        block: String?) -> String {
+        let clash = o.type == "sigmas" ? sigmasClash(o, info) : nil
+        let missing = o.why == "not-installed" && !o.parts.isEmpty
+            ? String(localized: "Not downloaded: its mark lists what it needs")
+            : nil
+        return missing ?? block ?? clash ?? o.declaredNote
+            ?? (o.type == "choice" ? choiceNote(o, info)
+                : o.type == "sigmas" ? sigmasNote(o, info)
+                : note(o))
     }
 
     /// The weights, one list numbered through: the LoRAs, a row each --
@@ -272,7 +421,8 @@ struct TuningPanel: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-                .gridCellColumns(2)
+                .frame(maxWidth: Self.weightPartWidth + 360,
+                       alignment: .leading)
         }
     }
 
@@ -288,28 +438,27 @@ struct TuningPanel: View {
         return GridRow {
             Text("Acceleration")
                 .gridColumnAlignment(.trailing)
-            Picker("Acceleration", selection: Binding(
-                get: { current?.id ?? "" },
-                set: { model.setFastLoRA($0.isEmpty ? nil : $0) })) {
-                Text("None").tag("")
-                Divider()
-                ForEach(fast) { f in
-                    Text(f.installed
-                         ? f.name
-                         : String(localized: "\(f.name) — not downloaded"))
-                        .tag(f.id)
-                        .selectionDisabled(!f.installed)
-                }
-            }
-            .labelsHidden()
-            .fixedSize()
+            CapsuleMenu(
+                title: String(localized: "Acceleration"),
+                items: [CapsuleMenu.Item(value: "",
+                                         label: String(localized: "None"),
+                                         divider: true)]
+                    + fast.map { f in
+                        CapsuleMenu.Item(
+                            value: f.id,
+                            label: f.installed ? f.name
+                                : String(localized: "\(f.name) — not downloaded"),
+                            disabled: !f.installed)
+                    },
+                selection: current?.id ?? ""
+            ) { model.setFastLoRA($0.isEmpty ? nil : $0) }
+            .modifier(InfoAfter(
+                title: String(localized: "Acceleration"),
+                note: current.map { f in
+                    String(localized: "\(String(f.steps)) steps, its own shifts")
+                } ?? String(localized: "The model's own steps"),
+                about: String(localized: "A few-step LoRA distilled from the model: picked, it runs at the steps and shifts it was made for. HyperFlow, Pika H3 Flex and TaoMate have switches of their own.")))
             .gridColumnAlignment(.leading)
-            Text(current.map { f in
-                String(localized: "\(String(f.steps)) steps, its own shifts")
-            } ?? String(localized: "The model's own steps"))
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .frame(maxWidth: 340, alignment: .leading)
         }
         .help("A few-step LoRA distilled from the model: picked, it runs at the steps and shifts it was made for. HyperFlow, Pika H3 Flex and TaoMate have switches of their own.")
     }
@@ -332,8 +481,13 @@ struct TuningPanel: View {
     private func loraRow(_ number: Int, _ l: TuningLoRA,
                          _ info: TuningInfo) -> some View {
         let turbo = l.path == info.turboLoRA
+        // "Both · 2nd 0.6": a few-step LoRA's strength in the second.
+        let both = l.secondScale.map {
+            String(localized: "Both · 2nd \(String(format: "%.2g", $0))")
+        } ?? String(localized: "Both")
         let blocked = turbo && (info.tuning.flags["hyperflow"] == true ||
                                 info.tuning.flags["pika_flex"] == true ||
+                                info.tuning.flags["anyflow2"] == true ||
                                 info.tuning.flags["pi_h3"] == true ||
                                 info.tuning.flags["ultraframe"] == true ||
                                 info.tuning.flags["hyperflow_flash"] == true ||
@@ -347,6 +501,8 @@ struct TuningPanel: View {
                                    ? String(localized: "TaoMate runs in its place")
                                    : info.tuning.flags["pika_flex"] == true
                                    ? String(localized: "Pika H3 Flex runs in its place")
+                                   : info.tuning.flags["anyflow2"] == true
+                                   ? String(localized: "AnyFlow 2.0 runs in its place")
                                    : info.tuning.flags["pi_h3"] == true
                                    ? String(localized: "pi-H3 runs in its place")
                                    : info.tuning.flags["ultraframe"] == true
@@ -361,6 +517,26 @@ struct TuningPanel: View {
                 model.setLoRA(l.path, scale: $0)
             }
             .help("Strength")
+            // Of two passes, where it runs.
+            if info.tuning.flags["two_pass"] == true {
+                CapsuleMenu(
+                    title: String(localized: "Pass"),
+                    items: [
+                        CapsuleMenu.Item(
+                            value: "0", label: both),
+                        CapsuleMenu.Item(
+                            value: "1",
+                            label: String(localized: "First pass")),
+                        CapsuleMenu.Item(
+                            value: "2",
+                            label: String(localized: "Second pass")),
+                    ],
+                    selection: String(l.pass ?? 0)
+                ) { model.setLoRA(l.path, pass: Int($0) ?? 0) }
+                .help(l.secondScale == nil
+                      ? String(localized: "The pass this LoRA runs in")
+                      : String(localized: "The pass this LoRA runs in. In both, a few-step LoRA runs at 0.6 of its strength in the second: at full strength a keyframed clip comes out under a grid. Put in the second pass alone, it runs at the strength typed."))
+            }
         }
     }
 
@@ -374,12 +550,7 @@ struct TuningPanel: View {
             onHelp: String(localized: "Runs in place of the model's own (one at a time)"),
             fast: false,
             remove: { model.removeCheckpoint(e.list, c.path) }) {
-            Text(verbatim: e.list == "dits" ? "DiT" : "VAE")
-                .font(.caption.weight(.medium))
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 6)
-                .padding(.vertical, 1)
-                .background(.quaternary, in: Capsule())
+            Self.partBadge(e.list == "dits" ? "DiT" : "VAE")
         }
     }
 
@@ -397,55 +568,45 @@ struct TuningPanel: View {
                 .disabled(d.missing)
                 .help("Steer the clip with this Dial")
                 .gridColumnAlignment(.trailing)
-            if curves {
-                Picker("", selection: Binding(
-                    get: { d.scheduled },
-                    set: { on in
-                        model.setDial(d.path) {
-                            $0.points = on
-                                ? [[0, $0.strength], [1, $0.strength]] : []
-                        }
-                    })) {
-                    Text("Constant").tag(false)
-                    Text("Schedule").tag(true)
-                }
-                .labelsHidden()
-                .pickerStyle(.segmented)
-                .fixedSize()
-                .help("A strength for the whole clip, or a strength that changes over the clip's time")
-            } else {
-                Text("Constant").foregroundStyle(.secondary)
-                    .help("A picture is one frame: a Dial runs at one strength")
+            // As a weight's row: its kind where a strength is, then (-),
+            // its name, (i).
+            HStack(spacing: 10) {
+                Self.partBadge(String(localized: "Dial"))
+                    .frame(width: partWidth, alignment: .leading)
+                weightName(
+                    name: d.name, path: d.path, missing: d.missing,
+                    icon: "dial.medium",
+                    about: [d.about, d.notes].filter { !$0.isEmpty }
+                        .joined(separator: "\n\n"),
+                    removeHelp: String(localized: "Take this Dial off the list"),
+                    remove: { model.removeDial(d.path) })
             }
-            HStack(spacing: 6) {
-                Image(systemName: "dial.medium")
-                    .foregroundStyle(.secondary)
-                Text(verbatim: d.name)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .foregroundStyle(d.missing ? .secondary : .primary)
-                    .strikethrough(d.missing)
-                    .help(d.missing ? String(localized: "File not found: \(d.path)")
-                          : [d.about, d.notes].filter { !$0.isEmpty }
-                              .joined(separator: "\n\n"))
-                if d.missing {
-                    Text("Not found")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.red)
-                }
-                Spacer(minLength: 0)
-                Button {
-                    model.removeDial(d.path)
-                } label: {
-                    Image(systemName: "minus.circle")
-                }
-                .buttonStyle(.borderless)
-                .help("Take this Dial off the list")
-            }
+            .gridColumnAlignment(.leading)
         }
         GridRow {
             Color.clear.gridCellUnsizedAxes([.horizontal, .vertical])
-            Group {
+            VStack(alignment: .leading, spacing: 4) {
+                if curves {
+                    Picker("", selection: Binding(
+                        get: { d.scheduled },
+                        set: { on in
+                            model.setDial(d.path) {
+                                $0.points = on
+                                    ? [[0, $0.strength], [1, $0.strength]]
+                                    : []
+                            }
+                        })) {
+                        Text("Constant").tag(false)
+                        Text("Schedule").tag(true)
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
+                    .fixedSize()
+                    .help("A strength for the whole clip, or a strength that changes over the clip's time")
+                } else {
+                    Text("Constant").foregroundStyle(.secondary)
+                        .help("A picture is one frame: a Dial runs at one strength")
+                }
                 if d.scheduled {
                     DialCurveEditor(points: d.points, negative: d.negative,
                                     positive: d.positive) { pts in
@@ -476,10 +637,10 @@ struct TuningPanel: View {
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                     }
+                    .disabled(!d.on || d.missing)
                 }
             }
-            .disabled(!d.on || d.missing)
-            .gridCellColumns(2)
+            .frame(maxWidth: Self.weightPartWidth + 360, alignment: .leading)
         }
     }
 
@@ -501,45 +662,95 @@ struct TuningPanel: View {
                 Text(verbatim: String(number)).monospacedDigit()
             }
             .gridColumnAlignment(.trailing)
-            part()
-                .gridColumnAlignment(.leading)
-            HStack(spacing: 6) {
-                if fast {
-                    Image(systemName: "hare")
-                        .foregroundStyle(.secondary)
-                        .help("The model's few-step LoRA: turned on or off, the steps are its preset's")
-                }
-                Text(verbatim: name)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .foregroundStyle(missing ? .secondary : .primary)
-                    .strikethrough(missing)
-                    .help(missing
-                          ? String(localized: "File not found: \(path)")
-                          : path)
-                // Its file moved or deleted: said on the row, not only in
-                // its tooltip; Start leaves it out and says so. Kept on
-                // as it was, it runs again once the file is back; (-)
-                // takes it off the list.
-                if missing {
-                    Text("Not found")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.red)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 1)
-                        .background(Color.red.opacity(0.14), in: Capsule())
-                        .fixedSize()
-                        .help(String(localized: "File not found: \(path)"))
-                }
-                Spacer(minLength: 0)
-                Button(action: remove) {
-                    Image(systemName: "minus.circle")
-                }
-                .buttonStyle(.borderless)
-                .help("Remove from the list")
+            // Its strength (or part) as wide on every row, then (-),
+            // the few-step LoRA's hare (its room kept on every row), its
+            // name and (i): every row's (-) and name in one line down.
+            HStack(spacing: 10) {
+                HStack(spacing: 8) { part() }
+                    .frame(width: partWidth, alignment: .leading)
+                weightName(
+                    name: name, path: path, missing: missing,
+                    icon: fast ? "hare" : nil,
+                    iconHelp: String(localized: "The model's few-step LoRA: turned on or off, the steps are its preset's"),
+                    about: fast
+                        ? String(localized: "The model's few-step LoRA: turned on or off, the steps are its preset's")
+                        : "",
+                    removeHelp: String(localized: "Remove from the list"),
+                    remove: remove)
             }
-            .frame(maxWidth: 340, alignment: .leading)
+            .gridColumnAlignment(.leading)
         }
+    }
+
+    /// A weight's strength field (its stepper beside it) -- or a DiT /
+    /// VAE / Dial badge -- as wide on every row.
+    private static let weightPartWidth: CGFloat = 84
+    /// ...and the pass beside it, while a clip is made in two.
+    private var partWidth: CGFloat {
+        Self.weightPartWidth
+            + (model.tuningInfo?.tuning.flags["two_pass"] == true ? 140 : 0)
+    }
+
+    /// A weight's kind where a LoRA's strength is.
+    static func partBadge(_ text: String) -> some View {
+        Text(verbatim: text)
+            .font(.caption.weight(.medium))
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 1)
+            .background(.quaternary, in: Capsule())
+    }
+
+    /// { (-), its icon's room, its name, Not found, (i) }.
+    private func weightName(name: String, path: String, missing: Bool,
+                            icon: String?, iconHelp: String = "",
+                            about: String, removeHelp: String,
+                            remove: @escaping () -> Void) -> some View {
+        HStack(spacing: 6) {
+            Button(action: remove) {
+                Image(systemName: "minus.circle")
+            }
+            .buttonStyle(.borderless)
+            .help(removeHelp)
+            Group {
+                if let icon {
+                    Image(systemName: icon)
+                        .foregroundStyle(.secondary)
+                        .help(iconHelp)
+                } else {
+                    Color.clear
+                }
+            }
+            .frame(width: 16)
+            Text(verbatim: name)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .foregroundStyle(missing ? .secondary : .primary)
+                .strikethrough(missing)
+                .help(missing
+                      ? String(localized: "File not found: \(path)")
+                      : path)
+            // Its file moved or deleted: said on the row, not only in
+            // its tooltip; Start leaves it out and says so. Kept on as it
+            // was, it runs again once the file is back; (-) takes it off
+            // the list.
+            if missing {
+                Text("Not found")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.red)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 1)
+                    .background(Color.red.opacity(0.14), in: Capsule())
+                    .fixedSize()
+                    .help(String(localized: "File not found: \(path)"))
+            }
+            TuneInfoBadge(title: name,
+                      note: missing
+                          ? String(localized: "File not found: \(path)")
+                          : path,
+                      about: about, alarm: missing)
+        }
+        .frame(maxWidth: 360, alignment: .leading)
     }
 
     /// A LoRA's strength, as the number field takes it: negative takes
@@ -558,7 +769,7 @@ struct TuningPanel: View {
         let t = info.tuning
         if let by = info.setBy[o.key], by.hasSuffix("sigmas") {
             let name = label(by)
-            if o.key == "steps" {
+            if o.key == "steps" || o.key == "two_pass_steps" {
                 return String(localized: "Set by \(name): one step a sigma")
             }
             // H3's audio given no sigmas of its own follows the video's
@@ -628,11 +839,21 @@ struct TuningPanel: View {
         case "steps": String(localized: "Steps")
         case "hyperflow": String(localized: "HyperFlow")
         case "pika_flex": String(localized: "Pika H3 Flex")
+        case "anyflow2": String(localized: "AnyFlow 2.0")
         case "pi_h3": String(localized: "pi-H3")
         case "pi_h3_steps": String(localized: "pi-H3 steps")
         case "pi_h3_vae": String(localized: "Decode with the VAE")
         case "ultraframe": String(localized: "DWD UltraFrame")
         case "ultraframe_mode": String(localized: "UltraFrame mode")
+        case "ultraframe_upscaler": String(localized: "Enlarge draft")
+        case "ultraframe_noise": String(localized: "Noise")
+        case "ultraframe_vae": String(localized: "Decode draft with the VAE")
+        case "two_pass": String(localized: "Two Passes")
+        case "two_pass_scale": String(localized: "Draft size")
+        case "two_pass_upscaler": String(localized: "Enlarge draft")
+        case "two_pass_noise": String(localized: "Second pass noise")
+        case "two_pass_steps": String(localized: "Second pass steps")
+        case "two_pass_sigmas": String(localized: "Second pass sigmas")
         case "hyperflow_flash": String(localized: "HyperFlow H3 Flash")
         case "hyperflow_flash_steps": String(localized: "Flash steps")
         case "taomate": String(localized: "TaoMate")
@@ -719,11 +940,21 @@ struct TuningPanel: View {
         case "steps": String(localized: "Denoising steps")
         case "hyperflow": String(localized: "8-step flow-map adapter; each step ~9% slower")
         case "pika_flex": String(localized: "Pika Labs' 6-step adapter, on its own schedule")
+        case "anyflow2": String(localized: "NVIDIA's 4-step adapter, on its own schedule")
         case "pi_h3": String(localized: "pi-Flow's 2- or 4-step adapter, over the pruned DiT")
         case "pi_h3_steps": String(localized: "Four, or two for a draft")
         case "pi_h3_vae": String(localized: "Off: DWD, its pixel head makes the frames (recommended)")
         case "ultraframe": String(localized: "A draft, enlarged, then refined at the size; no VAE decoder")
         case "ultraframe_mode": String(localized: "Fast 2 + 1 steps, Cinema 3 + 1, Draft 1 + 1")
+        case "ultraframe_upscaler": String(localized: "Its latent, or its frames by a pixel upscaler")
+        case "ultraframe_noise": String(localized: "Lower keeps more of the enlarged draft")
+        case "ultraframe_vae": String(localized: "Crisper, more contrast, some colour fringes")
+        case "two_pass": String(localized: "A smaller draft, enlarged, then refined at the size")
+        case "two_pass_scale": String(localized: "Of the clip's width and height")
+        case "two_pass_upscaler": String(localized: "Its latent, or its frames by a pixel upscaler")
+        case "two_pass_noise": String(localized: "Lower keeps more of the enlarged draft")
+        case "two_pass_steps": String(localized: "From that noise down to 0")
+        case "two_pass_sigmas": String(localized: "Each step's noise, in place of the two above")
         case "hyperflow_flash": String(localized: "Video Rebirth's compressed few-step DiT")
         case "hyperflow_flash_steps": String(localized: "Six, four for speed, eight for quality")
         case "taomate": String(localized: "3-step streaming method; its cache on disk")
@@ -770,17 +1001,27 @@ struct TuningPanel: View {
         case "pi_h3": String(localized: "Lakonik's pi-H3: pi-Flow v2 distillations of MiniMax H3 FL2VA into four or two steps, for a clip from words, a first frame, a last frame or both, with its soundtrack. Each is an adapter trained on Comfy-Org's PRUNED FL2VA DiT, which runs in place of FL2VA's own (21 GB at int8; its text encoder and VAEs are FL2VA's). Its steps, its grid and its shifts are its own; it takes a LoRA slot in place of the Turbo LoRA, and HyperFlow, Pika H3 Flex, TaoMate, VDN and MotionCache are off with it. Split with a paired Mac where both Macs' vpipe does it. No Favor preset turns it on.")
         case "ultraframe": String(localized: "Relic Studios' DWD UltraFrame: an adapter of MiniMax H3 Ref2VA that makes a clip in two stages -- a draft at about half the size on the first steps of its grid, its latent enlarged by Alissonerdx's LMS latent upscaler, then refined at the size asked on the rest, its soundtrack carried and denoised again -- the last step's features decoded straight to frames by its pixel head, no VAE decoder. The release's recipe is 768 × 1344 to 1440 × 2560. From words or references. It runs on Comfy-Org's PRUNED Ref2VA DiT (21 GB at int8; its text encoder and VAEs are Ref2VA's); its steps, grid and shifts are its own; it takes a LoRA slot in place of the Turbo LoRA, and HyperFlow, Pika H3 Flex, TaoMate, VDN and MotionCache are off with it. Not for a clip continued, never split with a paired Mac; past 768P no refiner runs after it. On an M5, Fast's int8 Per Token tier runs its int8 base as stored. The adapter is under the AGPL-3.0. No Favor preset turns it on.")
         case "ultraframe_mode": String(localized: "The release's three modes: Fast (two draft steps and one refine, the default), Cinema (three and one) and Draft (one and one).")
+        case "ultraframe_upscaler": String(localized: "What enlarges UltraFrame's draft before it is refined. Latent, the release's way, enlarges its latent: the fastest. A pixel upscaler enlarges its FRAMES instead -- decoded by the adapter's pixel head, restored by the upscaler as Settings › Upscaling has it run, encoded back to a latent by MiniMax H3's VAE -- so the refine starts from a cleaner, sharper clip and keeps the draft's lettering, faces and layout. RelayVSR reads neighbouring frames together; Kandinsky and 4x-UltraSharp restore each frame by itself, the refine evening out what changes from frame to frame. Upscaling and encoding take time and memory of their own.")
+        case "ultraframe_noise": String(localized: "How much noise the enlarged draft is given before the refine, from 0.2 to 0.95. Higher lets the refine redraw more: steadier from frame to frame, further from the draft. Lower keeps more of what the upscaler drew, the draft's mistakes and any flicker too. The default is the mode's own (0.72 for Fast), the level the adapter was trained at.")
+        case "ultraframe_vae": String(localized: "With a pixel upscaler: the draft's frames made by MiniMax H3's VAE instead of the adapter's pixel head. Crisper, with more contrast; it also brings colour fringes and a woven texture that the upscaler sharpens. Off, the pixel head's frames are softer, their colours and lettering cleaner.")
         case "pi_h3_steps": String(localized: "Four steps, or two -- each its own adapter, a download of its own. The release finds four the better clip; two is a quick draft.")
         case "pi_h3_vae": String(localized: "Off -- the release's recommendation -- pi-H3's DWD adapter runs (Decoding Without a Decoder): at the last step the DiT's features become the frames through the adapter's own pixel head, and the video VAE is never loaded, a lighter decode (3.1 GB against 5.8 at 832 × 480 × 73); a clip past 768P is then made at its size in one pass (there is no latent to regenerate) and keeps no latents. On, its VAE-decoded adapter runs and the clip is decoded as usual.")
         case "hyperflow_flash": String(localized: "Video Rebirth's HyperFlow H3 Flash: MiniMax H3 compressed to a 14B DiT -- three blocks left out, low-rank projections, int8 -- and distilled to 4, 6 or 8 steps, each step conditioned on where it lands. Its own DiT (a 16 GB download), the Turbo LoRA off; less than half the memory of the released model. Split with a paired Mac where both Macs' vpipe does it; past 768P made in one pass.")
         case "hyperflow_flash_steps": String(localized: "Its three grids: six (the release's default), four for speed, eight for quality.")
         case "pika_flex": String(localized: "Pika Labs' six-step post-training of MiniMax H3, an adapter for each partition (FL2VA's and Ref2VA's). Its manifest states how it must be sampled: its own grid of six steps at shifts 12 and 3, the clip's estimate put back at the next step's noise with fresh noise each step, which a plain six-step run is not. The steps and shifts are its own; it takes a LoRA slot in place of the Turbo LoRA, and HyperFlow, TaoMate and MotionCache are off with it. A clip that opens or ends on a picture shows that picture to the prompt encoder too, as Pika's release does. Made for 480p and 768p, 5 to 15 seconds; no Favor preset turns it on.")
+        case "anyflow2": String(localized: "NVIDIA's AnyFlow 2.0 four-step distillation of MiniMax H3, an adapter for each partition (FL2VA's and Ref2VA's). Besides its LoRA it reshapes the model's output by where each step starts and lands, and its inference.yml states its own grid of four steps at shifts 12 and 3. The steps and shifts are its own; it takes a LoRA slot in place of the Turbo LoRA, and HyperFlow, Pika H3 Flex, TaoMate, MotionCache and VDN are off with it. Trained at 768 × 1344 and 124 frames; no Favor preset turns it on.")
         case "taomate": String(localized: "TaoMate-H3's streaming method, not a LoRA: the base model writes the soundtrack, then its adapter writes the video in chunks, 3 steps each, against a cache of the chunks before. It takes a LoRA slot in place of the Turbo LoRA. Words to a clip only, made in whole 5-second requests. That cache is kept on disk (in 8 bits with int8 GEMM) and read back a block at a time. An alternative to the Turbo LoRA: no Favor preset turns it on.")
         case "taomate_lora": String(localized: "TaoMate-H3's adapter run as an ordinary LoRA: 3 steps over the whole clip, at the shifts TaoMate's own schedule uses (video 12, audio 3). No soundtrack pass by the base model, no chunks and no cache, so no disk traffic, and a clip may open on a picture. Not the method the adapter was trained for: judge its results by eye.")
         case "vdn": String(localized: "VideoDeltaNet: a windowed softmax over nearby frames plus a linear recurrence over the rest, a second checkpoint beside the model. Its advantage grows with the clip's length and size; it replaces Sol-Attn.")
         case "vdn_range": String(localized: "How far VDN's softmax half reaches: the query's chunk of 5 latent frames (about 0.7 s of video) and this many chunks either side; the linear half carries every frame beyond. Wider is more of the original attention, more exact and slower; a window over the whole clip turns the linear half off. Narrower hands more to the linear half. The branch was trained at 1, so another value is outside its training: judge the results by eye.")
         case "sol_attn": String(localized: "Training-free sparse attention: key blocks a cheap proxy scores low are folded in as their centroid. Saves about a quarter to a third of the denoise on a long clip.")
         case "sol_tau": String(localized: "In standard deviations of the routing score's spread. 1.0 is the published setting.")
+        case "two_pass": String(localized: "The clip made twice over by the model itself, as a ComfyUI graph with two samplers makes it: first a smaller draft, with the steps, schedule and LoRAs set on this panel; then the draft enlarged and refined at the clip's size, starting part way down from noise, so its composition and motion stay and its detail is drawn anew. The sound goes through both passes. Each LoRA can run in both passes, or in one: a few-step Turbo LoRA in the second alone, say. Keyframes, pinned pictures and references hold in both. Not for a clip continued or following a control clip; a paired Mac does not split it.")
+        case "two_pass_scale": String(localized: "The draft's width and height, as a share of the clip's, from 0.4 to 1. Smaller is quicker, and leaves more for the second pass to draw.")
+        case "two_pass_upscaler": String(localized: "What enlarges the draft before the second pass. Latent enlarges its latent: the fastest. Pixel decodes its frames, enlarges each with the upscaler picked, and encodes them back: steadier and closer to the draft, slower.")
+        case "two_pass_noise": String(localized: "How much noise the enlarged draft is given before the second pass, from 0.05 to 1. Higher redraws more; lower keeps more of the draft, its mistakes too. About 0.6 is usual.")
+        case "two_pass_steps": String(localized: "The second pass's steps, from its noise down to 0. Three or four are usual, with a few-step LoRA in it.")
+        case "two_pass_sigmas": String(localized: "The second pass's schedule AS RUN: the noise level each of its steps starts from, as ComfyUI's SIGMAS list -- 0.636, 0.498, 0.1579, 0 -- pasted as it is. It starts at 1 or below, at the noise the draft is given, and ends at 0; it sets the second pass's noise and steps. Empty: those two.")
         case "sigmas", "video_sigmas", "audio_sigmas": String(localized: "The schedule AS RUN: the noise level each step starts from, from at most 1 falling to 0, as ComfyUI's SIGMAS list -- paste one as it is, brackets and all. It replaces the schedule the steps and the shift make, so the shift is unused, and it sets the steps: one a sigma, the final 0 aside (added when it is not written). Empty: the model's own schedule. MiniMax H3 takes the video's and the audio's apart; given only the video's, the audio's follow them through the two shifts, as ComfyUI maps them. Given both, give them as many sigmas. Under TaoMate's method neither is read. A few-step or turbo model was distilled on its own schedule: another is an experiment, judged by eye.")
         case "sampler": String(localized: "The integrator: how the model's prediction at each step moves the picture or clip toward the next. The Model's Own runs Euler, or the step a few-step adapter was distilled with (Pika H3 Flex's re-noising). Euler is first order. Heun and DPM++ SDE take two forwards a step: about twice the time. DPM++ 2M and Res Multistep are second order off the step before, one forward a step. LCM (Re-noising) takes the clean estimate at each step and adds fresh noise to the next: made for few-step and turbo models, softer on others. A turbo model was distilled with Euler, so another sampler there is an experiment: judge it by eye. MiniMax H3 runs Euler, LCM and Res Multistep; under HyperFlow or HyperFlow H3 Flash only Euler, and pi-H3 and TaoMate step by their own. Res Multistep wants many steps: at a few-step LoRA's 4 a clip breaks up into blocks.")
         case "sol_threshold": String(localized: "How Sol-Attn estimates the spread of a block's routing scores, which its threshold counts in. Diagonal reads the key blocks' variance channel by channel, as Sol has run in Valtz until now. Exact reads their full covariance, as the published Sol-Attn does (Open-H3-Regenerate-2K's own refine runs it): about 5-10% less error at the same share of blocks kept. The two keep different shares at one threshold, so a threshold chosen for one does not carry over to the other.")
@@ -823,9 +1064,14 @@ struct TuningPanel: View {
             ? String(key.dropFirst("regenerate_".count)) : key
     }
 
+    /// Two Passes' upscalers go by UltraFrame's words.
+    static func shared(_ key: String) -> String {
+        key == "two_pass_upscaler" ? "ultraframe_upscaler" : own(key)
+    }
+
     /// What a choice's value goes by, and the note beside it chosen.
     static func choiceLabel(_ key: String, _ value: String) -> String {
-        switch (own(key), value) {
+        switch (shared(key), value) {
         case ("i8_gemm_tier", "accurate"): String(localized: "Accurate")
         case ("i8_gemm_tier", "fast"): String(localized: "Fast")
         case ("i8_gemm_tier", "token"): String(localized: "Per Token")
@@ -840,6 +1086,11 @@ struct TuningPanel: View {
         case ("ultraframe_mode", "fast"): String(localized: "Fast")
         case ("ultraframe_mode", "cinema"): String(localized: "Cinema")
         case ("ultraframe_mode", "draft"): String(localized: "Draft")
+        case ("ultraframe_upscaler", "latent"): String(localized: "Latent")
+        case ("ultraframe_upscaler", "relayvsr"): String(localized: "RelayVSR 4×")
+        case ("ultraframe_upscaler", "relayvsr-x2"): String(localized: "RelayVSR 2×")
+        case ("ultraframe_upscaler", "kandinsky"): String(localized: "Kandinsky")
+        case ("ultraframe_upscaler", "ultrasharp"): String(localized: "4×-UltraSharp")
         case ("pi_h3_steps", "2"): String(localized: "2 Steps")
         case ("hyperflow_flash_steps", "4"): String(localized: "4 Steps")
         case ("hyperflow_flash_steps", "6"): String(localized: "6 Steps")
@@ -872,12 +1123,27 @@ struct TuningPanel: View {
         case ("read_at", "source"): String(localized: "Its Own Size")
         case ("model_scale", "x4"): String(localized: "4x, Fitted Down")
         case ("model_scale", "x2"): String(localized: "The 2x Model")
+        case ("lm_weights", "auto"): String(localized: "Auto")
+        case ("lm_weights", "bits4"): String(localized: "4-bit")
+        case ("lm_weights", "bits8"): String(localized: "8-bit")
+        case ("lm_weights", "bf16"): String(localized: "bf16")
+        case ("language", "auto"): String(localized: "Auto")
+        case ("language", "en"): String(localized: "English")
+        case ("language", "zh"): String(localized: "Chinese")
+        case ("language", "ja"): String(localized: "Japanese")
+        case ("language", "ko"): String(localized: "Korean")
+        case ("language", "es"): String(localized: "Spanish")
+        case ("language", "fr"): String(localized: "French")
+        case ("language", "de"): String(localized: "German")
+        case ("language", "it"): String(localized: "Italian")
+        case ("language", "pt"): String(localized: "Portuguese")
+        case ("language", "ru"): String(localized: "Russian")
         default: value
         }
     }
 
     static func choiceNote(_ key: String, _ value: String) -> String {
-        switch (own(key), value) {
+        switch (shared(key), value) {
         case ("i8_gemm_tier", "accurate"):
             String(localized: "Groups of 64 on both sides: the closest to bf16")
         case ("i8_gemm_tier", "fast"):
@@ -894,6 +1160,18 @@ struct TuningPanel: View {
             String(localized: "Rotated, a scale a row and a token: the GPU's Per Token")
         case ("ane_int8_tier", "token_plain"):
             String(localized: "Not rotated: the same speed, less exact")
+        case ("ultraframe_upscaler", "latent") where key == "two_pass_upscaler":
+            String(localized: "Its latent, by H3's latent upscaler: the fastest")
+        case ("ultraframe_upscaler", "latent"):
+            String(localized: "The LMS latent upscaler, the release's: the fastest")
+        case ("ultraframe_upscaler", "relayvsr"):
+            String(localized: "Its frames, four times, fitted down: the sharpest of RelayVSR's")
+        case ("ultraframe_upscaler", "relayvsr-x2"):
+            String(localized: "Its frames, twice: quicker, softer")
+        case ("ultraframe_upscaler", "kandinsky"):
+            String(localized: "Each frame by itself: the most detail, the slowest")
+        case ("ultraframe_upscaler", "ultrasharp"):
+            String(localized: "Each frame by itself, an ESRGAN: crisp edges and texture")
         case ("sol_threshold", "diag"):
             String(localized: "The blocks' variance, channel by channel")
         case ("sampler", "auto"):
@@ -957,6 +1235,10 @@ struct TuningPanel: View {
         case "no-adapter": String(localized: "This model has no few-step adapter")
         case "needs-matrix-cores": String(localized: "Needs an M5 or later")
         case "not-for-model": String(localized: "Not available for this model")
+        case "needs-pixel-upscaler": String(localized: "With Pixel picked above")
+        case "needs-engine": String(localized: "Needs a newer engine: update Valtz")
+        case "continues": String(localized: "Not for a clip continued")
+        case "controlled": String(localized: "Not beside a control clip")
         case "own-schedule": String(localized: "This model sets its own schedule")
         default: String(localized: "Not available")
         }
@@ -965,7 +1247,7 @@ struct TuningPanel: View {
 
 /// How the panel groups the options.
 private enum TuningGroup: CaseIterable, Identifiable {
-    case steps, weights, attention, compute, schedule
+    case steps, twoPass, weights, attention, compute, schedule
     // A clip past 768P regenerated (DESIGN §4q): the refine's own
     // options, the model's refiner's.
     case regenerate
@@ -978,6 +1260,7 @@ private enum TuningGroup: CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .steps: String(localized: "Steps")
+        case .twoPass: String(localized: "Two passes")
         case .weights: String(localized: "LoRAs and checkpoints")
         case .attention: String(localized: "Attention")
         case .compute: String(localized: "Compute")
@@ -1001,10 +1284,14 @@ private enum TuningGroup: CaseIterable, Identifiable {
     static func of(_ key: String) -> TuningGroup {
         if key.hasPrefix("regenerate_") { return .regenerate }
         if key == "preview" { return .preview }
+        if key.hasPrefix("two_pass") { return .twoPass }
         return switch key {
-        case "steps", "hyperflow", "pika_flex", "pi_h3", "pi_h3_steps",
+        case "steps", "hyperflow", "pika_flex", "anyflow2", "pi_h3",
+             "pi_h3_steps",
              "pi_h3_vae", "hyperflow_flash", "hyperflow_flash_steps",
-             "ultraframe", "ultraframe_mode", "taomate", "taomate_lora":
+             "ultraframe", "ultraframe_mode", "ultraframe_upscaler",
+             "ultraframe_vae", "ultraframe_noise", "taomate",
+             "taomate_lora":
             .steps
         case "loras", "dits", "vaes", "dials": .weights
         case "vdn", "vdn_range", "sol_attn", "sol_threshold", "sol_tau",
@@ -1038,10 +1325,10 @@ struct TuningNumberField: View {
         HStack(spacing: 4) {
             TextField(TuningPanel.label(option.key), text: $text)
                 .labelsHidden()
-                .textFieldStyle(.roundedBorder)
                 .multilineTextAlignment(.trailing)
                 .font(.callout.monospacedDigit())
-                .frame(width: option.schedule ? 128 : 56)
+                .frame(width: option.schedule ? 112 : 40)
+                .capsuleField(focused: focused)
                 .focused($focused)
                 .onSubmit(take)
                 // ↑ / ↓ step it, as the arrows beside it do.
@@ -1236,9 +1523,9 @@ struct TuningSigmasField: View {
         TextField(TuningPanel.label(option.key), text: $typed,
                   prompt: Text("Model's own"))
             .labelsHidden()
-            .textFieldStyle(.roundedBorder)
             .font(.callout.monospacedDigit())
-            .frame(width: 260)
+            .frame(width: 240)
+            .capsuleField(focused: focused, wrong: wrong)
             .focused($focused)
             .onSubmit(take)
             .overlay(alignment: .trailing) {
@@ -1273,7 +1560,9 @@ struct TuningSigmasField: View {
             commit("")
             return
         }
-        if let p = Self.problem(trimmed) {
+        // A second pass starts where its noise does, at most 1.
+        if let p = Self.problem(
+            trimmed, fromOne: option.key != "two_pass_sigmas") {
             why = p
             wrong = true
             return
@@ -1285,18 +1574,21 @@ struct TuningSigmasField: View {
     /// The sigmas -- nil when not a schedule. As the core reads them
     /// (models/tuning.cc sigmas_of).
     static func parse(_ text: String) -> [Double]? {
-        problem(text) == nil ? numbers(text) : nil
+        problem(text, fromOne: false) == nil ? numbers(text) : nil
     }
 
     /// Why the text is not a schedule, in words; nil when it is one.
-    static func problem(_ text: String) -> String? {
+    static func problem(_ text: String, fromOne: Bool = true) -> String? {
         guard let s = numbers(text) else {
             return String(localized: "Not a schedule: only numbers, between commas or spaces")
         }
         guard s.count >= 2 else {
             return String(localized: "Not a schedule: at least a 1 and a 0")
         }
-        if s[0] != 1 {
+        if !fromOne, s[0] > 1 {
+            return String(localized: "Not a schedule: no sigma is above 1")
+        }
+        if fromOne, s[0] != 1 {
             let at = String(s[0])
             return String(localized: "It starts at \(at): a picture or clip starts from noise, so the list starts at 1")
         }

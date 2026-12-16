@@ -563,6 +563,10 @@ Controller::split_plan_(const project::Recipe& r, const engine::ModelRef& ref,
   if (pi && std::ranges::find(families, "h3-pi") == families.end()) {
     return no(msg::kSplitPiH3);
   }
+  // Two passes: a draft and a refine over one DiT, made whole.
+  if (jget(t, "two_pass", false)) {
+    return no(msg::kSplitTwoPass);
+  }
   // DWD UltraFrame: two generate-video stages over one DiT (a draft, its
   // latent enlarged, a refine) -- vpipe splits neither rank of it.
   if (jget(t, "ultraframe", false)) {
@@ -572,6 +576,10 @@ Controller::split_plan_(const project::Recipe& r, const engine::ModelRef& ref,
   if (r.params.contains("controlnet")) {
     return no(msg::kSplitControl);
   }
+  // Pictures pinned, a soundtrack held: a rank runs them as a whole clip
+  // does, where both Macs' vpipe does (the member's checked below).
+  const bool pinned = r.params.contains("pins") ||
+                      jget(r.params, "audio_held", false);
   // Custom's Sigmas (a picture's scheduler-select `sigmas`, H3's video
   // and audio sigmas, the 2K refine's own tuning too): a vpipe without
   // sigmas-as-run/1 takes the keys as no error and runs another grid --
@@ -642,6 +650,9 @@ Controller::split_plan_(const project::Recipe& r, const engine::ModelRef& ref,
   if (taomate_lora &&
       !in_list(jget(self, "split_families", Json()), "h3-taomate-lora")) {
     return no(msg::kSplitTaomateLora);
+  }
+  if (pinned && !jget(self, "pins", false)) {
+    return no(msg::kSplitPins);
   }
   if (pi && !in_list(jget(self, "split_families", Json()), "h3-pi")) {
     return no(msg::kSplitPiH3);

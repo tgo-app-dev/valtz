@@ -59,6 +59,25 @@ struct MarkdownRun: Equatable {
 }
 
 enum PromptMarkdown {
+    /// The words as they read: every span's markers left out (a
+    /// timeline block's label).
+    nonisolated static func plain(_ s: String) -> String {
+        let ns = s as NSString
+        let runs = runs(in: ns)
+        guard !runs.isEmpty else { return s }
+        var drop = IndexSet()
+        for r in runs {
+            for m in r.markers { drop.insert(integersIn: m.location
+                                                 ..< NSMaxRange(m)) }
+        }
+        var out: [unichar] = []
+        out.reserveCapacity(ns.length)
+        for i in 0..<ns.length where !drop.contains(i) {
+            out.append(ns.character(at: i))
+        }
+        return String(utf16CodeUnits: out, count: out.count)
+    }
+
     /// (pattern, kind, options): the markers are groups 1 and 3, the
     /// content group 2. Code first: nothing is read inside it.
     nonisolated(unsafe) private static let inline: [(NSRegularExpression,

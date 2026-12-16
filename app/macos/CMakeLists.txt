@@ -58,6 +58,22 @@ endif()
 
 set(VALTZ_APP_SOURCES
   Sources/ValtzApp.swift
+  Sources/Snapshot/AppDelegate+Snapshot.swift
+  Sources/Snapshot/FakeDrag.swift
+  Sources/Snapshot/Script+Agent.swift
+  Sources/Snapshot/Script+Assets.swift
+  Sources/Snapshot/Script+Atlas.swift
+  Sources/Snapshot/Script+Layers.swift
+  Sources/Snapshot/Script+Looks.swift
+  Sources/Snapshot/Script+Planner.swift
+  Sources/Snapshot/Script+Prompt.swift
+  Sources/Snapshot/Script+Settings.swift
+  Sources/Snapshot/Script+Setup.swift
+  Sources/Snapshot/Script+Summary.swift
+  Sources/Snapshot/Script+Tasks.swift
+  Sources/Snapshot/Script+Timeline.swift
+  Sources/Snapshot/Script+Windows.swift
+  Sources/Snapshot/ValtzApp+Snapshot.swift
   Sources/Core/CoreService.swift
   Sources/Core/Updater.swift
   Sources/Core/EditorWindows.swift
@@ -70,6 +86,23 @@ set(VALTZ_APP_SOURCES
   Sources/Core/L10n.swift
   Sources/Core/DTO.swift
   Sources/AppModel.swift
+  Sources/Model/AppModel+Adjustments.swift
+  Sources/Model/AppModel+Anonymous.swift
+  Sources/Model/AppModel+Bookmarks.swift
+  Sources/Model/AppModel+Document.swift
+  Sources/Model/AppModel+Events.swift
+  Sources/Model/AppModel+Generation.swift
+  Sources/Model/AppModel+Keyframes.swift
+  Sources/Model/AppModel+Layers.swift
+  Sources/Model/AppModel+Machine.swift
+  Sources/Model/AppModel+Memory.swift
+  Sources/Model/AppModel+Projects.swift
+  Sources/Model/AppModel+References.swift
+  Sources/Model/AppModel+Stage.swift
+  Sources/Model/AppModel+StagedMedia.swift
+  Sources/Model/AppModel+TitleBar.swift
+  Sources/Model/AppModel+Tuning.swift
+  Sources/Model/AppModelTypes.swift
   Sources/Views/RootView.swift
   Sources/Views/CapabilitiesView.swift
   Sources/Views/HelperView.swift
@@ -125,6 +158,7 @@ set(VALTZ_APP_SOURCES
   Sources/Simple/ValueControls.swift
   Sources/Simple/Keyframes.swift
   Sources/Simple/TuningPanel.swift
+  Sources/Simple/TuningRows.swift
   Sources/Simple/TuningHost.swift
   Sources/Simple/Markup.swift
   Sources/Simple/MarkupTextEditor.swift
@@ -139,6 +173,11 @@ set(VALTZ_APP_SOURCES
   Sources/Simple/CodeBlock.swift
   Sources/Simple/GenerationMemory.swift
   Sources/Simple/GenMode.swift
+  Sources/Simple/Planner.swift
+  Sources/Simple/PlanFromPrompt.swift
+  Sources/Simple/PlannerBlockEditor.swift
+  Sources/Simple/PlannerTimeline.swift
+  Sources/Simple/PlannerView.swift
   Sources/Simple/BatchMenu.swift
   Sources/Simple/CodeEditor.swift
   Sources/Simple/DialCurve.swift

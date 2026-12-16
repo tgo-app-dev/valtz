@@ -146,10 +146,12 @@ extension AppModel {
     // MARK: The panels
 
     /// The tray's tiles: each generation the Gen screen made -- being
-    /// made, made, accepted -- until the tray is cleared.
+    /// made, made, accepted -- and its multi-shot plans (DESIGN §4aa),
+    /// until the tray is cleared.
     var trayItems: [AssetDTO] {
         traySort.sorted(assets.filter {
-            $0.inTray && ["image", "video", "audio"].contains($0.kind)
+            $0.inTray && (["image", "video", "audio"].contains($0.kind)
+                          || isPlanAsset($0))
         })
     }
 
@@ -188,13 +190,15 @@ extension AppModel {
     /// The library's: the project's own pictures, clips and sounds as
     /// Edit's Assets lists them -- timelines, stills and the project's
     /// composition (pinned first) among them, a task's asset while it is
-    /// made -- what was accepted from the tray too; no prompt or markup.
+    /// made -- what was accepted from the tray too, multi-shot plans to
+    /// open again; no prompt or markup.
     /// (It left out every composition and what had no version yet: a
     /// project worked in Edit showed fewer here, the timelines its clips
     /// were continued on missing.)
     var libraryItems: [AssetDTO] {
         let media = assets.filter {
-            !$0.isHidden && ["image", "video", "audio"].contains($0.kind)
+            !$0.isHidden && (["image", "video", "audio"].contains($0.kind)
+                             || isPlanAsset($0))
                 && ($0.head > 0 || $0.isComposition
                     || task(of: $0.id) != nil)
         }
@@ -296,6 +300,11 @@ extension AppModel {
         if (clicks ?? e?.clickCount ?? 1) >= 2 && !flags.contains(.command)
             && !flags.contains(.shift) {
             genSelection = [id]
+            // A plan in the tray: its planner (DESIGN §4aa).
+            if let a = asset(id: id), isPlanAsset(a) {
+                openPlan(id)
+                return
+            }
             sendToGenStage(id)
             return
         }
@@ -369,13 +378,13 @@ extension AppModel {
             return
         }
         reloadAssets()
+        // The plan open, or the one a timeline just accepted was made by.
+        planner.reload()
         if let a = asset(id: id) {
             flash(String(localized: "“\(a.name)” is in the Asset Library"))
         }
     }
 
-    /// The tray emptied: what was not accepted is removed, the accepted
-    /// leave it -- they stay in the library.
     /// One tray item dropped (its tile's trash): a scratch result
     /// removed -- refused, said, while something is made from it -- an
     /// accepted one only taken out of the tray.
@@ -387,14 +396,12 @@ extension AppModel {
             flash(r.message, level: .error)
             return
         }
-        withAnimation(Self.motion) {
-            genStage.removeAll { $0 == id }
-            genSelection.remove(id)
-        }
-        reloadAssets()
-        syncGenPlayback()
+        if genSelection.contains(id) { genSelection.remove(id) }
+        afterTrayDrop { $0 == id }
     }
 
+    /// The tray emptied: what was not accepted is removed, the accepted
+    /// leave it -- they stay in the library.
     func clearScratchTray() {
         guard let core, let projectId else { return }
         let gone = Set(trayItems.filter(\.isScratch).map(\.id))
@@ -403,10 +410,20 @@ extension AppModel {
             flash(r.message, level: .error)
             return
         }
-        withAnimation(Self.motion) {
-            genStage.removeAll { gone.contains($0) }
-        }
+        afterTrayDrop { gone.contains($0) }
+    }
+
+    /// What a tray item removed leaves: the list read first, plainly --
+    /// then what went off the stage, animated. The other way round, under
+    /// the stage's animation while a clip or a sound played there, the
+    /// tray kept the tiles and its count until the playback stopped
+    /// (2026-12-11).
+    private func afterTrayDrop(_ gone: (String) -> Bool) {
         reloadAssets()
+        planner.forgetIfGone()
+        if genStage.contains(where: gone) {
+            withAnimation(Self.motion) { genStage.removeAll(where: gone) }
+        }
         syncGenPlayback()
     }
 
@@ -417,7 +434,22 @@ extension AppModel {
     /// composer under it, as in the editor (DESIGN §10a Gen) -- and takes
     /// the tiles dragged there.
     var genStageShown: Bool {
-        !genStage.isEmpty || !runningBatchAssets.isEmpty
+        genPlanPreviewing || !genStage.isEmpty
+            || !runningBatchAssets.isEmpty
+    }
+
+    /// The planner's take on Gen's stage, in place of its items: Gen, the
+    /// Prompt Editor open on the planner, a take previewed.
+    var genPlanPreviewing: Bool {
+        genMode && promptImmersive && isPlanner
+            && genPlanTake.flatMap { asset(id: $0) } != nil
+    }
+
+    /// A take previewed on Gen's stage (nil: none), its players made.
+    func showGenPlanTake(_ id: String?) {
+        guard genPlanTake != id else { return }
+        genPlanTake = id
+        syncGenPlayback()
     }
 
     /// A BATCH being made for the tray: its pictures, while the stage
@@ -438,7 +470,10 @@ extension AppModel {
 
     /// What the Gen stage shows, as the assets they are.
     var genStageAssets: [AssetDTO] {
-        genStage.compactMap { asset(id: $0) }
+        if genPlanPreviewing, let t = genPlanTake.flatMap({ asset(id: $0) }) {
+            return [t]
+        }
+        return genStage.compactMap { asset(id: $0) }
     }
 
     /// Tiles sent to the stage together -- a drag of several, a drop.
@@ -467,6 +502,12 @@ extension AppModel {
     }
 
     func removeFromGenStage(_ id: String) {
+        // The planner's take previewed there: put away, the stage's own
+        // items back.
+        if id == genPlanTake, genPlanPreviewing {
+            showGenPlanTake(nil)
+            return
+        }
         if genMarkupSource == id { endGenMarkup() }
         withAnimation(Self.motion) {
             genStage.removeAll { $0 == id }
@@ -548,6 +589,65 @@ extension AppModel {
             toggleBase(id)
         }
         promptChanged()
+    }
+
+    /// Character Reference: offered while the box makes pictures and the
+    /// stage holds only pictures, two or more, each made.
+    var genOffersCharacterSheet: Bool {
+        let a = genStageAssets
+        return genZoomRoutes && activeModality == .image && !genCompare
+            && a.count >= 2
+            && a.allSatisfy { $0.kind == "image" && $0.head > 0 }
+    }
+
+    /// Character Reference: the box emptied, every picture on the stage
+    /// put in the row as a reference, and words asking for a character
+    /// reference sheet of the one they show -- re-rendered heads and
+    /// full figures from the front, at 45 and at 90 degrees. The size,
+    /// model and settings are left as they are: the person looks it over
+    /// and presses Start.
+    func genCharacterSheet() {
+        guard genOffersCharacterSheet else { return }
+        let pictures = genStageAssets.map(\.id)
+        clearPrompt()
+        let added = addAssetReferences(pictures)
+        guard !added.isEmpty else { return }
+        setPrompt(Self.characterSheetPrompt(pictures: added.count))
+    }
+
+    /// The words of a character reference sheet drawn from `pictures`
+    /// references, named by their places in the row. In English: what
+    /// the models read best.
+    static func characterSheetPrompt(pictures n: Int) -> String {
+        let tags = (0..<n).map { "<valtz_ref_img_\($0)>" }
+        let named = tags.count == 1 ? tags[0]
+            : tags.dropLast().joined(separator: ", ") + " and "
+                + tags.last!
+        return """
+        Create a character reference sheet of the character shown in \
+        \(named). Keep the same person throughout: face, hair, build, \
+        skin, clothing, accessories and colours exactly as in the \
+        references, combining what each of them shows.
+
+        Re-render the character in new, clean views, not copies of the \
+        references, laid out in two rows on a plain light grey background \
+        with even, neutral studio lighting:
+
+        Top row, head and shoulders:
+        1. Straight-on frontal view, facing the camera.
+        2. Three-quarter view, the head turned 45 degrees.
+        3. Side profile, the head turned 90 degrees.
+
+        Bottom row, full body, standing in a relaxed neutral pose, head to \
+        feet in frame:
+        4. Straight-on frontal view.
+        5. Three-quarter view, the body turned 45 degrees.
+        6. Side profile, the body turned 90 degrees.
+
+        Every view at the same scale within its row, aligned, evenly \
+        spaced and not overlapping; consistent proportions and design \
+        between views; sharp detail, no text, no labels, no props.
+        """
     }
 
     /// Use as Reference: the picture at the END of the row, a reference
@@ -1333,6 +1433,10 @@ final class GenPlayback {
     /// Rewinding: the players held past their ends, started as the clock
     /// comes back within them.
     @ObservationIgnored private var waiting: Set<String> = []
+    /// Each player's status watched: one just made takes a seek -- and
+    /// says it landed -- before it can be started (see `start`).
+    @ObservationIgnored private var readiness:
+        [String: NSKeyValueObservation] = [:]
 
     var isEmpty: Bool { players.isEmpty }
 
@@ -1347,6 +1451,7 @@ final class GenPlayback {
             p.pause()
             players[id] = nil
             urls[id] = nil
+            readiness[id] = nil
         }
         for (id, url, _) in items where players[id] == nil {
             urls[id] = url
@@ -1359,9 +1464,15 @@ final class GenPlayback {
                 let d = (try? await asset.load(.duration))?.seconds ?? 0
                 self?.measure(d)
             }
-            if playing { seekAll(time) { [weak self] in self?.restart() } }
-            else { p.seek(to: Self.held(time, p),
-                          toleranceBefore: .zero, toleranceAfter: .zero) }
+            p.seek(to: Self.held(time, p),
+                   toleranceBefore: .zero, toleranceAfter: .zero)
+            // Playing, the others go on until it can play: then all are
+            // started again, in step.
+            readiness[id] = p.observe(\.status, options: [.initial, .new]) {
+                [weak self] p, _ in
+                guard p.status == .readyToPlay else { return }
+                Task { @MainActor [weak self] in self?.joined(id, p) }
+            }
         }
         applyMute()
         if players.isEmpty {
@@ -1371,6 +1482,24 @@ final class GenPlayback {
         } else {
             Task { @MainActor [weak self] in await self?.remeasure() }
         }
+    }
+
+    /// A player can play: it joins the others where the clock is.
+    private func joined(_ id: String, _ p: AVPlayer) {
+        guard players[id] === p, readiness[id] != nil else { return }
+        readiness[id] = nil
+        if playing { seekAll(time) { [weak self] in self?.restart() } }
+    }
+
+    /// `p` started on the host's clock -- false, and nothing done, while
+    /// it is not ready: AVFoundation RAISES there (Objective-C's: it ends
+    /// the app). `joined` starts it once it is.
+    @discardableResult
+    private func start(_ p: AVPlayer, at t: Double, host: CMTime) -> Bool {
+        guard p.status == .readyToPlay else { return false }
+        p.setRate(rate, time: CMTime(seconds: t, preferredTimescale: 600),
+                  atHostTime: host)
+        return true
     }
 
     private func applyMute() {
@@ -1473,6 +1602,9 @@ final class GenPlayback {
     /// All started on one host time, a little ahead: in step.
     private func restart() {
         guard playing else { return }
+        // None can play yet: the clock waits for the first that can.
+        guard players.values.contains(where: { $0.status == .readyToPlay })
+        else { return started = nil }
         let host = CMClockGetTime(CMClockGetHostTimeClock())
         let at = CMTimeAdd(host, CMTime(seconds: 0.08,
                                         preferredTimescale: 1_000_000_000))
@@ -1486,9 +1618,7 @@ final class GenPlayback {
                 if rate < 0 { waiting.insert(id) }
                 continue
             }
-            p.setRate(rate, time: CMTime(seconds: from,
-                                         preferredTimescale: 600),
-                      atHostTime: at)
+            start(p, at: from, host: at)
         }
         started = (at.seconds, from)
         ticker?.invalidate()
@@ -1508,10 +1638,8 @@ final class GenPlayback {
                 let d = p.currentItem?.duration.seconds ?? 0
                 if !(d.isFinite && d > 0) || time < d {
                     waiting.remove(id)
-                    p.setRate(rate, time: CMTime(seconds: time,
-                                                 preferredTimescale: 600),
-                              atHostTime: CMClockGetTime(
-                                  CMClockGetHostTimeClock()))
+                    start(p, at: time,
+                          host: CMClockGetTime(CMClockGetHostTimeClock()))
                 }
             }
             // Back at the start: there it rests, as a player rewound.

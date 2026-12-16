@@ -57,6 +57,14 @@
 //                          are its 6; a clip's keyframes shown to the
 //                          prompt encoder too, as its release does. No
 //                          preset runs it
+//   anyflow2       bool    H3: AnyFlow 2.0, NVlabs' four-step
+//                          distillation of either partition -- its adapter
+//                          in the first LoRA slot, the Turbo LoRA off --
+//                          sampled on the grid its inference.yml states
+//                          (Euler at shifts 12 / 3: vpipe reads it beside
+//                          the file, and folds its curvature heads a step
+//                          at a time), so the steps are its 4. No preset
+//                          runs it
 //   pi_h3          bool    H3 FL2VA: pi-H3, Lakonik's pi-Flow 2- or
 //                          4-step distillation -- its adapter in the first
 //                          slot, the Turbo LoRA off, over the PRUNED DiT
@@ -78,6 +86,35 @@
 //   ultraframe_mode
 //                  choice  "fast" (2 + 1 steps) | "cinema" (3 + 1) |
 //                          "draft" (1 + 1): the release's two-stage mode
+//   ultraframe_upscaler
+//                  choice  what enlarges the draft: "latent" (the LMS
+//                          upscaler, the release's) or a PIXEL upscaler of
+//                          catalog `ultraframe.upscalers` -- "relayvsr" |
+//                          "relayvsr-x2" | "kandinsky" |
+//                          "ultrasharp" -- over the draft's
+//                          frames, encoded back to a latent by H3's VAE
+//   ultraframe_noise
+//                  real    the level the enlarged draft is noised to for
+//                          the refine: the mode's own, which the adapter
+//                          was trained at; lower keeps more of the draft
+//   ultraframe_vae bool    (a pixel upscaler) the draft's frames by H3's
+//                          VAE in place of the adapter's pixel head:
+//                          crisper, with more contrast and some fringes
+//   two_pass       bool    H3 FL2VA / Ref2VA: the clip made in TWO PASSES
+//                          on the model's own DiT, as a ComfyUI graph's
+//                          two samplers: drafted smaller with the steps,
+//                          schedule and LoRAs above, enlarged, then
+//                          refined at the size, its sound carried through
+//                          both; no preset. A LoRA of the list runs in both
+//                          or one: its "pass" (0 both | 1 | 2)
+//   two_pass_scale real    the draft's side, of the clip's (0.4-1)
+//   two_pass_upscaler
+//                  choice  "latent" | ultraframe_upscaler's pixel ones
+//   two_pass_noise real    the noise the second pass starts from
+//   two_pass_steps int     and its steps
+//   two_pass_sigmas
+//                  sigmas  its schedule as run, in place of those two
+//                          ("0.636,0.498,0.1579,0")
 //   hyperflow_flash
 //                  bool    H3 FL2VA / Ref2VA: HyperFlow H3 Flash, Video
 //                          Rebirth's compressed few-step DiT (catalog
@@ -234,6 +271,7 @@ struct TuningContext {
   Json        turbo_config = Json::object();  // its version's shifts
   bool hyperflow_installed = false;  // `hyperflow.lora`
   bool pika_installed = false;       // `pika_flex.lora`
+  bool anyflow2_installed = false;   // `anyflow2.lora`
   // pi-H3 (`pi_h3`): a pruned DiT it runs over (`dits`, the first here)
   // and the adapters here, by their key ("4-dwd", "2-dwd", "4", "2") --
   // each the VERSION of its line in use (1.0, 1.5: Capabilities' pop-up),
@@ -244,6 +282,14 @@ struct TuningContext {
   // DWD UltraFrame (`ultraframe`, Ref2VA's): its adapter, a pruned DiT
   // it runs over (`dits`) and its LMS latent upscaler, all three here.
   bool ultraframe_installed = false;
+  // Its PIXEL upscalers runnable here (`ultraframe.upscalers`' keys whose
+  // model is installed, where the engine hands a draft out as frames).
+  std::set<std::string> ultraframe_upscalers;
+  // TWO PASSES (`two_pass`): the engine carries a clip through a second
+  // pass, and what can enlarge its draft here -- "latent", and the pixel
+  // upscalers' keys.
+  bool two_pass = false;
+  std::set<std::string> two_pass_upscalers;
   bool flash_installed = false;      // `hyperflow_flash.dit`
   bool taomate_installed = false;    // `taomate.lora`
   bool vdn_installed = false;        // `vdn.branch`

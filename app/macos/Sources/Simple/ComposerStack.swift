@@ -128,7 +128,7 @@ struct ComposerStack: View {
                         .padding(.top, timeline
                                  ? TimelineCard.height(rows: model.timelineRows)
                                      - tuck
-                                 : rowHeight + promptHeight - tuck)
+                                 : rowHeight + boxHeight - tuck)
                         .transition(.opacity)
                 }
                 // The prompt slides out to the left as the timeline comes
@@ -166,7 +166,7 @@ struct ComposerStack: View {
             }
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: {
-            let c = max(0, $0 - (timeline ? 0 : promptHeight))
+            let c = max(0, $0 - (timeline ? 0 : boxHeight))
             if !immersive, abs(c - chromeHeight) > 0.5 { chromeHeight = c }
         }
         .onChange(of: model.openPanel) { was, p in
@@ -183,8 +183,10 @@ struct ComposerStack: View {
                 p.flatMap { panelHeights[$0] } ?? 0
             }
             model.panelChanged(to: p, grows: body(p) - body(was),
-                               regrows: max(0, promptFullHeight
-                                               - promptHeight))
+                               regrows: max(0, (planPreview
+                                                ? planFullHeight
+                                                : promptFullHeight)
+                                               - boxHeight))
         }
         // The generation card goes with the prompt.
         .onChange(of: model.timelineOpen) { _, open in
@@ -281,15 +283,44 @@ struct ComposerStack: View {
 
     /// The staged media's row and its hairline, while there are any.
     private var rowHeight: CGFloat {
-        model.promptRowEmpty ? 0 : ReferenceRow.height + 0.5
+        model.promptRowEmpty && !planPreview ? 0 : ReferenceRow.height + 0.5
     }
+
+    /// The shrunk box on the Multi-shot Planner: its row, then the plan's
+    /// timeline to look at, where the words are for every other model.
+    private var planPreview: Bool { !immersive && model.isPlanner }
+
+    /// The words' height, or the plan's preview's: three of its rows
+    /// compact, as the words are three lines.
+    private var boxHeight: CGFloat {
+        planPreview ? min(planFullHeight, model.promptCompact
+                          ? planHeight(rows: 3) : .infinity)
+                    : promptHeight
+    }
+
+    private var planFullHeight: CGFloat {
+        max(planHeight(rows: 3),
+            min(model.planner.timelineHeight + 2 * Self.planPad,
+                promptCap))
+    }
+
+    private func planHeight(rows: CGFloat) -> CGFloat {
+        PlannerTimelineView.rulerHeight
+            + rows * PlannerTimelineView.rowHeight + 2 * Self.planPad
+    }
+
+    private static let planPad: CGFloat = 10
 
     /// The row of staged media over the text, which stays still while the
     /// text scrolls, and the text -- or, the agent's in the editor, its
     /// chat: the conversation, the status row, the input (AgentChat).
     private var promptCard: some View {
         VStack(spacing: 0) {
-            if agentChat {
+            if immersive && model.isPlanner && !agentChat {
+                // The Multi-shot Planner's page (DESIGN §4aa).
+                PlannerView(model: model)
+                    .transition(.opacity)
+            } else if agentChat {
                 AgentChat(model: model)
                     .transition(.opacity)
                 AgentStatusRow(model: model)
@@ -339,7 +370,7 @@ struct ComposerStack: View {
         // its side -- the prompts', or beside the agent's chat its
         // conversations (AgentTabRail).
         .background(alignment: .topLeading) {
-            if immersive && !agentChat {
+            if immersive && !agentChat && !model.isPlanner {
                 GeometryReader { g in
                     PromptTabRail(model: model, height: g.size.height)
                         .offset(x: -PromptTabRail.outset)
@@ -371,6 +402,11 @@ struct ComposerStack: View {
                         }
                     }
                     .transition(.opacity.combined(with: .move(edge: .top)))
+            } else if planPreview {
+                PlanEmptyRow()
+                    .onDrop(of: DroppedMedia.dropTypes,
+                            delegate: PromptRowDrop(
+                                model: model, targeted: $dropTargeted))
             }
             // The attach menu's recorder or camera: a row of its own after
             // the references, which it joins when it has captured.
@@ -388,16 +424,44 @@ struct ComposerStack: View {
                         removal: model.capturedItem != nil
                             ? .identity : .opacity))
             }
-            if !model.promptRowEmpty
+            if !model.promptRowEmpty || planPreview
                 || model.attachCapture != nil {
                 Rectangle()
                     .fill(Color(nsColor: .separatorColor))
                     .frame(height: 0.5)
                     .padding(.horizontal, 14)
             }
-            textArea
+            if planPreview {
+                planBox
+            } else {
+                textArea
+            }
         }
         .frame(maxHeight: immersive ? .infinity : nil, alignment: .top)
+    }
+
+    /// The plan's timeline, and the box's buttons in a column beside it:
+    /// its size and the editor at the top, attach at the foot.
+    private var planBox: some View {
+        HStack(alignment: .top, spacing: 4) {
+            PlanTimelinePreview(model: model)
+                .clipShape(RoundedRectangle(cornerRadius: 6,
+                                            style: .continuous))
+            VStack(spacing: 0) {
+                editorButton
+                if planFullHeight > planHeight(rows: 3) { sizeToggle }
+                Spacer(minLength: 0)
+                AttachMenu(model: model, size: 26)
+                    .frame(width: 26, height: 26)
+            }
+        }
+        .padding(.leading, 14)
+        .padding(.trailing, 12)
+        .padding(.vertical, Self.planPad)
+        .frame(height: boxHeight)
+        .onDrop(of: DroppedMedia.dropTypes,
+                delegate: PromptRowDrop(model: model,
+                                        targeted: $dropTargeted))
     }
 
     /// In the editor with the assistant's suggestion, the card split in
@@ -633,7 +697,8 @@ struct ComposerStack: View {
             }
             // Past two lines, its size and the editor's -- and, with no
             // row of media above, Clear beside them: the top-right corner.
-            // In the editor, the editor's (back) alone.
+            // In the editor, a locked prompt's Duplicate and Edit: its way
+            // back is the toolbar's Shrink Editor.
             .overlay(alignment: .topTrailing) {
                 if immersive || promptLines > 2 {
                     HStack(spacing: 2) {
@@ -642,8 +707,7 @@ struct ComposerStack: View {
                         if immersive && model.activeTabReadOnly {
                             duplicateButton
                         }
-                        // A tab only looked at never goes to the box.
-                        if !model.activeTabDoNotApply { editorButton }
+                        if !immersive { editorButton }
                         if clearInText { clearButton }
                     }
                     .padding(.trailing, 12)
@@ -713,27 +777,24 @@ struct ComposerStack: View {
         .accessibilityLabel(Text("Duplicate and Edit"))
     }
 
-    /// Into the Prompt Editor -- the card grown to the window's height --
-    /// or, in it, back (⇧⌘E).
+    /// Into the Prompt Editor -- the card grown to the window's height
+    /// (⇧⌘E); in it, the toolbar's Shrink Editor is the way back.
     private var editorButton: some View {
         Button {
-            withAnimation(AppModel.motion) { model.toggleImmersivePrompt() }
+            withAnimation(AppModel.motion) { model.enterImmersivePrompt() }
         } label: {
-            Image(systemName: immersive ? "rectangle.compress.vertical"
-                                        : "rectangle.expand.vertical")
+            Image(systemName: "rectangle.expand.vertical")
                 .frame(width: 26, height: 26)
                 .contentShape(Rectangle())
-                .contentTransition(.symbolEffect(.replace))
         }
         .buttonStyle(.borderless)
         // Black (white in the dark), as Attach: always there -- grey
-        // reads as not available. The accent while the editor is open.
-        .foregroundStyle(immersive ? Color.accentColor : .primary)
-        .help(immersive ? "Back to the stage, this prompt in the box (⇧⌘E)"
-                        : "Edit the prompt the window's height, several at once (⇧⌘E)")
+        // reads as not available.
+        .foregroundStyle(.primary)
+        .help("Edit the prompt the window's height, several at once (⇧⌘E)")
         .accessibilityLabel(Text("Prompt Editor"))
         .shortcutHint("⇧⌘E")
-        .tourTarget(immersive ? "prompt.editor.back" : "prompt.editor")
+        .tourTarget("prompt.editor")
     }
 
     private var scrollFade: some View {
@@ -1322,6 +1383,11 @@ struct ComposerStack: View {
         if model.activeModality == .procedural {
             return String(localized: "Procedural · \(model.agentBackendLabel)")
         }
+        // The Multi-shot Planner (DESIGN §4aa): its segments' models are
+        // their own.
+        if model.isPlanner {
+            return String(localized: "Multi-shot Planner")
+        }
         guard model.modalityRuns else {
             return model.activeModality == .audio
                 ? String(localized: "Audio · not available yet")
@@ -1388,6 +1454,12 @@ struct ComposerStack: View {
     /// locale separator gets into it. "mp" is a unit symbol, the same in
     /// every language, so it is not in the String Catalog.
     private var summaryTail: String {
+        // A plan: its segments, its length.
+        if model.isPlanner {
+            guard let d = model.planner.doc else { return "" }
+            return " · " + String(localized: "\(d.segments.count) segments")
+                + " · " + model.planner.timecode(d.length)
+        }
         // A RefMod: how many sources it is made of, as Favor makes it.
         if model.makesRefMod {
             let n = model.promptAttachments.filter {
@@ -2026,9 +2098,9 @@ private struct AdjustValueField: View {
         .padding(.leading, 6)
         .padding(.trailing, 3)
         .padding(.vertical, 2)
-        .background(RoundedRectangle(cornerRadius: 5)
+        .background(Capsule()
             .fill(Color(nsColor: .textBackgroundColor)))
-        .overlay(RoundedRectangle(cornerRadius: 5)
+        .overlay(Capsule()
             .strokeBorder(Color(nsColor: .separatorColor)))
         .onAppear { show(key.display(value)) }
         // It follows the slider and the frame a clip shows, focused or
@@ -2347,14 +2419,22 @@ struct ModelPicker: View {
     /// The model choice, but Add Model… opens Capabilities and leaves
     /// the choice as it was.
     private var choice: Binding<String> {
-        Binding(get: { model.modelChoice },
+        Binding(get: { model.isPlanner ? PlannerModel.modelID
+                                       : model.modelChoice },
                 set: { [model] tag in
                     if tag == Self.addModelTag {
                         // after the menu has closed
                         DispatchQueue.main.async {
                             model.openCapabilities(family: nil)
                         }
+                    } else if tag == PlannerModel.modelID {
+                        // The Multi-shot Planner: the card's rows its own,
+                        // the model field's choice kept beneath it.
+                        withAnimation(AppModel.motion) {
+                            model.plannerOn = true
+                        }
                     } else {
+                        model.plannerOn = false
                         model.modelChoice = tag
                     }
                 })
@@ -2366,6 +2446,7 @@ struct ModelPicker: View {
             // The AppKit pop-up, set to fill the width it is given (as
             // FilledSegments, for the same reason).
             FilledPopUp(items: [("", autoLabel)]
+                            + plannerItems
                             + (options.isEmpty ? [] : [(nil, "")])
                             + options.map { ($0.model, Self.label($0)) }
                             + [(nil, ""),
@@ -2377,6 +2458,9 @@ struct ModelPicker: View {
         } else {
             Picker("Model", selection: choice) {
                 Text(autoLabel).tag("")
+                if model.activeModality == .video {
+                    Text("Multi-shot Planner").tag(PlannerModel.modelID)
+                }
                 if !options.isEmpty { Divider() }
                 ForEach(options, id: \.model) { o in
                     Text(verbatim: Self.label(o)).tag(o.model)
@@ -2387,6 +2471,13 @@ struct ModelPicker: View {
             .labelsHidden()
             .fixedSize()
         }
+    }
+
+    /// The Video card's Multi-shot Planner (DESIGN §4aa), after Auto.
+    private var plannerItems: [(tag: String?, label: String)] {
+        model.activeModality == .video
+            ? [(PlannerModel.modelID,
+                String(localized: "Multi-shot Planner"))] : []
     }
 
     /// "Auto (Krea 2 Turbo)": what Auto would run for the prompt as it
@@ -2453,9 +2544,21 @@ struct GenerationSettingsPopover: View {
     }
 }
 
+/// The plan's shape, size and frame rate on the Multi-shot Planner's page
+/// (DESIGN §4aa): the generation card's own rows, their labels from the
+/// left.
+struct PlanResolutionRows: View {
+    @Bindable var model: AppModel
+    var body: some View {
+        DrawerSettings(model: model, resolutionOnly: true)
+    }
+}
+
 /// The drawer: the settings that do not need to be seen every time.
 private struct DrawerSettings: View {
     @Bindable var model: AppModel
+    /// The plan's resolution alone (PlanResolutionRows).
+    var resolutionOnly = false
     /// In a popover of its own (the Prompt Editor's): Tune's options open
     /// INSIDE it, under Favor between separators, not as a second one.
     var tuneInline = false
@@ -2465,8 +2568,16 @@ private struct DrawerSettings: View {
     @State private var labelWidth: CGFloat = 0
 
     var body: some View {
+        if resolutionOnly {
+            // The size typed beside its presets, or -- the page too
+            // narrow -- under them.
+            ViewThatFits(in: .horizontal) {
+                planGrid(narrow: false)
+                planGrid(narrow: true)
+            }
+            .controlSize(.regular)
         // The Agent tab: its own few rows (DESIGN §9b).
-        if model.activeModality == .agent {
+        } else if model.activeModality == .agent {
             VStack(alignment: .leading, spacing: 12) {
                 AgentSettingsRows(model: model)
             }
@@ -2512,7 +2623,7 @@ private struct DrawerSettings: View {
                 GridRow {
                     Color.clear.gridCellUnsizedAxes([.horizontal, .vertical])
                     Text(model.activeModality == .audio
-                         ? "Audio generation needs YuE2 or MiniMax-Music3 (songs), or Drama 3 or MOSS-TTS (speech): download one in Settings › Capabilities."
+                         ? "Audio generation needs ACE Music, YuE2 or MiniMax-Music3 (songs), MOSS-SoundEffect (sound effects), or Drama 3 or MOSS-TTS (speech): download one in Settings › Capabilities."
                          : "Video generation needs MiniMax H3 FL2VA or Ref2VA: download one in Settings › Capabilities.")
                         .font(.callout)
                         .foregroundStyle(.secondary)
@@ -2520,17 +2631,24 @@ private struct DrawerSettings: View {
                         .gridCellColumns(2)
                 }
             }
-            if model.speaks {
+            if model.isPlanner {
+                plannerRows
+            } else if model.speaks {
                 speechRows
             } else if model.activeModality == .audio {
-                audioRows
+                if model.makesEffect {
+                    effectRows
+                } else {
+                    audioRows
+                }
             } else if !model.makesRefMod {
                 // A RefMod has no size, no length: its sources' own.
                 pictureRows
             }
             // A script of voices (Drama 3) has nothing to favor: no steps,
             // no weights to choose.
-            if !(model.speaks && model.speechSpeakers > 1) {
+            if !(model.speaks && model.speechSpeakers > 1)
+                && !model.isPlanner {
                 GridRow {
                     label("Favor", row: SettingsRow.favor)
                     selector("Favor", Preference.allCases.map { ($0, $0.label) },
@@ -2570,23 +2688,35 @@ private struct DrawerSettings: View {
                         TuningPanel(model: model)
                     }
                     .onAppear { model.watchTuningPresses() }
-                    if model.preference == .custom {
-                        // What Custom is set to; a click opens it again (or
-                        // shuts it, open).
-                        Button {
-                            model.toggleTuning()
-                        } label: {
+                    // What it runs, cut to the width the card's other
+                    // rows give its column: a long Custom summary ("2
+                    // steps · pi-H3 · HyperFlow H3 Flash · Sage · int8
+                    // P·V") had widened the card, and the composer with
+                    // it, out of line with the prompt box (2026-12-14).
+                    Group {
+                        if model.preference == .custom {
+                            // What Custom is set to; a click opens it again
+                            // (or shuts it, open).
+                            Button {
+                                model.toggleTuning()
+                            } label: {
+                                Text(model.preferenceHint)
+                                    .font(.callout)
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                            }
+                            .buttonStyle(.link)
+                            .help("Change the custom settings")
+                        } else {
                             Text(model.preferenceHint)
                                 .font(.callout)
+                                .foregroundStyle(.secondary)
                                 .lineLimit(1)
+                                .truncationMode(.tail)
                         }
-                        .buttonStyle(.link)
-                        .help("Change the custom settings")
-                    } else {
-                        Text(model.preferenceHint)
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .gridCellUnsizedAxes(.horizontal)
                 }
             }
         }
@@ -2599,14 +2729,15 @@ private struct DrawerSettings: View {
             TuningPanel(model: model, embedded: true)
             Divider()
         }
-        // A RefMod is made the same each time: no seed to draw.
-        if !model.makesRefMod {
+        // A RefMod is made the same each time: no seed to draw. A plan's
+        // seeds are its segments'.
+        if !model.makesRefMod && !model.isPlanner {
         Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 12) {
             GridRow {
                 label("Seed", row: SettingsRow.seed)
                 HStack(spacing: 6) {
                     TextField("Random", text: $model.seedText)
-                        .textFieldStyle(.roundedBorder)
+                        .capsuleTextField()
                         .frame(width: 120)
                     Button {
                         model.seedText = String(Int.random(in: 0..<2_147_483_647))
@@ -2622,6 +2753,107 @@ private struct DrawerSettings: View {
         }
         // Custom follows the model Start runs: its family's options.
         .onChange(of: model.runningModel) { _, _ in model.refreshTuning() }
+    }
+
+    /// The Multi-shot Planner's rows (DESIGN §4aa): the plan's shape and
+    /// size, its length as its actions and segments make it (read only),
+    /// its frame rate -- the segments' models are those that make it --
+    /// and Edit, into the plan's page.
+    @ViewBuilder
+    private var plannerRows: some View {
+        let pl = model.planner
+        planSizeRows()
+        GridRow {
+            label("Length", row: SettingsRow.length)
+            Text(verbatim: pl.doc.map {
+                "\(pl.timecode($0.length)) · \($0.length) "
+                    + String(localized: "frames")
+            } ?? String(localized: "Set by the plan"))
+                .font(.callout.monospacedDigit())
+                .foregroundStyle(.secondary)
+                .help("The plan's length: its actions and segments set it")
+                .gridCellColumns(2)
+        }
+        planRateRow
+        GridRow {
+            HStack {
+                Spacer()
+                Button {
+                    model.editPlan()
+                } label: {
+                    Label("Edit", systemImage:
+                            "arrow.up.left.and.arrow.down.right")
+                        .padding(.horizontal, 10)
+                }
+                .buttonStyle(.bordered)
+                .buttonBorderShape(.capsule)
+                .help("Open the plan in the Prompt Editor")
+                Spacer()
+            }
+            .gridCellColumns(3)
+        }
+    }
+
+    @ViewBuilder
+    private func planSizeRows(narrow: Bool = false) -> some View {
+        let pl = model.planner
+        let dim = model.dimensions
+        GridRow {
+            label("Aspect ratio", row: SettingsRow.aspect)
+            aspectRow
+                .gridCellColumns(2)
+        }
+        GridRow {
+            label("Size", row: SettingsRow.size)
+            selector("Size", model.sizeClasses.map {
+                         ($0, $0.label(model.activeModality))
+                     },
+                     tips: model.videoSizeTips,
+                     selection: sizeChoice)
+            if !narrow { SizeField(model: model) }
+        }
+        // The size changed on the card: the plan's.
+        .onChange(of: "\(dim.width)x\(dim.height)") { _, _ in
+            if pl.doc != nil { pl.syncCard() }
+        }
+        if narrow {
+            GridRow {
+                Color.clear.gridCellUnsizedAxes([.horizontal, .vertical])
+                SizeField(model: model)
+            }
+        }
+    }
+
+    private func planGrid(narrow: Bool) -> some View {
+        Grid(alignment: .leading, horizontalSpacing: 14,
+             verticalSpacing: 12) {
+            planSizeRows(narrow: narrow)
+            planRateRow
+        }
+    }
+
+    @ViewBuilder
+    private var planRateRow: some View {
+        let pl = model.planner
+        GridRow {
+            label("Frame rate", row: SettingsRow.length)
+            Picker("Frame rate", selection: Binding(
+                get: { pl.doc.map { [$0.fpsNum, $0.fpsDen] } ?? pl.rate },
+                set: { r in
+                    pl.rate = r
+                    if pl.doc != nil {
+                        pl.edit(["op": "set", "fields": ["fps": r]])
+                    }
+                })) {
+                ForEach(PlannerModel.rates, id: \.label) { r in
+                    Text(verbatim: r.label).tag(r.fps)
+                }
+            }
+            .labelsHidden()
+            .fixedSize()
+            .help("The plan's rate: only models that make clips at it are offered for its segments")
+            .gridCellColumns(2)
+        }
     }
 
     /// A picture's or a clip's rows: its shape and size, a clip's length.
@@ -2846,6 +3078,31 @@ private struct DrawerSettings: View {
         }
     }
 
+    /// A sound effect's row (MOSS-SoundEffect): how long it runs -- as
+    /// long as asked, no song's score or lyrics.
+    @ViewBuilder
+    private var effectRows: some View {
+        let auto = Int(model.effectDefaultSeconds.rounded())
+        GridRow {
+            label("Length", row: SettingsRow.songLength)
+            selector("Length",
+                     [(0, String(localized: "Auto"))]
+                        + model.effectLengths.map {
+                            ($0, String(localized: "\($0) s"))
+                        },
+                     tips: [String(localized: "Its own length: \(String(auto)) seconds")]
+                        + model.effectLengths.map {
+                            String(localized: "Exactly \(String($0)) seconds")
+                        },
+                     selection: songLength)
+            Text("The sound runs as long as chosen; the words describe it -- what makes it, where, how it changes")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: 230, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
     /// A song's rows: the score it plans first, how long it may run, and
     /// what it will sing -- the prompt's lyrics, under section headers.
     @ViewBuilder
@@ -2855,8 +3112,8 @@ private struct DrawerSettings: View {
         if model.songPlansScore {
             GridRow {
                 label("Score", row: SettingsRow.songPlan)
-                selector("Score", SongPlan.allCases.map { ($0, $0.label) },
-                         tips: SongPlan.allCases.map(\.hint),
+                selector("Score", model.songPlans.map { ($0, $0.label) },
+                         tips: model.songPlans.map(\.hint),
                          selection: optional($model.songPlan))
                 Text(model.songPlan.hint)
                     .font(.callout)
@@ -2956,11 +3213,13 @@ private struct DrawerSettings: View {
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: {
                 if $0 > labelWidth { labelWidth = $0 }
             }
-            .frame(minWidth: labelWidth, alignment: .trailing)
+            .frame(minWidth: labelWidth,
+                   alignment: resolutionOnly ? .leading : .trailing)
             .searchMark(model.searchLevel(row))
             .suggestMark(model.memorySuggests(row))
-            .tourTarget("gen.row.\(row)")
-            .gridColumnAlignment(.trailing)
+            .tourTarget(resolutionOnly ? "plan.row.\(row)"
+                                       : "gen.row.\(row)")
+            .gridColumnAlignment(resolutionOnly ? .leading : .trailing)
     }
 
     /// Shown as chosen, or as a custom size is shaped; choosing one with a
@@ -3044,7 +3303,7 @@ private struct ClipLengthField: View {
 
     var body: some View {
         TextField("Frames or seconds", text: $text)
-            .textFieldStyle(.roundedBorder)
+            .capsuleTextField()
             .font(.callout.monospacedDigit())
             .multilineTextAlignment(.center)
             .frame(width: AppModel.typedFieldWidth)
@@ -3096,7 +3355,7 @@ private struct SizeField: View {
 
     var body: some View {
         TextField("Width × height", text: $text)
-            .textFieldStyle(.roundedBorder)
+            .capsuleTextField()
             .font(.callout.monospacedDigit())
             .multilineTextAlignment(.center)
             .frame(width: AppModel.typedFieldWidth)
@@ -3174,6 +3433,7 @@ struct FilledSegments<T: Hashable>: NSViewRepresentable {
                                    target: context.coordinator,
                                    action: #selector(Coordinator.changed(_:)))
         c.segmentDistribution = segmentWidth == nil ? .fillEqually : .fit
+        capsuleShaped(c)
         c.setContentHuggingPriority(.defaultLow, for: .horizontal)
         // Set before its first measure: a row's width is read from it.
         if let segmentWidth {
@@ -3300,6 +3560,7 @@ struct FilledPopUp: NSViewRepresentable {
     func makeNSView(context: Context) -> NSPopUpButton {
         let b = NSPopUpButton(frame: .zero, pullsDown: false)
         b.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        capsuleShaped(b)
         return b
     }
 

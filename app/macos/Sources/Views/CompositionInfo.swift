@@ -15,7 +15,7 @@ struct InfoNameField: View {
         HStack(alignment: .firstTextBaseline, spacing: 6) {
             if editing {
                 TextField("Name", text: $text)
-                    .textFieldStyle(.roundedBorder)
+                    .capsuleTextField()
                     .font(.system(size: 12, weight: .semibold))
                     .focused($focused)
                     .onSubmit(commit)
@@ -687,7 +687,7 @@ struct FrameSetupPopover: View {
     private func dimension(_ v: Binding<Int>) -> some View {
         HStack(spacing: 4) {
             TextField("", value: v, format: .number.grouping(.never))
-                .textFieldStyle(.roundedBorder)
+                .capsuleTextField()
                 .frame(width: 72)
                 .monospacedDigit()
             Text("pixels").foregroundStyle(.secondary)

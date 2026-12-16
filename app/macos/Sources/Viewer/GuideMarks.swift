@@ -372,9 +372,9 @@ private struct GuideField: View {
             // Under a vertical guide's triangle, centred on it.
             .multilineTextAlignment(ref.horizontal ? .leading : .center)
             .padding(.horizontal, 2)
-            .background(RoundedRectangle(cornerRadius: 3)
+            .background(Capsule()
                 .fill(Color(nsColor: .textBackgroundColor)))
-            .overlay(RoundedRectangle(cornerRadius: 3)
+            .overlay(Capsule()
                 .strokeBorder(Color.accentColor, lineWidth: 1))
             .frame(width: 46)
             .focused($focused)

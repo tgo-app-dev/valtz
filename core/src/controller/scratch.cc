@@ -108,6 +108,9 @@ Controller::unscratch_chain_(project::Project& p, ProjectId pid, AssetId from,
         return ok_status();
       }));
       changed = true;
+      if (is_plan(*a) && a->folder.empty()) {
+        file_plan_(p, id);
+      }
     } else if (!self && !has_tag(*a, kScratchTag)) {
       // The project's already: so is what it was made from.
       continue;
@@ -124,6 +127,16 @@ Controller::unscratch_chain_(project::Project& p, ProjectId pid, AssetId from,
       if (l.source) {
         todo.push_back(*l.source);
       }
+    }
+    // A multi-shot plan's media -- its row, guides, pins; not its takes,
+    // results of their own -- and the plan a timeline was made by.
+    if (is_plan(*a)) {
+      for (const auto& m : plan_media_(p, id)) {
+        todo.push_back(m);
+      }
+    } else if (const auto by = AssetId::parse(
+                   jget<std::string>(a->extra, "plan", ""))) {
+      todo.push_back(*by);
     }
   }
   if (changed) {

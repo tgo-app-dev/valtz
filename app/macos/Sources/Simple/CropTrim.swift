@@ -742,7 +742,7 @@ private struct CropValueField: View {
                 .fixedSize()
             TextField(field.label, text: $text)
                 .labelsHidden()
-                .textFieldStyle(.roundedBorder)
+                .capsuleTextField()
                 .multilineTextAlignment(.trailing)
                 .font(.callout.monospacedDigit())
                 .focused($focused)
@@ -790,7 +790,7 @@ private struct CropClipField: View {
                 .fixedSize()
             TextField(edge.label, text: $text)
                 .labelsHidden()
-                .textFieldStyle(.roundedBorder)
+                .capsuleTextField()
                 .multilineTextAlignment(.trailing)
                 .font(.callout.monospacedDigit())
                 .focused($focused)
@@ -851,9 +851,9 @@ private struct RotateField: View {
         .padding(.leading, 6)
         .padding(.trailing, 3)
         .padding(.vertical, 2)
-        .background(RoundedRectangle(cornerRadius: 5)
+        .background(Capsule()
             .fill(Color(nsColor: .textBackgroundColor)))
-        .overlay(RoundedRectangle(cornerRadius: 5)
+        .overlay(Capsule()
             .strokeBorder(Color(nsColor: .separatorColor)))
         .onAppear { show(CropSpec.displayRotate(value)) }
         // It follows the slider and the frame, focused or not, unless an
@@ -1148,7 +1148,7 @@ private struct MarkTimeField: View {
 
     var body: some View {
         TextField(isIn ? "Mark in" : "Mark out", text: $text)
-            .textFieldStyle(.roundedBorder)
+            .capsuleTextField()
             .font(.callout.monospacedDigit())
             .multilineTextAlignment(.center)
             .frame(width: 102)
@@ -1190,7 +1190,7 @@ private struct StartTimeField: View {
 
     var body: some View {
         TextField("Start", text: $text)
-            .textFieldStyle(.roundedBorder)
+            .capsuleTextField()
             .font(.body.monospacedDigit())
             .multilineTextAlignment(.center)
             .frame(width: 118)
@@ -1291,7 +1291,7 @@ private struct HoldButton<Label: View>: View {
             .padding(.horizontal, 8)
             .padding(.vertical, 3)
             .foregroundStyle(pressed ? Color.white : Color.primary)
-            .background(RoundedRectangle(cornerRadius: 6, style: .continuous)
+            .background(Capsule()
                 .fill(pressed ? AnyShapeStyle(Color.accentColor)
                               : AnyShapeStyle(.quaternary)))
             .opacity(enabled ? 1 : 0.45)

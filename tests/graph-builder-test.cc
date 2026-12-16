@@ -864,6 +864,31 @@ TEST(graph_builder, kandinsky_restores_a_picture_at_2x_or_4x)
     CGContextRelease(ctx);
     CGColorSpaceRelease(cs);
   }
+  // 4x-UltraSharp: the same graph at its one factor, no arithmetic.
+  {
+    JobSpec u = job_for("ultrasharp-4x", kOpUpscaleImage);
+    u.model.dir = "/m/Kim2091/UltraSharp";
+    JobInput in;
+    in.role = "source";
+    in.path = png;
+    in.info.type = media::MediaType::Image;
+    u.inputs.push_back(in);
+    u.params = {{"width", 480}, {"height", 264}, {"seed", 7}};
+    auto g = vp::build_upscale_image(u);
+    REQUIRE_OK(g);
+    const Json* up = find_stage(g->spec, "upscale");
+    REQUIRE(up);
+    CHECK(jget<std::string>(*up, "type", "") == "esrgan-upscale");
+    const Json c = config_of(up);
+    CHECK(jget<std::string>(c, "hf_dir", "") == "/m/Kim2091/UltraSharp");
+    CHECK(jget(c, "tile", 0) == 256 && !c.contains("upscale_factor") &&
+          !c.contains("i8_gemm"));
+    CHECK(jget(config_of(find_stage(g->spec, "fit")), "width", 0) == 480);
+    u.params = {{"width", 1280}, {"height", 704}};
+    g = vp::build_upscale_image(u);
+    REQUIRE_OK(g);
+    CHECK(find_stage(g->spec, "fit") == nullptr);
+  }
   JobSpec job = job_for("kandinsky-image-sr", kOpUpscaleImage);
   job.model.dir = "/m/kandinskylab/Kandinsky-ImageSR-2.0";
   JobInput in;
@@ -2524,6 +2549,97 @@ TEST(graph_builder, minimax_music3_sings_a_description_to_lyrics)
   CHECK(!vp::build_audio(j).ok());
 }
 
+// ACE MUSIC, in the shape of vpipe's ace-music-text-to-music: its
+// description the style, its lyrics the beat or none (an instrumental),
+// its score planned unless off, its own folder's decoder; its family's
+// model-config stage on port 1 only when it has something to say --
+// the language model's precision in vpipe's folder names (Auto: the
+// release's pick, nothing sent), the lyrics' language, Custom's over
+// the one guessed from their script.
+TEST(graph_builder, ace_music_writes_a_song_with_its_model_config)
+{
+  JobSpec j = job_for("ace-music-v1-flash", kOpGenerateAudio);
+  j.params = {{"style", "Warm indie pop, an intimate male vocal."},
+              {"lyrics", "[Verse]\nThe station clock is running slow"},
+              {"seed", 7}, {"steps", 15}, {"cot", "full"},
+              {"tuning", {{"i8_gemm", true}, {"i8_gemm_tier", "token"},
+                          {"lm_weights", "auto"}, {"language", "auto"}}}};
+  j.model.vae = j.model.dir;
+  auto g = vp::build_audio(j);
+  REQUIRE_OK(g);
+  const Json* gen = find_stage(g->spec, "generate-audio");
+  REQUIRE(gen);
+  CHECK(src_of(gen, 0) == "lyrics");
+  CHECK(find_stage(g->spec, "model-config") == nullptr);
+  const Json gc = config_of(gen);
+  CHECK(jget<std::string>(gc, "cot", "") == "full");
+  CHECK(jget(gc, "ode_steps", 0) == 15);
+  CHECK(jget<std::string>(gc, "i8_gemm_tier", "") == "token");
+  CHECK(!gc.contains("lm_weights") && !gc.contains("language"));
+
+  // Fine's bf16 language model; Chinese lyrics told by their script.
+  j.params["tuning"]["lm_weights"] = "bf16";
+  j.params["lyrics_language"] = "zh";
+  auto b = vp::build_audio(j);
+  REQUIRE_OK(b);
+  const Json* mc = find_stage(b->spec, "model-config");
+  REQUIRE(mc);
+  CHECK(jget<std::string>(*mc, "type", "") == "ace-music-model-config");
+  CHECK(jget<std::string>(config_of(mc), "lm", "") == "lm");
+  CHECK(jget<std::string>(config_of(mc), "language", "") == "zh");
+  CHECK(src_of(find_stage(b->spec, "generate-audio"), 1) == "model-config");
+  // Custom's language wins over the guess.
+  j.params["tuning"]["language"] = "ja";
+  j.params["tuning"]["lm_weights"] = "bits4";
+  auto c = vp::build_audio(j);
+  REQUIRE_OK(c);
+  CHECK(jget<std::string>(config_of(find_stage(c->spec, "model-config")),
+                          "language", "") == "ja");
+  CHECK(jget<std::string>(config_of(find_stage(c->spec, "model-config")),
+                          "lm", "") == "lm-mlx-4bit");
+  // An instrumental: no lyrics beat, the config still on port 1.
+  j.params["lyrics"] = "";
+  auto i = vp::build_audio(j);
+  REQUIRE_OK(i);
+  CHECK(find_stage(i->spec, "lyrics") == nullptr);
+  const Json* ig = find_stage(i->spec, "generate-audio");
+  CHECK(src_of(ig, 0) == "");
+  CHECK(src_of(ig, 1) == "model-config");
+}
+
+// MOSS-SOUNDEFFECT, in the shape of vpipe's moss-soundeffect-m5: the
+// caption the style, no lyrics beat (a string beat would be read as the
+// caption), the length as max_seconds, Custom's guidance as cfg_scale,
+// its int8 tier; its own folder's DAC decoder.
+TEST(graph_builder, moss_soundeffect_makes_a_sound_of_its_length)
+{
+  JobSpec j = job_for("moss-soundeffect-v2", kOpGenerateAudio);
+  j.params = {{"style", "A heavy wooden door slams shut, then the latch "
+                        "clicks."},
+              {"lyrics", ""}, {"seed", 7}, {"steps", 100},
+              {"max_seconds", 4.0},
+              {"tuning", {{"i8_gemm", true}, {"i8_gemm_tier", "fast"},
+                          {"cfg_scale", 5.0}}}};
+  j.model.vae = j.model.dir;
+  auto g = vp::build_audio(j);
+  REQUIRE_OK(g);
+  CHECK(find_stage(g->spec, "lyrics") == nullptr);
+  CHECK(find_stage(g->spec, "model-config") == nullptr);
+  const Json* gen = find_stage(g->spec, "generate-audio");
+  REQUIRE(gen);
+  CHECK(jget(*gen, "iports", Json::array()).empty());
+  const Json gc = config_of(gen);
+  CHECK(jget<std::string>(gc, "style", "").starts_with("A heavy"));
+  CHECK(jget(gc, "max_seconds", 0.0) == 4.0);
+  CHECK(jget(gc, "cfg_scale", 0.0) == 5.0);
+  CHECK(jget(gc, "ode_steps", 0) == 100);
+  CHECK(jget<std::string>(gc, "i8_gemm_tier", "") == "fast");
+  CHECK(!gc.contains("cot"));
+  CHECK(jget<std::string>(config_of(find_stage(g->spec, "audio-vae-decode")),
+                          "hf_dir", "") ==
+        jget<std::string>(gc, "hf_dir", ""));
+}
+
 // SPEECH, in the shape of vpipe's moss-tts-v1.5-speak graph: the words a
 // prompt beat, the fields the stage's config, one-shot into a WAV, MOSS's
 // own sampling seeded; a voice read from its file by vpipe's stages, mono
@@ -2809,7 +2925,7 @@ TEST(graph_builder, chat_decodes_with_the_mtp_head)
     ++qwen;
   }
   CHECK(qwen >= 4);
-  CHECK(deepseek == 3);
+  CHECK(deepseek == 8);
   j.params["sampling"] = jget(jget(cat->find("qwen3.8-27b")->engine,
                                    "vpipe", Json::object()),
                               "sampling", Json::object());
@@ -3042,6 +3158,62 @@ TEST(graph_builder, fl2va_reads_references_beside_its_keyframes)
   CHECK(!vp::build_video(j, std::nullopt, refs, {}, nullptr, &kept).ok());
 }
 
+// PICTURES PINNED at frames of a clip (params "pins"): each encoded as a
+// keyframe is, all one list onto port 18, with its frame and how many
+// steps it is held -- beside references on Ref2VA, or words alone. A sound
+// HELD ("audio_held") goes onto the soundtrack's own port, not the guide's.
+TEST(graph_builder, a_clip_is_held_to_pictures_at_its_frames)
+{
+  JobSpec j = job_for("minimax-h3-ref2va", kOpGenerateVideo);
+  j.params = {{"prompt", "<Picture 1> dances"}, {"width", 832},
+              {"height", 480}, {"frames", 73}, {"fps", 24.0},
+              {"steps", 8}, {"seed", 7}};
+  std::vector<vp::RefMedia> refs(1);
+  refs[0].path = "/p/a.png";
+  refs[0].kind = "image";
+  std::vector<vp::PinMedia> pins(2);
+  pins[0].picture = {"/p/a.png", {832, 480}, false, true};
+  pins[0].frame = 12;
+  pins[0].steps = 4;
+  pins[1].picture = {"/p/b.png", {832, 480}, false, true};
+  pins[1].frame = 60;
+  auto g = vp::build_video(j, std::nullopt, refs, {}, nullptr, nullptr,
+                           nullptr, pins);
+  REQUIRE_OK(g);
+  const Json* gen = find_stage(g->spec, "generate-video");
+  REQUIRE(gen);
+  CHECK(src_of(gen, 18) == "pin-list");
+  CHECK(src_of(gen, 7) == "video-ref-encoder");
+  CHECK(src_of(gen, 5).empty() && src_of(gen, 6).empty());
+  CHECK(jget<std::string>(config_of(gen), "pin_frames", "") == "12,60");
+  CHECK(jget<std::string>(config_of(gen), "pin_steps", "") == "4,0");
+  // From words alone: the conditioner's, the pins as they were.
+  auto w = vp::build_video(j, std::nullopt, {}, {}, nullptr, nullptr,
+                           nullptr, pins);
+  REQUIRE_OK(w);
+  CHECK(src_of(find_stage(w->spec, "generate-video"), 18) == "pin-list");
+  // None: neither key, nothing on the port.
+  auto n = vp::build_video(j, std::nullopt, refs);
+  REQUIRE_OK(n);
+  const Json* ng = find_stage(n->spec, "generate-video");
+  CHECK(src_of(ng, 18) == "<none>");
+  CHECK(!config_of(ng).contains("pin_frames"));
+  // Its soundtrack held.
+  j.params["audio_guide"] = true;
+  vp::GuideMedia song;
+  song.sound_only = true;
+  song.audio = true;
+  song.held = true;
+  song.clip = "/p/song.wav";
+  song.duration_s = 73 / 24.0;
+  auto h = vp::build_video(j, std::nullopt, refs, {}, nullptr, &song,
+                           nullptr, pins);
+  REQUIRE_OK(h);
+  const Json* hg = find_stage(h->spec, "generate-video");
+  CHECK(!src_of(hg, 19).empty() && src_of(hg, 13).empty());
+  CHECK(src_of(hg, 18) == "pin-list");
+}
+
 // A clip MADE TO A SOUND (param "audio_guide", FL2VA): the sound alone a
 // guide -- through the audio VAE onto generate-video's guide soundtrack
 // port, no picture guide -- beside the keyframe it opens on, and the
@@ -3104,7 +3276,8 @@ TEST(graph_builder, a_clip_follows_a_control_clip)
               {"tuning", {{"controlnet_scale", 0.75}}}};
   j.model.controlnet = "/m/cn/MiniMax-H3-Fun-Controlnet-Union-2.0."
                        "safetensors";
-  const vp::ControlMedia pose{"/p/pose.mov", {}};
+  vp::ControlMedia pose;
+  pose.clip = "/p/pose.mov";
   auto g = vp::build_video(j, std::nullopt, {}, {}, nullptr, nullptr,
                            &pose);
   REQUIRE_OK(g);
@@ -3144,6 +3317,94 @@ TEST(graph_builder, a_clip_follows_a_control_clip)
   refs[0].kind = "image";
   CHECK(!vp::build_video(j, std::nullopt, refs, {}, nullptr, nullptr,
                          &pose).ok());
+  // Beside them where the controller found vpipe laying it so (param
+  // "control_beside"): the first frame on port 5, the control on 15.
+  JobSpec beside = j;
+  beside.params["control_beside"] = true;
+  auto bf = vp::build_video(beside, first, {}, {}, nullptr, nullptr, &pose);
+  REQUIRE_OK(bf);
+  CHECK(src_of(find_stage(bf->spec, "generate-video"), 15) ==
+        "control-latent");
+  CHECK(!src_of(find_stage(bf->spec, "generate-video"), 5).empty());
+  // SEVERAL CONTROLS (a depth beside a pose): the further ones each read
+  // and encoded alike, one list on port 17 (16 unwired), a strength each
+  // on the config, the first's its controlnet_scale. Ref2VA's references
+  // beside them, where vpipe lays it so.
+  {
+    JobSpec two = beside;
+    two.params["controlnet_scales"] = Json::array({0.7, 0.3});
+    vp::ControlMedia pd = pose;
+    pd.more_clips = {"/p/depth.mov"};
+    auto t = vp::build_video(two, std::nullopt, refs, {}, nullptr, nullptr,
+                             &pd);
+    REQUIRE_OK(t);
+    const Json* tg = find_stage(t->spec, "generate-video");
+    REQUIRE(tg);
+    CHECK(src_of(tg, 15) == "control-latent");
+    CHECK(src_of(tg, 16).empty());
+    CHECK(src_of(tg, 17) == "control-list");
+    const Json* list = find_stage(t->spec, "control-list");
+    REQUIRE(list);
+    CHECK(jget<std::string>(*list, "type", "") == "tensor-list");
+    CHECK(src_of(list, 0) == "control-2-latent");
+    CHECK(jget<std::string>(
+              config_of(find_stage(t->spec, "control-2-read")),
+              "input_url", "") == "/p/depth.mov");
+    CHECK(jget(config_of(find_stage(t->spec, "control-2-span")), "end",
+               0) == 73);
+    const Json tc =
+        config_of(find_stage(t->spec, "minimax-h3-model-config"));
+    CHECK(jget<std::string>(tc, "controlnet_scales", "") == "0.7, 0.3");
+    CHECK(std::abs(jget(tc, "controlnet_scale", 0.0) - 0.7) < 1e-9);
+    // One control: no list, no port 17.
+    auto o = vp::build_video(beside, std::nullopt, refs, {}, nullptr,
+                             nullptr, &pose);
+    REQUIRE_OK(o);
+    CHECK(!find_stage(o->spec, "control-list"));
+    CHECK(src_of(find_stage(o->spec, "generate-video"), 17) == "<none>");
+    // Further controls and no first: refused.
+    vp::ControlMedia nofirst;
+    nofirst.more_clips = {"/p/depth.mov"};
+    CHECK(!vp::build_video(two, std::nullopt, refs, {}, nullptr, nullptr,
+                           &nofirst).ok());
+  }
+  // INPAINTED: the clip and its mask read alike, encoded together
+  // (vae-encode's mask port) onto generate-video's port 16; a picture
+  // mask, one for every frame, read as a picture; either part alone.
+  vp::ControlMedia paint;
+  paint.inpaint = "/p/dog.mov";
+  paint.mask = "/p/dog-mask.mov";
+  auto ip = vp::build_video(j, std::nullopt, {}, {}, nullptr, nullptr,
+                            &paint);
+  REQUIRE_OK(ip);
+  CHECK(src_of(find_stage(ip->spec, "generate-video"), 16) ==
+        "inpaint-latent");
+  CHECK(src_of(find_stage(ip->spec, "generate-video"), 15).empty());
+  CHECK(src_of(find_stage(ip->spec, "inpaint-latent"), 0) ==
+        "inpaint-stack");
+  CHECK(src_of(find_stage(ip->spec, "inpaint-latent"), 3) == "mask-stack");
+  CHECK(jget<std::string>(config_of(find_stage(ip->spec, "mask-read")),
+                          "input_url", "") == "/p/dog-mask.mov");
+  CHECK(jget(config_of(find_stage(ip->spec, "inpaint-span")), "end", 0) ==
+        73);
+  vp::ControlMedia both = paint;
+  both.clip = "/p/pose.mov";
+  both.mask = "/p/mask.png";
+  both.mask_still = true;
+  auto bp = vp::build_video(j, std::nullopt, {}, {}, nullptr, nullptr,
+                            &both);
+  REQUIRE_OK(bp);
+  CHECK(src_of(find_stage(bp->spec, "generate-video"), 15) ==
+        "control-latent");
+  CHECK(src_of(find_stage(bp->spec, "inpaint-latent"), 3) == "mask-fit");
+  CHECK(find_stage(bp->spec, "mask-read") != nullptr &&
+        (*find_stage(bp->spec, "mask-read"))["type"] == "load-image");
+  // A mask with no clip to keep: refused.
+  vp::ControlMedia half;
+  half.mask = "/p/mask.png";
+  half.mask_still = true;
+  CHECK(!vp::build_video(j, std::nullopt, {}, {}, nullptr, nullptr, &half)
+             .ok());
   // No ControlNet's file: refused, not run without it.
   JobSpec bare = j;
   bare.model.controlnet.clear();
@@ -3212,6 +3473,110 @@ TEST(graph_builder, minimax_h3_ref2va_from_the_prompt_alone)
   REQUIRE_OK(fg);
   CHECK(find_stage(fg->spec, "diffusion-conditioner"));
   CHECK(!find_stage(fg->spec, "video-ref-encoder"));
+}
+
+// TWO PASSES on the model's own DiT: a draft at its share of the size
+// under the first pass's LoRAs, its frames by the VAE and a pixel
+// upscaler, then a second generate-video at the size under the second's,
+// its schedule its own, the draft's sound carried -- keyframes encoded at
+// each size, references read once.
+TEST(graph_builder, a_clip_is_made_in_two_passes)
+{
+  JobSpec j = job_for("minimax-h3-fl2va", kOpGenerateVideo);
+  j.params = {{"prompt", "A boy reads on a rooftop"}, {"frames", 39},
+              {"fps", 24.0}};
+  j.model.latent_upscaler = "/m/Kim2091/UltraSharp";
+  j.model.lora = "/l/film.safetensors";
+  j.model.more_loras = {"/l/turbo.safetensors", "/l/motion.safetensors"};
+  j.params["width"] = 1376;
+  j.params["height"] = 768;
+  j.params["steps"] = 15;
+  j.params["seed"] = 7;
+  j.params["lora_scale"] = 1.0;
+  j.params["lora_second_scale"] = 0.6;
+  j.params["lora2_pass"] = 2;
+  j.params["lora3_pass"] = 1;
+  j.params["keep_latents"] = true;
+  j.params["tuning"] = {{"two_pass", true}, {"two_pass_scale", 0.8},
+                        {"two_pass_upscaler", "ultrasharp"},
+                        {"two_pass_steps", 3}, {"two_pass_noise", 0.636},
+                        {"two_pass_sigmas", "0.636,0.498,0.1579,0"},
+                        {"motion_cache", true}, {"sage_attn", true}};
+  vp::RefImage first;
+  first.path = "/p/open.png";
+  first.size = {1376, 768};
+  auto g = vp::build_video(j, first, {});
+  REQUIRE_OK(g);
+  CHECK(g->width == 1376 && g->height == 768);
+  const Json* draft = find_stage(g->spec, "generate-video");
+  const Json* refine = find_stage(g->spec, "refine");
+  REQUIRE(draft);
+  REQUIRE(refine);
+  const Json dc = config_of(draft), rc = config_of(refine);
+  CHECK(jget(dc, "width", 0) == 1088 && jget(dc, "height", 0) == 608);
+  CHECK(!dc.contains("keep_loaded") && !dc.contains("dwd_output"));
+  CHECK(jget(rc, "width", 0) == 1376 && jget(rc, "height", 0) == 768);
+  CHECK(jget(rc, "steps", 0) == 3 && jget<std::int64_t>(rc, "seed", 0) == 8);
+  CHECK(jget(dc, "motion_cache", false) && !rc.contains("motion_cache") &&
+        jget(rc, "sage_attn", false));
+  // Each pass its LoRAs, in the slots they have.
+  const Json a = config_of(find_stage(g->spec, "minimax-h3-model-config"));
+  const Json b = config_of(find_stage(g->spec, "refine-config"));
+  CHECK(a.contains("lora") && !a.contains("lora2") && a.contains("lora3"));
+  CHECK(b.contains("lora") && b.contains("lora2") && !b.contains("lora3"));
+  CHECK(jget(a, "lora_scale", 0.0) == 1.0 &&
+        jget(b, "lora_scale", 0.0) == 0.6);
+  CHECK(jget<std::string>(b, "sigmas", "") == "0.636,0.498,0.1579,0" &&
+        !b.contains("refine_start_sigma") && !a.contains("sigmas"));
+  CHECK(src_of(refine, 9) == "refine-config");
+  CHECK(src_of(refine, 11) == "draft-encode");
+  CHECK(src_of(refine, 14) == "generate-video" && oport_of(refine, 14) == 1);
+  CHECK(jget<std::string>(*find_stage(g->spec, "draft-upscale"), "type",
+                          "") == "esrgan-upscale");
+  // The picture it opens on, at each pass's size.
+  CHECK(src_of(draft, 5) == "first-latent" &&
+        src_of(refine, 5) == "first-full-latent");
+  CHECK(jget(config_of(find_stage(g->spec, "first-fit")), "width", 0) ==
+        1088);
+  CHECK(jget(config_of(find_stage(g->spec, "first-full-fit")), "width",
+             0) == 1376);
+  for (const char* id : {"vae-decode", "audio-vae-decode", "latent-keep",
+                         "audio-latent-keep"}) {
+    REQUIRE(find_stage(g->spec, id));
+    CHECK(src_of(find_stage(g->spec, id), 0) == "refine");
+  }
+  CHECK(g->frames_tap == "draft-tap");
+  // In latent space, from a noise over its steps; pins at each size.
+  j.params["tuning"]["two_pass_upscaler"] = "latent";
+  j.params["tuning"]["two_pass_sigmas"] = "";
+  std::vector<vp::PinMedia> pins(1);
+  pins[0].picture = first;
+  pins[0].frame = 12;
+  g = vp::build_video(j, std::nullopt, {}, std::nullopt, nullptr, nullptr,
+                      nullptr, pins);
+  REQUIRE_OK(g);
+  refine = find_stage(g->spec, "refine");
+  REQUIRE(refine);
+  CHECK(src_of(refine, 11) == "latent-upscale");
+  CHECK(src_of(refine, 18) == "pin-list-full" &&
+        src_of(find_stage(g->spec, "generate-video"), 18) == "pin-list");
+  CHECK(jget<std::string>(config_of(refine), "pin_frames", "") == "12");
+  CHECK(jget(config_of(find_stage(g->spec, "refine-config")),
+             "refine_start_sigma", 0.0) == 0.636);
+  // References: one encoding, read by both.
+  std::vector<vp::RefMedia> refs(1);
+  refs[0].path = "/r/hero.png";
+  refs[0].kind = "image";
+  JobSpec r = j;
+  r.model = job_for("minimax-h3-ref2va", kOpGenerateVideo).model;
+  r.model.latent_upscaler = j.model.latent_upscaler;
+  g = vp::build_video(r, std::nullopt, refs);
+  REQUIRE_OK(g);
+  refine = find_stage(g->spec, "refine");
+  REQUIRE(refine);
+  CHECK(src_of(refine, 0) == "video-ref-encoder" &&
+        src_of(refine, 7) == "video-ref-encoder");
+  CHECK(!find_stage(g->spec, "refine-ref-encoder"));
 }
 
 // DWD ULTRAFRAME (DESIGN §4c; vpipe 483e1b2a): Ref2VA under its adapter
@@ -3298,6 +3663,81 @@ TEST(graph_builder, ultraframe_drafts_then_refines_its_clip)
   CHECK(src_of(rr, 8) == "refine-ref-encoder" && oport_of(rr, 8) == 2);
   CHECK(src_of(find_stage(rg->spec, "generate-video"), 0) ==
         "video-ref-encoder");
+
+  // Enlarged in PIXEL space: the draft handed out as the pixel head's
+  // frames, upscaled once they come (RelayVSR 4x, the arithmetic Settings
+  // › Upscaling's but the clip's int8 tier past Accurate), fitted to the size, encoded back to the refine's
+  // init latent; the refine from the noise asked, its output the head's.
+  JobSpec px = j;
+  px.model.latent_upscaler = "/m/kopper/RelayVSR";
+  px.params["tuning"]["ultraframe_upscaler"] = "relayvsr";
+  px.params["tuning"]["ultraframe_noise"] = 0.55;
+  px.params["ultraframe_upscale_tuning"] = {{"i8_gemm", true},
+                                            {"i8_gemm_tier", "fast"},
+                                            {"sage_attn", true},
+                                            {"window", 12}};
+  auto pg = vp::build_video(px, std::nullopt, {});
+  REQUIRE_OK(pg);
+  CHECK(!find_stage(pg->spec, "latent-upscale"));
+  CHECK(jget<std::string>(config_of(find_stage(pg->spec, "generate-video")),
+                          "dwd_output", "") == "pixels");
+  const Json* dd = find_stage(pg->spec, "draft-decode");
+  const Json* du = find_stage(pg->spec, "draft-upscale");
+  const Json* df = find_stage(pg->spec, "draft-fit");
+  const Json* dk = find_stage(pg->spec, "draft-clip");
+  const Json* dn = find_stage(pg->spec, "draft-encode");
+  REQUIRE(dd && du && df && dk && dn);
+  CHECK(src_of(dd, 0) == "generate-video" && src_of(du, 0) == "draft-decode");
+  CHECK(src_of(df, 0) == "draft-upscale" && src_of(dk, 0) == "draft-tap" &&
+        src_of(dn, 0) == "draft-clip");
+  // Its frames counted once enlarged: the phase's progress.
+  CHECK(src_of(find_stage(pg->spec, "draft-tap"), 0) == "draft-fit" &&
+        pg->frames_tap == "draft-tap" && pg->frames_out == px.params["frames"]);
+  CHECK(jget<std::string>(*du, "type", "") == "relayvsr-upscale");
+  const Json ru = config_of(du);
+  CHECK(jget(ru, "defer_load", false) && jget(ru, "window", 0) == 12);
+  CHECK(jget(ru, "output_width", 0) == 4 * 768 &&
+        jget(ru, "output_height", 0) == 4 * 1376);
+  CHECK(jget<std::string>(ru, "i8_gemm_tier", "") == "token" &&
+        jget(ru, "sage_attn", false));
+  CHECK(jget(config_of(df), "width", 0) == 1440 &&
+        jget(config_of(df), "height", 0) == 2560);
+  const Json* pr = find_stage(pg->spec, "refine");
+  REQUIRE(pr);
+  CHECK(src_of(pr, 11) == "draft-encode" && src_of(pr, 14) == "generate-video");
+  CHECK(!config_of(pr).contains("dwd_output"));
+  CHECK(jget(config_of(find_stage(pg->spec, "minimax-h3-model-config")),
+             "refine_start_sigma", 0.0) == 0.55);
+  // The mode's own noise is left to the release's grid.
+  CHECK(!cfg.contains("refine_start_sigma"));
+  // Kandinsky: each frame at twice, 1.875x asked, its creativity -- and
+  // the draft by the VAE, asked for: its latent handed out as ever.
+  px.params["tuning"]["ultraframe_vae"] = true;
+  px.params["tuning"]["ultraframe_upscaler"] = "kandinsky";
+  px.params["ultraframe_upscale_tuning"] = {{"creativity", 2}};
+  pg = vp::build_video(px, std::nullopt, {});
+  REQUIRE_OK(pg);
+  const Json* ku = find_stage(pg->spec, "draft-upscale");
+  REQUIRE(ku);
+  CHECK(jget<std::string>(*ku, "type", "") == "kandinsky-image-sr");
+  CHECK(jget(config_of(ku), "upscale_factor", 0) == 2 &&
+        jget(config_of(ku), "creativity", 0) == 2);
+  CHECK(!config_of(find_stage(pg->spec, "generate-video"))
+             .contains("dwd_output"));
+  // 4x-UltraSharp: each frame's four times in 16 bits, whatever the
+  // clip's int8 -- slower there -- fitted to the size.
+  px.params["tuning"]["ultraframe_upscaler"] = "ultrasharp";
+  px.params["tuning"]["i8_gemm"] = true;
+  px.params["tuning"]["i8_gemm_tier"] = "token";
+  pg = vp::build_video(px, std::nullopt, {});
+  REQUIRE_OK(pg);
+  const Json* eu = find_stage(pg->spec, "draft-upscale");
+  REQUIRE(eu);
+  CHECK(jget<std::string>(*eu, "type", "") == "esrgan-upscale");
+  const Json ec = config_of(eu);
+  CHECK(jget<std::string>(ec, "output_dtype", "") == "u8" &&
+        !ec.contains("i8_gemm") && !ec.contains("defer_load") &&
+        !jget<std::string>(ec, "hf_dir", "").empty());
 
   // Without its upscaler, or after a refiner: refused.
   JobSpec bare = j;

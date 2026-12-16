@@ -211,6 +211,7 @@ final class BatchRow: NSView, NSTextFieldDelegate {
         field.alignment = .center
         field.isBezeled = true
         field.bezelStyle = .roundedBezel
+        capsuleShaped(field)
         field.textColor = .labelColor
         field.drawsBackground = true
         field.backgroundColor = .textBackgroundColor
@@ -287,6 +288,7 @@ final class ChoiceRow: NSView {
         name.frame = NSRect(x: 14, y: 7, width: 58, height: 16)
         addSubview(name)
         control.controlSize = .small
+        capsuleShaped(control)
         control.segmentDistribution = .fillEqually
         control.selectedSegment = values.firstIndex(of: chosen) ?? 0
         control.target = self

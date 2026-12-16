@@ -543,7 +543,7 @@ public:
         if (cancel.load() && !asked) {
           asked = true;
           lk.unlock();
-          (void)_c.cancel(id);
+          (void)_c.cancel(id, "its agent session's stop");
           lk.lock();
         }
       }
@@ -1337,6 +1337,43 @@ Controller::AgentHost::backend_(const std::string& kind,
       _c, key, dir, jget(st, "lease", kDefaultLease));
 }
 
+namespace {
+
+// A planner's card (AgentRequest::render for skills "plan"): the Video
+// card's size, rate, length and model, as the person left them, in the
+// words the planner's guide reads.
+std::string
+plan_card_text(const Json& card)
+{
+  if (!card.is_object() || card.empty()) {
+    return "The person's Video card says nothing: a plan of 960 x 544 at "
+           "24 fps, as long as its shots need.\n";
+  }
+  const int w = jget(card, "width", 0);
+  const int h = jget(card, "height", 0);
+  const double fps = jget(card, "fps", 0.0);
+  const double secs = jget(card, "seconds", 0.0);
+  const std::string model = jget<std::string>(card, "model", "");
+  const std::string name = jget<std::string>(card, "model_name", "");
+  std::string t = "The person's Video card: ";
+  t += w > 0 && h > 0 ? std::format("{} x {} pixels", w, h)
+                      : std::string("960 x 544 pixels");
+  t += std::format(" at {:.3g} fps", fps > 0 ? fps : 24.0);
+  if (secs > 0) {
+    t += std::format(", one clip {:.3g} s long (a segment's length; the "
+                     "plan as long as its story needs)", secs);
+  }
+  t += model.empty()
+           ? std::string(", its model Auto (leave each segment's `model` "
+                         "out)")
+           : std::format(", its model {} (id {}: each segment's `model`)",
+                         name.empty() ? model : name, model);
+  t += ". Create the plan at that size and rate.\n";
+  return t;
+}
+
+}  // namespace
+
 std::string
 Controller::AgentHost::system_text_(const Session& s)
 {
@@ -1361,9 +1398,15 @@ Controller::AgentHost::system_text_(const Session& s)
   std::string t = _c.skill_text(s.skills == "chat" ? "valtz-chat"
                                 : s.skills == "procedural"
                                     ? "valtz-procedural"
-                                    : "valtz-agent");
+                                : s.skills == "plan" ? "valtz-plan"
+                                                     : "valtz-agent");
   t += "\n## This session\n\n";
   t += std::format("Today is {}.\n", today);
+  // A planner sets the plan up at the Video card's settings: its size,
+  // rate, length and model, as the person left them.
+  if (s.skills == "plan") {
+    t += plan_card_text(s.render);
+  }
   // A procedural session draws at the person's size and length: the
   // card they set -- what they asked for in words alone overriding it --
   // or defaults.
@@ -1725,9 +1768,12 @@ Controller::AgentHost::context_estimate_(const Session& s) const
       agent::estimate_tokens(tool_specs("chat"));
   static const std::int64_t procedural =
       agent::estimate_tokens(tool_specs("procedural"));
+  static const std::int64_t plan =
+      agent::estimate_tokens(tool_specs("plan"));
   const std::int64_t specs = s.skills == "full"         ? full
                              : s.skills == "chat"       ? chat
                              : s.skills == "procedural" ? procedural
+                             : s.skills == "plan"       ? plan
                                                         : 0;
   if (s.ctx_used > 0 && s.ctx_counted <= s.messages.size()) {
     return s.ctx_used +
@@ -1789,6 +1835,8 @@ Controller::AgentHost::transcript_text_(const Session& s) const
     t += " · **Tools** the chat's: it looks and adds";
   } else if (s.skills == "procedural") {
     t += " · **Tools** procedural: it writes programs and draws them";
+  } else if (s.skills == "plan") {
+    t += " · **Tools** the planner's: it sets up a multi-shot plan";
   } else if (s.skills == "none") {
     t += " · **Tools** none";
   }
@@ -2079,10 +2127,11 @@ Controller::AgentHost::start(AgentRequest req)
     req.skills = "full";
   }
   if (req.skills != "full" && req.skills != "chat" &&
-      req.skills != "procedural" && req.skills != "none") {
+      req.skills != "procedural" && req.skills != "plan" &&
+      req.skills != "none") {
     return make_error(Code::InvalidArgument,
                       std::format("no agent skills '{}': full, chat, "
-                                  "procedural or none", req.skills));
+                                  "procedural, plan or none", req.skills));
   }
   auto* ws = _c.workspace_(req.project);
   if (ws == nullptr) {
@@ -2307,6 +2356,9 @@ Controller::AgentHost::state_json_(const Session& s, bool messages) const
             {"steps", std::move(steps)}};
   if (s.transcript) {
     j["transcript"] = s.transcript->str();
+  }
+  if (!s.plan.empty()) {
+    j["plan"] = s.plan;
   }
   if (messages) {
     Json ms = Json::array();

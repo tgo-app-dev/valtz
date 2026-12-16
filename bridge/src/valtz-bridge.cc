@@ -928,6 +928,19 @@ Core::catalog_json() const
     // Its configuration alone here (catalog `frame`): it runs with a DiT
     // given apart, the preset's LoRAs being for its own.
     j["is_frame"] = c.model_store().info(m).frame;
+    // Pictures pinned and a soundtrack held: where the engine does.
+    if (!c.pins_pictures()) {
+      j["pins"] = 0;
+      j["soundtrack"] = false;
+    } else if (jget(j, "soundtrack", false)) {
+      j["audio_guide"] = true;
+    }
+    // A control clip beside its keyframes, references, sound or a clip
+    // continued through its end: where its ControlNet runs so here.
+    if (!jget<std::string>(j, "controlnet", "").empty()) {
+      j["control_beside"] = c.control_beside_conditions();
+      j["controls_several"] = c.several_controls();
+    }
     arr.push_back(std::move(j));
   }
   return to_text(arr);
@@ -1434,6 +1447,9 @@ Core::assets_json(const std::string& project_id) const
           j["text"] = std::string(utf8_prefix(*t, 65536));
         }
       }
+      if (Controller::is_plan(a) && head) {
+        j["plan"] = _impl->ctl->plan_summary(*p, a.id);
+      }
       // Of what came from it, the prompts the assistant's suggestions
       // made from it (Controller::apply_suggestion) apart.
       if (Controller::is_prompt(a)) {
@@ -1556,6 +1572,12 @@ Core::asset_op(const std::string& request_json)
     // Controller::tune_op.
     if (op == "tune") {
       auto r = c.tune_op(*pid, *j);
+      return r.ok() ? ok(std::move(*r)) : err(r.error());
+    }
+    // THE MULTI-SHOT PLANNER (DESIGN §4aa) -- {"action", "plan",
+    // "segment", "ops", ...}: Controller::plan_op.
+    if (op == "plan") {
+      auto r = c.plan_op(*pid, *j);
       return r.ok() ? ok(std::move(*r)) : err(r.error());
     }
     // File › Insert Valtz Mark -- {"onto"?, "offset"?} -> {"asset": the
@@ -1808,6 +1830,14 @@ Core::asset_op(const std::string& request_json)
           jget<std::string>(*j, "capture_name", ""));
       return g.ok() ? ok(*g) : err(g.error());
     }
+    if (op == "inpaint-mask") {
+      // An inpaint mask to draw over the clip: a timeline of it and a
+      // markup over its length (DESIGN §4e).
+      auto m = c.make_inpaint_mask(*pid, *aid, name);
+      return m.ok() ? ok({{"asset", m->first.str()},
+                          {"layer", m->second}})
+                    : err(m.error());
+    }
     Result<AssetId> made = make_error(Code::InvalidArgument,
                                       "op is not an asset-list operation");
     if (op == "grab") {
@@ -2011,11 +2041,60 @@ Core::generate_video(const std::string& request_json)
     if (auto c = AssetId::parse(jget<std::string>(*j, "continue", ""))) {
       req.continue_from = *c;
     }
+    for (const auto& e : jget(*j, "pins", Json::array())) {
+      if (auto a = AssetId::parse(jget<std::string>(e, "picture", ""))) {
+        req.pins.push_back({*a, jget(e, "frame", 0), jget(e, "steps", 0)});
+      }
+    }
     if (auto g = AssetId::parse(jget<std::string>(*j, "audio_guide", ""))) {
       req.audio_guide = *g;
     }
     if (auto k = AssetId::parse(jget<std::string>(*j, "control", ""))) {
       req.control = *k;
+    }
+    // Several control clips: [{"asset", "strength"}], or ids -- the first
+    // the control, the rest beside it; a strength each, or none.
+    if (const Json cs = jget(*j, "controls", Json()); cs.is_array()) {
+      bool all = true;
+      std::vector<double> strengths;
+      for (const Json& e : cs) {
+        const std::string id = e.is_string()
+                                   ? e.get<std::string>()
+                                   : jget<std::string>(e, "asset", "");
+        const auto k = AssetId::parse(id);
+        if (!k) { continue; }
+        if (!req.control) {
+          req.control = *k;
+        } else {
+          req.more_controls.push_back(*k);
+        }
+        const Json st = e.is_object() ? jget(e, "strength", Json()) : Json();
+        if (st.is_number()) {
+          strengths.push_back(st.get<double>());
+        } else {
+          all = false;
+        }
+      }
+      if (all && !strengths.empty()) { req.control_strengths = strengths; }
+    }
+    for (const Json& e : jget(*j, "more_controls", Json::array())) {
+      if (auto k = AssetId::parse(e.is_string() ? e.get<std::string>()
+                                                : std::string())) {
+        req.more_controls.push_back(*k);
+      }
+    }
+    if (const Json st = jget(*j, "control_strengths", Json());
+        st.is_array() && req.control_strengths.empty()) {
+      for (const Json& v : st) {
+        if (v.is_number()) { req.control_strengths.push_back(v.get<double>()); }
+      }
+    }
+    if (auto k = AssetId::parse(jget<std::string>(*j, "inpaint", ""))) {
+      req.inpaint = *k;
+    }
+    if (auto k =
+            AssetId::parse(jget<std::string>(*j, "inpaint_mask", ""))) {
+      req.inpaint_mask = *k;
     }
     req.tail_seconds = jget(*j, "tail_seconds", 0.0);
     req.continue_latents = jget(*j, "continue_latents", false);
@@ -3393,6 +3472,11 @@ Core::enhance_prompt(const std::string& request_json)
       req.continue_from = *c;
     }
     req.reference_sound = jget(*j, "reference_sound", false);
+    for (const auto& id : jget(*j, "whole", std::vector<std::string>{})) {
+      if (auto w = AssetId::parse(id)) {
+        req.whole.push_back(*w);
+      }
+    }
     auto r = _impl->ctl->enhance_prompt(std::move(req));
     return r.ok() ? ok({{"job", r->str()}}) : err(r.error());
   });

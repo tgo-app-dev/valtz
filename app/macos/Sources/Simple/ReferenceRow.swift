@@ -252,17 +252,76 @@ private struct ReferenceThumb: View {
                         .help("Latents only: the video model draws on it, and the prompt never reads or names it")
                 }
             }
-            // The clip the new one FOLLOWS (FL2VA's ControlNet): cut to
-            // its length.
+            // A picture the clip is PINNED to at its frames: its first
+            // frame's number, the card a click away.
+            .overlay(alignment: .bottomTrailing) {
+                if model.isPinned(item) {
+                    Button {
+                        model.pinEditing = item.id
+                    } label: {
+                        HStack(spacing: 1) {
+                            Image(systemName: "pin.fill")
+                                .font(.system(size: 7, weight: .bold))
+                            Text(verbatim: pinBadge)
+                                .font(.system(size: 9, weight: .bold))
+                                .monospacedDigit()
+                        }
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 4)
+                        .frame(minHeight: 14)
+                        .background(Capsule().fill(Color.accentColor))
+                        .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .padding(3)
+                    .help("Pinned: the clip passes through this picture at \(pinList) — click to change it")
+                }
+            }
+            .appKitPopover(isPresented: Binding(
+                get: { model.pinEditing == item.id },
+                set: { if !$0, model.pinEditing == item.id {
+                    model.pinEditing = nil
+                } }), arrowEdge: .top) {
+                PinCard(model: model, id: item.id)
+            }
+            // A clip whose sound is held as the new one's soundtrack.
+            .overlay(alignment: .bottomTrailing) {
+                if item.kind == "video",
+                   model.audioGuideItem?.id == item.id {
+                    Image(systemName: "music.note")
+                        .font(.system(size: 8, weight: .bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 16, height: 16)
+                        .background(Circle().fill(Color.accentColor))
+                        .padding(3)
+                        .help("Its sound is held as the new clip's soundtrack: the picture is made to it")
+                }
+            }
+            // A clip the new one FOLLOWS (H3's ControlNet): cut to its
+            // length; several, their contributions summed.
             .overlay(alignment: .topTrailing) {
-                if model.controlItem?.id == item.id {
+                if model.controlItems.contains(where: { $0.id == item.id }) {
                     Image(systemName: "figure.walk.motion")
                         .font(.system(size: 8, weight: .bold))
                         .foregroundStyle(.white)
                         .frame(width: 16, height: 16)
                         .background(Circle().fill(Color.accentColor))
                         .padding(3)
-                        .help(String(localized: "Control clip: the new clip follows its edges, depth or pose, cut to its length (\(String(format: "%.1f", model.controlCutSeconds)) s)"))
+                        .help(model.controlStrengthShown(item).map { st in
+                            String(localized: "Control clip at strength \(String(format: "%.2f", st)): the new clip follows its edges, depth or pose, cut to its length (\(String(format: "%.1f", model.controlCutSeconds)) s)")
+                        } ?? String(localized: "Control clip: the new clip follows its edges, depth or pose, cut to its length (\(String(format: "%.1f", model.controlCutSeconds)) s)"))
+                }
+            }
+            // The INPAINT MASK: white where the clip is made again.
+            .overlay(alignment: .topTrailing) {
+                if model.inpaintMaskItem?.id == item.id {
+                    Image(systemName: "paintbrush.pointed.fill")
+                        .font(.system(size: 8, weight: .bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 16, height: 16)
+                        .background(Circle().fill(Color.accentColor))
+                        .padding(3)
+                        .help(String(localized: "Inpaint mask: the clip is made again where it is white (a drawn mask: where you drew), kept elsewhere"))
                 }
             }
             // The clip carried on from: its tail is what the new one
@@ -333,6 +392,36 @@ private struct ReferenceThumb: View {
                         model.toggleBase(item.id)
                     }
                 }
+                // The planner's: pinned on its track.
+                if model.isPlanner, item.kind == "image",
+                   model.planner.doc != nil {
+                    Button("Pin at the Playhead") {
+                        if let a = model.assetId(of: item) {
+                            model.planner.pin(a, at: model.planner.playhead)
+                        }
+                    }
+                }
+                // PINNED at frames of the clip (Ref2VA, FL2VA).
+                if model.offersPins(item) {
+                    Button(model.isPinned(item) ? "Pinned at a Time…"
+                                                : "Pin at a Time…") {
+                        model.openPins(item.id)
+                    }
+                    .help("The clip passes through this picture at the frames you name")
+                    if model.isPinned(item) {
+                        Button("Unpin") {
+                            model.setPin(item.id, frames: [], steps: 0,
+                                         only: false)
+                        }
+                    }
+                }
+                // Its sound HELD as the clip's own (Ref2VA, FL2VA).
+                if model.offersHeldSound(item) {
+                    Toggle("Make the Clip to Its Sound", isOn: Binding(
+                        get: { model.audioGuideItem?.id == item.id },
+                        set: { _ in model.toggleHeldSound(item.id) }))
+                        .help("Its sound is the new clip's soundtrack, unchanged, and the picture is made to it: lips follow a voice")
+                }
                 if let cut = model.cutsToLength(item) {
                     Button(cut ? "Use Whole" : "Cut to the Clip's Length") {
                         model.toggleWhole(item.id)
@@ -344,7 +433,42 @@ private struct ReferenceThumb: View {
                     Toggle("Control Clip (ControlNet)", isOn: Binding(
                         get: { item.control },
                         set: { _ in model.toggleControl(item.id) }))
-                        .help("The new clip follows this clip's edges, depth or pose, cut to its length; it is made from the words alone")
+                        .help("The new clip follows this clip's edges, depth or pose, cut to its length")
+                    // Its strength: several controls SUM, so their total
+                    // is kept near 1 (a depth 0.3 beside a pose 0.7).
+                    if item.control {
+                        Menu("Control Strength") {
+                            Picker("Control Strength", selection: Binding(
+                                get: { item.controlStrength ?? -1 },
+                                set: { v in
+                                    model.setControlStrength(
+                                        item.id, v < 0 ? nil : v)
+                                })) {
+                                Text("Custom's, Shared").tag(-1.0)
+                                ForEach([0.2, 0.3, 0.4, 0.5, 0.6, 0.7,
+                                         0.8, 1.0, 1.25, 1.5],
+                                        id: \.self) { v in
+                                    Text(String(format: "%.2f", v)).tag(v)
+                                }
+                            }
+                            .pickerStyle(.inline)
+                        }
+                        .help("Several control clips add up: keep their strengths' total near 1 -- past it the clip washes out")
+                    }
+                }
+                // INPAINTED (the ControlNet's inpaint condition): white
+                // where the clip is made again, kept elsewhere.
+                if model.offersInpaintMask(item) {
+                    Toggle("Inpaint Mask", isOn: Binding(
+                        get: { item.inpaintMask },
+                        set: { _ in model.toggleInpaintMask(item.id) }))
+                        .help("White where the row's clip is made again; the rest of it is kept")
+                    if item.kind == "video", !item.inpaintMask {
+                        Button("Make Inpaint Mask…") {
+                            model.makeInpaintMask(item)
+                        }
+                        .help("A mask to draw over this clip with the markup tools: what you draw is made again")
+                    }
                 }
                 // As ComfyUI's Apply H3 RefMod gives one, or its Text
                 // Encode (the default).
@@ -396,6 +520,18 @@ private struct ReferenceThumb: View {
         guard let cg, cg.height > 0 else { return base }
         let a = CGFloat(cg.width) / CGFloat(cg.height)
         return base * min(max(a, 0.75), 1.6)
+    }
+
+    /// "12", "12+1": its first pin's frame and how many more.
+    private var pinBadge: String {
+        let f = item.pinFrames.first ?? 0
+        let more = item.pinFrames.count - 1
+        return (f == -1 ? String(localized: "last") : "\(f)")
+            + (more > 0 ? "+\(more)" : "")
+    }
+
+    private var pinList: String {
+        item.pinFrames.map { model.pinText($0) }.joined(separator: ", ")
     }
 
     private var hinted: Bool { model.baseHint == item.id && !item.isBase }
@@ -534,6 +670,138 @@ private struct BaseHint: View {
         }
         .padding(14)
         .frame(width: 290, alignment: .leading)
+    }
+}
+
+/// A picture PINNED in time: the frames of the clip it is held at, for
+/// how much of the denoise, and whether the model reads it as a reference
+/// too. Its frames typed, or the clip's length slid along for one.
+private struct PinCard: View {
+    @Bindable var model: AppModel
+    let id: UUID
+    @State private var typed = ""
+    @State private var wrong = false
+    @FocusState private var focused: Bool
+
+    private var item: PromptAttachment? {
+        model.promptAttachments.first { $0.id == id }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Label("Pinned in Time", systemImage: "pin.fill")
+                .font(.headline)
+            Text("The clip passes through this picture at these frames. Several go apart with commas: a frame (48), a time (2 s) or “last”.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Grid(alignment: .leadingFirstTextBaseline,
+                 horizontalSpacing: 10, verticalSpacing: 8) {
+                GridRow {
+                    Text("At")
+                    VStack(alignment: .leading, spacing: 3) {
+                        TextField("48, 2 s, last", text: $typed)
+                            .capsuleTextField()
+                            .focused($focused)
+                            .onSubmit(take)
+                            .onChange(of: focused) { _, on in
+                                if !on { take() }
+                            }
+                            .foregroundStyle(wrong ? Color.red : .primary)
+                        Text(verbatim: (item?.pinFrames ?? [])
+                            .map { model.pinText($0) }
+                            .joined(separator: "  "))
+                            .font(.caption)
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                if let item, item.pinFrames.count == 1,
+                   model.clipFrames > 1 {
+                    GridRow {
+                        Text(verbatim: "")
+                        Slider(value: Binding(
+                            get: {
+                                let f = item.pinFrames.first ?? 0
+                                return Double(f < 0 ? model.clipFrames + f
+                                                    : f)
+                            },
+                            set: { v in
+                                put([Int(v.rounded())])
+                                write()
+                            }), in: 0...Double(model.clipFrames - 1))
+                    }
+                }
+                GridRow {
+                    Text("Held for")
+                    Picker("Held for", selection: Binding(
+                        get: { item?.pinSteps ?? 0 },
+                        set: { v in
+                            guard let item else { return }
+                            model.setPin(id, frames: item.pinFrames,
+                                         steps: v, only: item.pinOnly)
+                        })) {
+                        Text("Every Step").tag(0)
+                        Divider()
+                        ForEach(1..<9, id: \.self) { n in
+                            Text("First \(String(n)) Steps").tag(n)
+                        }
+                        if let s = item?.pinSteps, s > 8 {
+                            Text("First \(String(s)) Steps").tag(s)
+                        }
+                    }
+                    .labelsHidden()
+                    .help("How many of the denoise's steps it is held for. Let go early, the rest of the steps settle it into the motion: looser, and smoother through it")
+                }
+            }
+            Toggle("Read It as a Reference Too", isOn: Binding(
+                get: { item?.pinOnly != true },
+                set: { v in
+                    guard let item else { return }
+                    model.setPin(id, frames: item.pinFrames,
+                                 steps: item.pinSteps, only: !v)
+                }))
+                .help("Off, it is only where the clip passes: the prompt does not name it")
+            HStack {
+                Button("Unpin") {
+                    model.setPin(id, frames: [], steps: 0, only: false)
+                    model.pinEditing = nil
+                }
+                Spacer()
+                Button("Done") {
+                    take()
+                    if !wrong { model.pinEditing = nil }
+                }
+                .keyboardShortcut(.defaultAction)
+            }
+        }
+        .capsuleControls()
+        .padding(14)
+        .frame(width: 320, alignment: .leading)
+        .onAppear(perform: write)
+    }
+
+    private func write() {
+        typed = (item?.pinFrames ?? []).map {
+            $0 == -1 ? String(localized: "last") : "\($0)"
+        }.joined(separator: ", ")
+        wrong = false
+    }
+
+    private func put(_ frames: [Int]) {
+        guard let item else { return }
+        model.setPin(id, frames: frames, steps: item.pinSteps,
+                     only: item.pinOnly)
+    }
+
+    private func take() {
+        guard item?.pinFrames.isEmpty == false else { return }
+        guard let f = model.pinFrames(typed: typed), !f.isEmpty else {
+            wrong = true
+            return
+        }
+        put(f)
+        write()
     }
 }
 

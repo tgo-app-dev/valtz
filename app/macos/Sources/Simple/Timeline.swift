@@ -1373,7 +1373,7 @@ private struct TimelineTool: View {
             }
                 .font(.system(size: 12))
                 .frame(width: 24, height: 22)
-                .background(RoundedRectangle(cornerRadius: 5).fill(
+                .background(Capsule().fill(
                     on ? Color.accentColor.opacity(0.25)
                        : Color.primary.opacity(hovering && enabled
                                                ? 0.08 : 0)))
@@ -3826,7 +3826,8 @@ final class TimelineNSView: NSView {
                              weight: r.isFolder ? .semibold : .regular)
         f.isBordered = true
         f.isBezeled = true
-        f.bezelStyle = .squareBezel
+        f.bezelStyle = .roundedBezel
+        capsuleShaped(f)
         f.drawsBackground = true
         f.focusRingType = .none
         f.cell?.isScrollable = true

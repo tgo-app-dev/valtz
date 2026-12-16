@@ -414,6 +414,54 @@ Controller::atlas(ProjectId pid)
     }
   }
 
+  // MULTI-SHOT PLANS (DESIGN §4aa): a plan into each take its segments
+  // made (the take's op), and into the timeline its takes were put
+  // together on -- a note, as a flat copy's: the plan may change since.
+  for (const auto& a : all) {
+    const auto at = of.find(a.id);
+    if (a.kind != project::AssetKind::Text || at == of.end() ||
+        std::ranges::find(a.tags, std::string(assist::kPlanTag)) ==
+            a.tags.end()) {
+      continue;
+    }
+    auto doc = plan_document_(*p, a.id);
+    if (!doc.ok()) {
+      continue;
+    }
+    int n = 0;
+    for (const auto& seg : (*doc)["segments"]) {
+      ++n;
+      for (const auto& t : seg["takes"]) {
+        const auto take = AssetId::parse(jget<std::string>(t, "asset", ""));
+        const auto f = take ? of.find(*take) : of.end();
+        if (f == of.end()) {
+          continue;
+        }
+        if (auto m = made_by.find(f->second); m != made_by.end()) {
+          edge(at->second, m->second, "input", "segment",
+               static_cast<int>(n));
+        }
+      }
+    }
+  }
+  for (const auto& a : all) {
+    const auto plan = AssetId::parse(jget<std::string>(a.extra, "plan", ""));
+    const auto at = of.find(a.id);
+    const auto pf = plan ? of.find(*plan) : of.end();
+    if (pf == of.end() || at == of.end()) {
+      continue;
+    }
+    const int o = op(at->second, {{"id", "p:" + a.id.str()},
+                                  {"type", "op"},
+                                  {"op", "assemble-plan"},
+                                  {"into", a.id.str()},
+                                  {"note", true}},
+                     kOpSlots);
+    nodes[o].order = nodes[at->second].order;
+    edge(pf->second, o, "note", "");
+    edge(o, at->second, "made", "");
+  }
+
   // The GENERATE NODES: one that ran, its result here, is that result's
   // op; any other an op of its own after its inputs -- a draft, or one
   // whose result has gone -- its prompt and its row's places on its

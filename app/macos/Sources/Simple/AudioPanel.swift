@@ -518,9 +518,9 @@ private struct ReverbValueField: View {
             .frame(width: 40)
             .padding(.horizontal, 3)
             .padding(.vertical, 1)
-            .background(RoundedRectangle(cornerRadius: 4)
+            .background(Capsule()
                 .fill(Color(nsColor: .textBackgroundColor)))
-            .overlay(RoundedRectangle(cornerRadius: 4)
+            .overlay(Capsule()
                 .strokeBorder(Color(nsColor: .separatorColor)))
             .onAppear { show(shown) }
             .onChange(of: shown) { _, s in

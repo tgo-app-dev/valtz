@@ -2861,6 +2861,67 @@ Controller::rendered_(ProjectId pid, AssetId id, std::uint32_t version,
   });
 }
 
+Result<fs::path>
+Controller::mask_rendered_(ProjectId pid, AssetId id)
+{
+  project::Project* p = project(pid);
+  if (!p) {
+    return make_error(Code::NotFound, msg::kProjectNotOpen);
+  }
+  VALTZ_ASSIGN(project::Asset a, p->asset(id));
+  if (a.cls == AssetClass::Markup) {
+    VALTZ_ASSIGN(fs::path drawn, rendered_(pid, id, 0, 0));
+    VALTZ_ASSIGN(ContentHash key, render_key_(*p, id, 0, 0));
+    return cached_(pid, cache::CacheStore::key_for(key, "mask.png"),
+                   [&](const fs::path& out) -> Status {
+      return media::write_silhouette_png(drawn, out);
+    });
+  }
+  if (a.cls != AssetClass::Composition || a.kind != AssetKind::Video) {
+    return rendered_(pid, id, 0, 0);
+  }
+  VALTZ_ASSIGN(ContentHash key, render_key_(*p, id, 0, 0));
+  return cached_(pid, cache::CacheStore::key_for(key, "mask-709.mov"),
+                 [&](const fs::path& out) -> Status {
+    VALTZ_ASSIGN(media::MovieStack stack,
+                 movie_stack_(pid, id, true, std::nullopt, 1));
+    stack.silhouette = true;
+    for (std::size_t i = 0; i < stack.layers.size() && i < a.layers.size();
+         ++i) {
+      const auto& l = a.layers[i];
+      if (stack.layers[i].id != l.id || !l.source) {
+        continue;
+      }
+      auto s = p->asset(*l.source);
+      stack.layers[i].matte = s.ok() && s->cls == AssetClass::Markup;
+    }
+    VALTZ_ASSIGN(media::PixelSize size, shown_size_(*p, id, 0, 0));
+    return media::encode_movie_stack(stack, rate_of_(*p, a), size,
+                                     fs::path(), out);
+  });
+}
+
+std::optional<AssetId>
+Controller::masked_clip_(project::Project& p, AssetId id)
+{
+  auto a = p.asset(id);
+  if (!a.ok() || a->cls != AssetClass::Composition ||
+      a->kind != AssetKind::Video) {
+    return std::nullopt;
+  }
+  for (const auto& l : a->layers) {
+    if (!l.source) {
+      continue;
+    }
+    auto s = p.asset(*l.source);
+    if (s.ok() && s->kind == AssetKind::Video &&
+        s->cls != AssetClass::Markup) {
+      return *l.source;
+    }
+  }
+  return std::nullopt;
+}
+
 Status
 Controller::upright_input_(ProjectId pid, engine::JobInput& in, bool copy)
 {
@@ -5480,6 +5541,33 @@ Controller::grab_frame(ProjectId pid, AssetId asset, std::int64_t frame,
   t.rate = have.second;
   VALTZ_TRY(set_layer_time(pid, still, placed.second, t));
   return still;
+}
+
+Result<std::pair<AssetId, std::string>>
+Controller::make_inpaint_mask(ProjectId pid, AssetId clip, std::string name)
+{
+  auto undo = command_(pid, "inpaint.mask", clip);
+  project::Project* p = project(pid);
+  if (!p) {
+    return make_error(Code::NotFound, msg::kProjectNotOpen);
+  }
+  VALTZ_ASSIGN(project::Asset a, p->asset(clip));
+  if (a.kind != AssetKind::Video) {
+    return make_error(Code::InvalidArgument, msg::kControlNeedsClip,
+                      {{"name", a.name}});
+  }
+  VALTZ_ASSIGN(auto have, clip_frames_(*p, a));
+  VALTZ_ASSIGN(media::PixelSize size, own_frame_(*p, a, 0));
+  VALTZ_ASSIGN(AssetId mask,
+               new_composition_(pid, *p, AssetClass::Composition, size,
+                                have.second,
+                                name.empty() ? a.name + " mask" : name,
+                                a.folder));
+  VALTZ_TRY(instantiate(pid, clip, mask));
+  VALTZ_ASSIGN(std::string drawn, markup_layer(pid, mask, {}, 0));
+  VALTZ_TRY(stretch_layer(pid, mask, drawn,
+                          std::max<std::int64_t>(1, have.first)));
+  return std::pair{mask, drawn};
 }
 
 Status

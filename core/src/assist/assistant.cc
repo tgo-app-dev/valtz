@@ -1397,6 +1397,11 @@ build_enhance_prompt(const EnhanceRequest& r)
             "so the instruction describes the delivery only."
           : "\nNo reference voice is given: the instruction chooses the "
             "voice too.";
+    } else if (r.target == "audio" && r.sound_effect) {
+      s += "\n\n" + (r.seconds > 0
+                         ? std::format("Sound length: {} seconds.",
+                                       static_cast<int>(r.seconds + 0.5))
+                         : std::string("Sound length: 10 seconds."));
     } else if (r.target == "audio") {
       s += "\n\n" + song_length(r.seconds);
     }

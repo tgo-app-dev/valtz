@@ -163,7 +163,8 @@ names_in(const fs::path& f)
   if (!j.is_object()) {
     return out;
   }
-  for (const char* k : {"_class_name", "model_type"}) {
+  // ("model": a root config naming its model, ACE Music's.)
+  for (const char* k : {"_class_name", "model_type", "model"}) {
     if (const auto s = jget<std::string>(j, k, ""); !s.empty()) {
       out.push_back(s);
     }

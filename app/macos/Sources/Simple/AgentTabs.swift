@@ -59,6 +59,7 @@ extension AppModel {
         case "chat": String(localized: "Look and Add")
         case "none": String(localized: "No Tools")
         case "procedural": String(localized: "Programs")
+        case "plan": String(localized: "Planner")
         default: String(localized: "Valtz Tools")
         }
     }
@@ -68,6 +69,7 @@ extension AppModel {
         case "chat": "eye"
         case "none": "text.bubble"
         case "procedural": "curlybraces"
+        case "plan": "film.stack"
         default: "wand.and.stars"
         }
     }
@@ -81,6 +83,8 @@ extension AppModel {
             String(localized: "Words alone: no Valtz tools, so its context is the conversation’s. Pictures you attach are still shown to it.")
         case "procedural":
             String(localized: "Writes programs — JavaScript in a sandboxed page, with no network or files — and draws them as pictures or clips, kept in Assets with their code.")
+        case "plan":
+            String(localized: "Sets a video prompt up as a multi-shot plan — subjects, actions, camera, lighting, segments — and makes nothing.")
         default:
             String(localized: "Works on the document with the editor’s tools. One tab at a time has them.")
         }

@@ -142,6 +142,8 @@ public:
     ~Unjournaled();
     Unjournaled(const Unjournaled&) = delete;
     Unjournaled& operator=(const Unjournaled&) = delete;
+    // Whether this thread writes outside the journal now.
+    static bool active();
   };
 
 private:

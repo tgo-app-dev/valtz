@@ -38,10 +38,11 @@ struct McpTool {
 };
 
 struct McpContent {
-  std::string type;   // "text" | "image" | "audio"
+  std::string type;   // "text" | "image" | "audio" | "resource"
   std::string text;   // a text's
-  std::string data;   // an image's or a sound's base64
+  std::string data;   // an image's, a sound's or a resource's base64
   std::string mime;
+  std::string uri;    // a resource's (embedded: its blob in `data`)
 };
 
 struct McpCallResult {

@@ -593,9 +593,9 @@ struct TrimValueField: View {
         .padding(.leading, 6)
         .padding(.trailing, 3)
         .padding(.vertical, 2)
-        .background(RoundedRectangle(cornerRadius: 5)
+        .background(Capsule()
             .fill(Color(nsColor: .textBackgroundColor)))
-        .overlay(RoundedRectangle(cornerRadius: 5)
+        .overlay(Capsule()
             .strokeBorder(Color(nsColor: .separatorColor)))
         .onAppear { show(shown) }
         .onChange(of: shown) { _, s in

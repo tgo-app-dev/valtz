@@ -293,6 +293,8 @@ public:
     _relays = has_stage_("relayvsr-upscale");
     // Kandinsky ImageSR 2.0 (DESIGN §4f, §15 0zzzzu): kandinsky-image-sr.
     _kandinsky_sr = has_stage_("kandinsky-image-sr");
+    // ESRGAN (4x-UltraSharp): vpipe 2673a4e0's esrgan-upscale.
+    _esrgan = has_stage_("esrgan-upscale", R"({"hf_dir": "probe"})");
     // Vidu S3 Pro (DESIGN §4y, §15 0zzzzzzz): vidu-s3-generate.
     _vidu = has_stage_("vidu-s3-generate", R"({"hf_dir": "probe"})");
     // ...and its live preview (its third port, "preview"): an older stage
@@ -311,6 +313,33 @@ public:
 #ifdef VPIPE_FEATURE_MINIMAX_H3_KEYFRAMES_WITH_REFERENCES
     _kf_with_refs = vpipe::host_has_feature(
         VPIPE_FEATURE_MINIMAX_H3_KEYFRAMES_WITH_REFERENCES);
+#endif
+    // Its ControlNet beside keyframes, references or a guide (vpipe's
+    // minimax-h3-control-beside-conditions/1).
+#ifdef VPIPE_FEATURE_MINIMAX_H3_CONTROL_BESIDE_CONDITIONS
+    _ctl_beside = vpipe::host_has_feature(
+        VPIPE_FEATURE_MINIMAX_H3_CONTROL_BESIDE_CONDITIONS);
+#endif
+    // Several control clips at once (minimax-h3-several-controls/1).
+#ifdef VPIPE_FEATURE_MINIMAX_H3_SEVERAL_CONTROLS
+    _ctl_several = vpipe::host_has_feature(
+        VPIPE_FEATURE_MINIMAX_H3_SEVERAL_CONTROLS);
+#endif
+    // Pictures pinned at frames and a soundtrack held
+    // (minimax-h3-pins/1).
+#ifdef VPIPE_FEATURE_MINIMAX_H3_PINS
+    _pins = vpipe::host_has_feature(VPIPE_FEATURE_MINIMAX_H3_PINS);
+#endif
+    // UltraFrame's draft enlarged in pixel space
+    // (minimax-h3-pixel-upscale/1).
+#ifdef VPIPE_FEATURE_MINIMAX_H3_PIXEL_UPSCALE
+    _pixel_drafts = vpipe::host_has_feature(
+        VPIPE_FEATURE_MINIMAX_H3_PIXEL_UPSCALE);
+#endif
+    // A clip's second pass on any adapters (minimax-h3-second-pass/1).
+#ifdef VPIPE_FEATURE_MINIMAX_H3_SECOND_PASS
+    _second_passes = vpipe::host_has_feature(
+        VPIPE_FEATURE_MINIMAX_H3_SECOND_PASS);
 #endif
     // A DiT split with another Mac (DESIGN §11c, §15 0zzzm): vpipe's
     // tensor-parallel/1 (weakly imported: an older libvpipe has none) and
@@ -769,6 +798,36 @@ public:
     return _kf_with_refs;
   }
 
+  bool
+  control_beside_conditions() const override
+  {
+    return _ctl_beside;
+  }
+
+  bool
+  pins_pictures() const override
+  {
+    return _pins;
+  }
+
+  bool
+  several_controls() const override
+  {
+    return _ctl_several;
+  }
+
+  bool
+  second_passes() const override
+  {
+    return _second_passes;
+  }
+
+  bool
+  pixel_upscaled_drafts() const override
+  {
+    return _pixel_drafts;
+  }
+
   std::vector<std::string>
   split_families() const override
   {
@@ -1025,6 +1084,7 @@ public:
            (op == kOpTrainLora && _trains_loras) ||
            (op == kOpUpscaleRelay && _relays) ||
            (op == kOpUpscaleKandinsky && _kandinsky_sr) ||
+           (op == kOpUpscaleEsrgan && _esrgan) ||
            (op == kOpGenerateVidu && _vidu);
   }
 
@@ -2179,6 +2239,7 @@ private:
       auto refs = reference_media_(spec, refmod_scratch.path);
       auto guide = guide_media_(spec);
       auto control = control_media_(spec);
+      auto pins = pin_media_(spec);
       // Its guide CLEANED (DESIGN §4e) -- inside this job, before its
       // graph: the guide read from what that made.
       if (guide.ok() && *guide &&
@@ -2209,6 +2270,7 @@ private:
               : !refs.ok() ? Result<vp::BuiltGraph>(refs.error())
               : !guide.ok() ? Result<vp::BuiltGraph>(guide.error())
               : !control.ok() ? Result<vp::BuiltGraph>(control.error())
+              : !pins.ok() ? Result<vp::BuiltGraph>(pins.error())
                             : [&] {
                                 // This Mac's keep rule for H3's DiT (a
                                 // split rank's share too), as a picture's.
@@ -2217,7 +2279,8 @@ private:
                                 return vp::build_video(
                                     here, *first, *refs, *last, enc,
                                     *guide ? &**guide : nullptr,
-                                    *control ? &**control : nullptr);
+                                    *control ? &**control : nullptr,
+                                    *pins);
                               }();
     } else if (spec.op == kOpMakeRefMod) {
       built = vp::build_make_refmod(spec);
@@ -2562,6 +2625,14 @@ private:
     // refine is its main work -- an upscale by it too, whose frames are
     // written as they are decoded, not restored a group at a time.
     const bool regen = !spec.model.regenerate_lora.empty();
+    // DWD UltraFrame's two stages are counted alike: its draft, the draft
+    // enlarged, the refine.
+    // ...and a clip made in TWO PASSES.
+    const Json tn = jget(spec.params, "tuning", Json::object());
+    const bool two_stage =
+        spec.op == kOpGenerateVideo &&
+        (jget(tn, "ultraframe", false) || jget(tn, "two_pass", false)) &&
+        !spec.model.latent_upscaler.empty();
     // An interpolation, as an upscale: its frames written are the whole.
     const bool interpolating = spec.op == kOpInterpolateVideo;
     // A guide, as an interpolation: its frames written are the whole.
@@ -2575,18 +2646,25 @@ private:
             extracting,
         group,
         parts.is_array() ? static_cast<int>(parts.size()) : 0);
-    if (regen) {
+    if (regen || two_stage) {
       progress.set_regenerate(spec.op == kOpGenerateVideo);
     }
     if (g.refine_steps > 0) {
       progress.set_refine(g.preview_steps, g.refine_steps);
     }
+    // A draft enlarged frame by frame: counted as its frames go by a tap,
+    // asked at each poll once the graph runs.
+    progress.set_frames(g.frames_tap.empty() ? 0 : g.frames_out);
+    std::optional<vp::TapWatch> frames_done;
     std::uint64_t progress_seen = 0;
     std::optional<vp::JobPhase> phase;
     double sent = 0;
     auto report = [&](bool force) {
       const double t = std::chrono::duration<double>(
           std::chrono::steady_clock::now().time_since_epoch()).count();
+      if (frames_done) {
+        progress.set_frames_done(frames_done->read());
+      }
       // A count that moved, or -- while one is counting -- a second gone
       // by: its estimate has moved on (job-progress.h), and a long unit
       // must not leave the bar still.
@@ -2701,6 +2779,9 @@ private:
       fail_(q, Code::Engine, std::format("vpipe launch failed (status {})",
                                          st.code));
       return;
+    }
+    if (!g.frames_tap.empty()) {
+      frames_done.emplace(h.stage(g.frames_tap));
     }
     if (reports) {
       report(/*force=*/true);  // nothing counted yet: preparing
@@ -3534,6 +3615,38 @@ private:
     return w;
   }
 
+  // The PICTURES PINNED at frames of the clip (inputs "pin", param "pins":
+  // [{frame, steps}], one each in the inputs' order).
+  static Result<std::vector<vp::PinMedia>>
+  pin_media_(const JobSpec& spec)
+  {
+    std::vector<vp::PinMedia> out;
+    const Json pins = jget(spec.params, "pins", Json::array());
+    for (const auto& in : spec.inputs) {
+      if (in.role != "pin") {
+        continue;
+      }
+      if (in.info.type != media::MediaType::Image ||
+          out.size() >= pins.size()) {
+        return make_error(Code::InvalidArgument,
+                          "a picture is pinned at a frame it names");
+      }
+      VALTZ_ASSIGN(media::PixelSize sz, media::oriented_size(in.path));
+      const Json& p = pins[out.size()];
+      vp::PinMedia m;
+      m.picture = {in.path, sz, in.info.frame.alpha != media::AlphaMode::None,
+                   true, in.hash};
+      m.frame = jget(p, "frame", 0);
+      m.steps = jget(p, "steps", 0);
+      out.push_back(std::move(m));
+    }
+    if (out.size() != pins.size()) {
+      return make_error(Code::InvalidArgument,
+                        "a picture pinned is missing from the job");
+    }
+    return out;
+  }
+
   // The CONTROL CLIP a clip follows (param "controlnet", input
   // "control": a clip, or a timeline drawn for the job), if it has one.
   static Result<std::optional<vp::ControlMedia>>
@@ -3542,19 +3655,46 @@ private:
     if (!spec.params.contains("controlnet")) {
       return std::optional<vp::ControlMedia>();
     }
+    vp::ControlMedia cm;
     for (const auto& in : spec.inputs) {
-      if (in.role != "control") {
-        continue;
+      const bool clip = in.info.type == media::MediaType::Video;
+      if (in.role == "control") {
+        if (!clip) {
+          return make_error(Code::InvalidArgument,
+                            "a control is a clip: this is none");
+        }
+        // The first, then the further ones, in the job's order.
+        if (cm.clip.empty()) {
+          cm.clip = in.path;
+          cm.hash = in.hash;
+        } else {
+          cm.more_clips.push_back(in.path);
+        }
+      } else if (in.role == "inpaint") {
+        if (!clip) {
+          return make_error(Code::InvalidArgument,
+                            "an inpainted clip is a clip: this is none");
+        }
+        cm.inpaint = in.path;
+      } else if (in.role == "mask") {
+        if (!clip && in.info.type != media::MediaType::Image) {
+          return make_error(Code::InvalidArgument,
+                            "an inpaint mask is a clip or a picture");
+        }
+        cm.mask = in.path;
+        cm.mask_still = !clip;
       }
-      if (in.info.type != media::MediaType::Video) {
-        return make_error(Code::InvalidArgument,
-                          "a control is a clip: this is none");
-      }
-      return std::optional<vp::ControlMedia>(
-          vp::ControlMedia{in.path, in.hash});
     }
-    return make_error(Code::InvalidArgument,
-                      "a clip following a control clip names no clip");
+    if (cm.inpaint.empty() != cm.mask.empty()) {
+      return make_error(Code::InvalidArgument,
+                        "an inpainted clip needs both the clip and its "
+                        "mask");
+    }
+    if (cm.clip.empty() && cm.inpaint.empty()) {
+      return make_error(Code::InvalidArgument,
+                        "a clip following a control clip names no clip");
+    }
+    return std::optional<vp::ControlMedia>(std::move(cm));
   }
 
   // An FL2VA clip GUIDED through the tail of the clip it continues
@@ -3578,6 +3718,7 @@ private:
         }
         vp::GuideMedia m;
         m.sound_only = true;
+        m.held = jget(spec.params, "audio_held", false);
         m.audio = true;
         m.clip = in.path;
         m.hash = in.hash;
@@ -4164,6 +4305,7 @@ private:
   vpipe::StageHandle                    _cmd_stage{};
   bool                                  _relays = false;
   bool                                  _kandinsky_sr = false;
+  bool                                  _esrgan = false;
   bool                                  _vidu = false;
   bool                                  _vidu_previews = false;
   bool                                  _splits_dit = false;
@@ -4173,6 +4315,11 @@ private:
   bool                                  _splits_decode = false;
   bool                                  _parts_apart = false;
   bool                                  _kf_with_refs = false;
+  bool                                  _ctl_beside = false;
+  bool                                  _ctl_several = false;
+  bool                                  _pins = false;
+  bool                                  _pixel_drafts = false;
+  bool                                  _second_passes = false;
   std::vector<std::string>              _split_families;
   std::uint64_t                         _flops_scanned = 0;
   // The wired limit (set_wired_limit_mb), under _mu: the one asked (0

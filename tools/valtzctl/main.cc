@@ -200,6 +200,10 @@ usage()
       "         (a continuation's guide: the clip's last seconds, rounded\n"
       "         up to a length the model takes -- 17n + 5 frames for H3 --\n"
       "         on a timeline of their own; --continue it)\n"
+      "  inpaint-mask <project.valtz> <clip-id> [name]\n"
+      "         (an inpaint mask to draw: a timeline of the clip with a\n"
+      "         markup over its length -- `layers ... shape|stroke` on it;\n"
+      "         what is drawn is made again by `video --mask` it)\n"
       "  grab <project.valtz> <clip-id> <frame> [name]\n"
       "         (a still of the clip's frame: a still composition showing\n"
       "         it from that mark-in)\n"
@@ -259,6 +263,16 @@ usage()
       "         settled for that model, kept in the Tunes folder)\n"
       "  tunes <project.valtz> show <asset-id> [<model-id>]  (its values;\n"
       "         refused for another model's)\n"
+      "  plan <project.valtz> new [name] [--fps 24|25|30000/1001]\n"
+      "         [--size WxH] [--ref <asset|file>]...  (a MULTI-SHOT PLAN:\n"
+      "         its subjects, actions, camera, guides and segments)\n"
+      "  plan <project.valtz> list | show <plan> [--json] |\n"
+      "         edit <plan> '<op>' | '[<op>, ...]'  (assist::edit_plan's\n"
+      "         ops, one command) | prompt <plan> <segment> |\n"
+      "         enhance <plan> <segment> | make <plan> <segment> |\n"
+      "         start <plan> [--landing library|timeline|tray] |\n"
+      "         assemble <plan>  (segments made in order, each continued\n"
+      "         from the take before, then put together on a timeline)\n"
       "  auto   (what the model field's Auto picks, per modality and op)\n"
       "  ext [list]           (extension packages found at launch: each\n"
       "         one's state, what it brings, what was withheld and why)\n"
@@ -343,7 +357,12 @@ usage()
       "        [--tune k=v,...]\n"
       "        [--ref <file|asset-id> [--whole|--latents-only]]...\n"
       "        [--continue <clip>] [--audio-guide <sound>]\n"
-      "        [--control <clip>]  (followed: FL2VA's ControlNet)\n"
+      "        [--pin [<picture>]@<frame|1.5s|-1>[:<steps>] ...]\n"
+      "        [--control <clip> [--control-strength s]]...  (followed: "
+      "H3's ControlNet; several summed)\n"
+      "        [--mask <clip|picture|timeline> [--inpaint <clip>]]\n"
+      "            (inpainted: the clip made again where the mask is white\n"
+      "            -- a drawn mask's clip its own -- kept elsewhere)\n"
       "        [--tail-seconds s] [--latents | --clean] [--through]\n"
       "        [--song-sound]\n"
       "        [--keep-latents] [--regenerate | --no-regenerate]\n"
@@ -398,6 +417,28 @@ usage()
       "        words is headers alone, [Instrumental]. No score: no\n"
       "        --plan, no --score. 44.1 kHz, up to 6 min; Fast and Med\n"
       "        hold its flow matching in int8 on an M5. A WAV)\n"
+      "  audio <project.valtz> <prompt> --model ace-music-v1-flash\n"
+      "        [--plan full|off] [--score <file.abc>] [--max-seconds s]\n"
+      "        [--steps n] [--speed|--quality] [--seed n]\n"
+      "        [--tune lm_weights=bits4|bits8|bf16,language=zh,...]\n"
+      "        (a song by ACE Music -- https://acemusic.ai -- V1 Flash:\n"
+      "        the prompt is its description, in sentences -- genre,\n"
+      "        mood, tempo, instruments, voice; required -- then lyrics\n"
+      "        under [Verse] / [Chorus] headers, a header may carry a\n"
+      "        direction, [Verse - soft vocals]; none, an instrumental.\n"
+      "        It plans the song and a score (--plan off: none), up to\n"
+      "        10 min; 48 kHz. Lyrics not in English: --tune language=,\n"
+      "        else Chinese, Japanese, Korean, Russian by their script.\n"
+      "        Favor picks the language model: Fast 4-bit, Med Auto, Fine\n"
+      "        bf16. ACE Music v1 Flash Community License. A WAV)\n"
+      "  audio <project.valtz> <prompt> --model moss-soundeffect-v2\n"
+      "        [--max-seconds s] [--speed|--quality] [--seed n]\n"
+      "        [--tune cfg_scale=4]\n"
+      "        (a SOUND EFFECT, MOSS-SoundEffect v2.0: the whole prompt\n"
+      "        is its description -- what makes the sound, where, how\n"
+      "        it changes; English or Chinese -- --max-seconds its\n"
+      "        length, exactly (10 s unasked, 30 at most). 48 kHz mono;\n"
+      "        100 steps, int8 on an M5 at Fast and Med. A WAV)\n"
       "  audio <project.valtz> <prompt> --model moss-tts-v1.5[-w8g64]\n"
       "        [--voice <file|asset>] [--seconds s] [--seed n]\n"
       "        (SPEECH, MOSS-TTS: the prompt is its fields -- lines\n"
@@ -590,7 +631,7 @@ usage()
       "  flatten <project.valtz> <picture-id> -o <file.png> [--page P]\n"
       "  tuning <model-id> [--speed|--quality] [--edit] [--continues]\n"
       "         [--tune k=v,...]\n"
-      "         [--turbo none|<id>|<file>] [--lora <file>[:scale]]...\n"
+      "         [--turbo none|<id>|<file>] [--lora <file>[:scale][@1|@2]]...\n"
       "         [--dit <file|folder>] [--vae <file|folder>]\n"
       "         [--dial <file>[:strength] | --dial <file>@x:s,x:s,...]...\n"
       "         (Favor's options for the model -- their values at the\n"
@@ -657,7 +698,9 @@ usage()
       "          shown an edit's pictures; name them <image1>.. in the\n"
       "          prompt, the base first. --audio: a song, written by\n"
       "          the song writer of Auto's model (YuE2's; with --model\n"
-      "          minimax-music3, its sectioned description) to --seconds.\n"
+      "          minimax-music3, its sectioned description; with --model\n"
+      "          ace-music-v1-flash, its description in sentences) to\n"
+      "          --seconds.\n"
       "          --video: a clip written to MiniMax H3's own guide --\n"
       "          from words, opening on --first (ending on --last:\n"
       "          FL2VA; --last alone: L2VA), or from references (Auto's\n"
@@ -1236,11 +1279,18 @@ lora_arg(Json& tuning, const std::string& flag, const std::string& v)
   // path:kind:scale still reads: the last number is the strength.) Any
   // number: 0 off, negative the adapter subtracted (the core holds it
   // to -2..2); not a number, 1.
-  std::string path = v;
+  // "@1" / "@2" at its end: the pass of two it runs in (two_pass=true).
+  std::string spec = v;
+  int pass = 0;
+  if (spec.ends_with("@1") || spec.ends_with("@2")) {
+    pass = spec.back() - '0';
+    spec.resize(spec.size() - 2);
+  }
+  std::string path = spec;
   double scale = 1.0;
-  if (const auto c = v.find(':'); c != std::string::npos) {
-    path = v.substr(0, c);
-    const std::string s = v.substr(v.rfind(':') + 1);
+  if (const auto c = spec.find(':'); c != std::string::npos) {
+    path = spec.substr(0, c);
+    const std::string s = spec.substr(spec.rfind(':') + 1);
     char* end = nullptr;
     const double d = std::strtod(s.c_str(), &end);
     if (!s.empty() && end == s.c_str() + s.size() && std::isfinite(d)) {
@@ -1259,7 +1309,21 @@ lora_arg(Json& tuning, const std::string& flag, const std::string& v)
   if (!tuning.contains("turbo")) {
     tuning["turbo"] = true;
   }
-  tuning["loras"].push_back({{"path", path}, {"scale", scale}, {"on", true}});
+  // One entry a file: the core keeps the first, so a second -- another
+  // strength, the other pass -- would be dropped without a word.
+  for (const auto& had : tuning["loras"]) {
+    if (jget<std::string>(had, "path", "") == path) {
+      std::cerr << "valtzctl: --lora " << path
+                << " is given twice: a LoRA has one strength, in both "
+                   "passes or one\n";
+      std::exit(2);
+    }
+  }
+  Json l = {{"path", path}, {"scale", scale}, {"on", true}};
+  if (pass != 0) {
+    l["pass"] = pass;
+  }
+  tuning["loras"].push_back(std::move(l));
   return true;
 }
 
@@ -2282,8 +2346,12 @@ agent_command(Controller& c, std::vector<std::string> args)
       req.backend = next();
     } else if (a == "--skills") {
       // Its Valtz tools: full (edits), chat (looks and adds), procedural
-      // (writes programs and draws them), none.
+      // (writes programs and draws them), plan (sets a video prompt up
+      // as a multi-shot plan), none.
       req.skills = next();
+    } else if (a == "--plan-model") {
+      // A planner's: the Video card's model (none: Auto).
+      req.render["model"] = next();
     } else if (a == "--skill") {
       // A SKILL loaded with the request (a folder with a SKILL.md, or
       // one; repeatable): its text the model's, its name the transcript's.
@@ -2513,6 +2581,12 @@ agent_command(Controller& c, std::vector<std::string> args)
         (void)c.agent_say(*id, more);
       }
     } else if (state == "stopped") {
+      // A planner's plan (skills "plan"): the Planner opens it.
+      if (const std::string plan = jget<std::string>(st, "plan", "");
+          !plan.empty()) {
+        std::fprintf(stderr, "agent: its plan is %s (plan show)\n",
+                     plan.c_str());
+      }
       // Its transcript, in the project's Assets (DESIGN §9b).
       if (auto t = AssetId::parse(jget<std::string>(st, "transcript", ""))) {
         if (auto a = c.project(req.project)->asset(*t); a.ok()) {
@@ -2865,6 +2939,9 @@ main(int argc, char** argv)
                     cmd == "auto" || cmd == "agent" ||
                     (cmd == "serve" && !args.empty() && args[0] == "run") ||
                     (cmd == "micro" && !args.empty() && args[0] == "ask") ||
+                    // A plan's takes made, its prompts enhanced -- and
+                    // what its Auto would run, read.
+                    cmd == "plan" ||
                     // A generate node run.
                     (cmd == "gen" && args.size() > 1 && args[1] == "start") ||
                     // (Favor's options as the app has them: a refiner
@@ -3144,6 +3221,12 @@ main(int argc, char** argv)
       }
       std::printf("%s%s\n", f["name"].get<std::string>().c_str(),
                   feats.c_str());
+      // The attribution its license asks for (ACE Music's).
+      if (const Json cr = jget(f, "credit", Json()); cr.is_object()) {
+        std::printf("  made with %s -- %s\n",
+                    jget<std::string>(cr, "name", "").c_str(),
+                    jget<std::string>(cr, "url", "").c_str());
+      }
       for (const auto& m : f["members"]) {
         // Its configuration alone (catalog `frame`): runs with a DiT
         // given apart.
@@ -4049,6 +4132,17 @@ main(int argc, char** argv)
                   project::to_str(a.origin), a.head,
                   fit_columns(a.name, 32, /*middle=*/true).c_str(),
                   detail.c_str(), stale.c_str());
+      // Its file and tags: what a save keeps, where it is.
+      if (auto v = p->version(a.id); v.ok() && !v->blob.empty()) {
+        std::printf("    blob %s\n", v->blob.hash.hex().c_str());
+      }
+      if (!a.tags.empty()) {
+        std::string t;
+        for (const auto& x : a.tags) {
+          t += (t.empty() ? "" : ",") + x;
+        }
+        std::printf("    tags %s\n", t.c_str());
+      }
       for (const auto& m : a.modifiers) {
         std::printf("    modifier %s%s %s\n", m.kind.c_str(),
                     m.layer.empty() ? "" : (" @" + m.layer).c_str(),
@@ -5592,7 +5686,8 @@ main(int argc, char** argv)
       cmd == "rename" || cmd == "modify" || cmd == "capture" ||
       cmd == "instantiate" || cmd == "land" || cmd == "place" ||
       cmd == "guide" || cmd == "grab" || cmd == "latent" ||
-      cmd == "attach-beats" || cmd == "bookmarks") {
+      cmd == "attach-beats" || cmd == "bookmarks" ||
+      cmd == "inpaint-mask") {
     if (args.empty()) {
       return usage();
     }
@@ -5852,6 +5947,18 @@ main(int argc, char** argv)
       }
       return 0;
     }
+    if (cmd == "inpaint-mask") {
+      auto m = c.make_inpaint_mask(*pid, *aid, args.size() > 2 ? args[2]
+                                                              : "");
+      if (!m.ok()) {
+        return fail(m.error());
+      }
+      std::printf("%s  draw on its layer %s (white where it is made "
+                  "again), then video ... --mask %s\n",
+                  m->first.str().c_str(), m->second.c_str(),
+                  m->first.str().c_str());
+      return 0;
+    }
     Result<AssetId> made = make_error(Code::InvalidArgument, "");
     if (cmd == "grab") {
       if (args.size() < 3) {
@@ -6096,6 +6203,286 @@ main(int argc, char** argv)
     }
     return 0;
   }
+  if (cmd == "plan") {
+    // THE MULTI-SHOT PLANNER (DESIGN §4aa, Controller::plan_op).
+    if (args.size() < 2) {
+      return usage();
+    }
+    auto pid = open_or_fail(c, args[0]);
+    if (!pid.ok()) {
+      return fail(pid.error());
+    }
+    const std::string sub = args[1];
+    auto call = [&](Json req) -> Result<Json> {
+      return c.plan_op(*pid, req);
+    };
+    // A plan's state, a segment a line.
+    auto show = [&](const Json& r) {
+      const Json& d = r["doc"];
+      const Json fps = d["fps"];
+      std::printf("%s  %s  %lldx%lld @ %lld/%lld fps, %lld frames%s\n",
+                  jget<std::string>(r, "plan", "").c_str(),
+                  jget<std::string>(r, "name", "").c_str(),
+                  static_cast<long long>(jget<std::int64_t>(d, "width", 0)),
+                  static_cast<long long>(jget<std::int64_t>(d, "height", 0)),
+                  static_cast<long long>(fps[0].get<std::int64_t>()),
+                  static_cast<long long>(fps[1].get<std::int64_t>()),
+                  static_cast<long long>(jget<std::int64_t>(r, "length", 0)),
+                  jget(r, "running", false) ? "  (making)" : "");
+      for (const auto& t : d["subjects"]) {
+        std::printf("  subject %s %s (%s): %zu block(s)\n",
+                    jget<std::string>(t, "id", "").c_str(),
+                    jget<std::string>(t, "name", "").c_str(),
+                    jget<std::string>(t, "kind", "").c_str(),
+                    t["blocks"].size());
+      }
+      for (const char* k : {"actions", "camera"}) {
+        for (const auto& b : d[k]) {
+          std::printf("  %-7s %s %5lld-%-5lld %s%s\n", k,
+                      jget<std::string>(b, "id", "").c_str(),
+                      static_cast<long long>(jget<std::int64_t>(b, "start",
+                                                                0)),
+                      static_cast<long long>(jget<std::int64_t>(b, "end", 0)),
+                      jget<std::string>(b, "shot", "") == "append" ? "+ "
+                                                                   : "",
+                      utf8_truncate(jget<std::string>(b, "text", ""), 60)
+                          .c_str());
+        }
+      }
+      for (const auto& g : d["guides"]) {
+        std::printf("  guide   %s %s %s at %lld [%lld, %lld)\n",
+                    jget<std::string>(g, "id", "").c_str(),
+                    jget<std::string>(g, "kind", "").c_str(),
+                    jget<std::string>(g, "asset", "").c_str(),
+                    static_cast<long long>(jget<std::int64_t>(g, "start", 0)),
+                    static_cast<long long>(jget<std::int64_t>(g, "in", 0)),
+                    static_cast<long long>(jget<std::int64_t>(g, "out", 0)));
+      }
+      for (const auto& g : d["segments"]) {
+        const std::string id = jget<std::string>(g, "id", "");
+        const Json st = jget(r["states"], id.c_str(), Json::object());
+        std::printf("  segment %s %5lld-%-5lld %s%s  prompt %s, take %s, "
+                    "continuation %s\n",
+                    id.c_str(),
+                    static_cast<long long>(jget<std::int64_t>(g, "start", 0)),
+                    static_cast<long long>(jget<std::int64_t>(g, "end", 0)),
+                    jget<std::string>(r["runs_on"], id.c_str(), "").c_str(),
+                    jget<std::string>(g["continue"], "method", "").empty()
+                        ? ""
+                        : (" <- " + jget<std::string>(g["continue"],
+                                                      "method", ""))
+                              .c_str(),
+                    jget<std::string>(st, "prompt", "").c_str(),
+                    jget<std::string>(st, "generation", "").c_str(),
+                    jget<std::string>(st, "continuation", "").c_str());
+      }
+    };
+    auto asset_arg = [&](const std::string& a) -> Result<std::string> {
+      auto id = reference_asset(c, *pid, a);
+      if (!id.ok()) {
+        return id.error();
+      }
+      return id->str();
+    };
+    if (sub == "new") {
+      Json req = {{"action", "create"}};
+      Json refs = Json::array();
+      for (std::size_t i = 2; i < args.size(); ++i) {
+        if (args[i] == "--fps" && i + 1 < args.size()) {
+          const std::string f = args[++i];
+          if (const auto slash = f.find('/'); slash != std::string::npos) {
+            req["fps"] = {std::stoll(f.substr(0, slash)),
+                          std::stoll(f.substr(slash + 1))};
+          } else {
+            req["fps"] = std::stod(f);
+          }
+        } else if (args[i] == "--size" && i + 1 < args.size()) {
+          int w = 0, h = 0;
+          if (std::sscanf(args[++i].c_str(), "%dx%d", &w, &h) == 2) {
+            req["width"] = w;
+            req["height"] = h;
+          }
+        } else if (args[i] == "--ref" && i + 1 < args.size()) {
+          auto a = asset_arg(args[++i]);
+          if (!a.ok()) {
+            return fail(a.error());
+          }
+          refs.push_back(*a);
+        } else {
+          req["name"] = args[i];
+        }
+      }
+      req["refs"] = refs;
+      auto r = call(req);
+      if (!r.ok()) {
+        return fail(r.error());
+      }
+      show(*r);
+      return 0;
+    }
+    if (sub == "list") {
+      auto r = call({{"action", "list"}});
+      if (!r.ok()) {
+        return fail(r.error());
+      }
+      for (const auto& p : (*r)["plans"]) {
+        std::printf("%s  %s  %zu segment(s), %lld frames\n",
+                    jget<std::string>(p, "asset", "").c_str(),
+                    jget<std::string>(p, "name", "").c_str(),
+                    jget<std::size_t>(p, "segments", 0),
+                    static_cast<long long>(jget<std::int64_t>(p, "length",
+                                                              0)));
+      }
+      return 0;
+    }
+    if (args.size() < 3) {
+      return usage();
+    }
+    const std::string plan = args[2];
+    const std::string seg = args.size() > 3 ? args[3] : "";
+    if (sub == "show") {
+      auto r = call({{"action", "read"}, {"plan", plan}});
+      if (!r.ok()) {
+        return fail(r.error());
+      }
+      if (args.size() > 3 && args[3] == "--json") {
+        std::cout << to_text(*r, 2) << "\n";
+      } else {
+        show(*r);
+      }
+      return 0;
+    }
+    if (sub == "edit" && args.size() > 3) {
+      Json ops = Json::parse(args[3], nullptr, false);
+      if (ops.is_discarded()) {
+        std::fprintf(stderr, "not JSON: %s\n", args[3].c_str());
+        return 2;
+      }
+      auto r = call({{"action", "edit"},
+                     {"plan", plan},
+                     {"ops", ops.is_array() ? ops : Json::array({ops})}});
+      if (!r.ok()) {
+        return fail(r.error());
+      }
+      show(*r);
+      std::printf("made: %s\n", to_text((*r)["made"]).c_str());
+      return 0;
+    }
+    if (sub == "prompt" && !seg.empty()) {
+      auto r = call({{"action", "build_prompt"}, {"plan", plan},
+                     {"segment", seg}});
+      if (!r.ok()) {
+        return fail(r.error());
+      }
+      std::printf("%s\n",
+                  jget<std::string>((*r)["prompt"], "text", "").c_str());
+      return 0;
+    }
+    if (sub == "enhance" && !seg.empty()) {
+      auto r = call({{"action", "enhance_prompt"}, {"plan", plan},
+                     {"segment", seg}});
+      if (!r.ok()) {
+        return fail(r.error());
+      }
+      const auto job = JobId::parse(jget<std::string>(*r, "job", ""));
+      const int rc = job ? follow(c, *job) : 1;
+      auto now = call({{"action", "read"}, {"plan", plan}});
+      if (now.ok()) {
+        for (const auto& s : (*now)["doc"]["segments"]) {
+          if (jget<std::string>(s, "id", "") == seg) {
+            std::printf("%s\n",
+                        jget<std::string>(s["prompt"], "text", "").c_str());
+          }
+        }
+      }
+      return rc;
+    }
+    if (sub == "make" && !seg.empty()) {
+      Json mk = {{"action", "generate"}, {"plan", plan}, {"segment", seg}};
+      for (std::size_t i = 3; i + 1 < args.size(); ++i) {
+        if (args[i] == "--landing") {
+          mk["landing"] = args[++i];
+        }
+      }
+      auto r = call(mk);
+      if (!r.ok()) {
+        return fail(r.error());
+      }
+      if (jget(*r, "held", false)) {
+        std::printf("held until the take before it is made\n");
+        return 0;
+      }
+      const auto job = JobId::parse(jget<std::string>(*r, "job", ""));
+      return job ? follow(c, *job) : 1;
+    }
+    if (sub == "assemble" || sub == "start") {
+      Json req = {{"action", sub}, {"plan", plan}, {"landing", "library"}};
+      for (std::size_t i = 3; i + 1 < args.size(); ++i) {
+        if (args[i] == "--landing") {
+          req["landing"] = args[++i];
+        }
+      }
+      auto r = call(req);
+      if (!r.ok()) {
+        return fail(r.error());
+      }
+      if (r->contains("composition")) {
+        std::printf("put together: %s\n",
+                    jget<std::string>(*r, "composition", "").c_str());
+        return 0;
+      }
+      // Each take as it is made (a held one's job comes later), then
+      // the composition put together from them.
+      std::set<std::string> followed;
+      for (int round = 0; round < 1000; ++round) {
+        auto now = call({{"action", "read"}, {"plan", plan}});
+        if (!now.ok()) {
+          return fail(now.error());
+        }
+        std::optional<JobId> next;
+        for (const auto& [a, t] : (*now)["takes"].items()) {
+          const std::string j = jget<std::string>(t, "job", "");
+          if (jget<std::string>(t, "state", "") == "making" &&
+              !followed.contains(j)) {
+            next = JobId::parse(j);
+            followed.insert(j);
+            break;
+          }
+        }
+        if (next) {
+          if (follow(c, *next) != 0) {
+            return 1;
+          }
+          continue;
+        }
+        if (!jget(*now, "running", false)) {
+          break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(250));
+      }
+      // Put together as the last one landed.
+      for (int i = 0; i < 120; ++i) {
+        auto all = c.project(*pid)->assets();
+        std::string comp;
+        std::int64_t newest = 0;
+        for (const auto& a : *all) {
+          if (jget<std::string>(a.extra, "plan", "") == plan &&
+              a.created_ms > newest) {
+            newest = a.created_ms;
+            comp = a.id.str();
+          }
+        }
+        if (!comp.empty()) {
+          std::printf("put together: %s\n", comp.c_str());
+          return 0;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(250));
+      }
+      std::fprintf(stderr, "not put together\n");
+      return 1;
+    }
+    return usage();
+  }
   if (cmd == "tunes") {
     // Favor's Custom values SAVED as tune assets (Controller::tune_op).
     if (args.empty()) {
@@ -6240,6 +6627,22 @@ main(int argc, char** argv)
                       ? name(jget<std::string>(n, "prompt", "")).c_str()
                       : "-",
                   refs.empty() ? "-" : refs.c_str());
+      if (const Json x = jget(n, "extra", Json::object());
+          x.is_object() && !x.empty()) {
+        std::string said;
+        for (const auto& [k, v] : x.items()) {
+          if (k == "row" || k == "voices" || k == "voice_texts") {
+            continue;
+          }
+          said += std::format("{}{}={}", said.empty() ? "" : ", ", k,
+                              k == "continue_from" && v.is_string()
+                                  ? name(v.get<std::string>())
+                                  : to_text(v));
+        }
+        if (!said.empty()) {
+          std::printf("    asked: %s\n", said.c_str());
+        }
+      }
       if (st.is_object() && !st.empty()) {
         std::printf("    started: seed %lld%s, %s -> %s\n",
                     static_cast<long long>(jget<std::int64_t>(st, "seed", 0)),
@@ -6296,6 +6699,27 @@ main(int argc, char** argv)
         Json settings = Json::object();
         for (std::size_t i = 3; i < args.size(); ++i) {
           settings.update(tune_spec(args[i]));
+        }
+        // What its settings do not say ("set <node> keep_latents=true,
+        // continue_from=<clip>,continue_latents=true,regenerate=false"):
+        // its extra (regenerate=default: as the core decides).
+        if (action == "set") {
+          Json extra = Json::object();
+          for (const char* k : {"keep_latents", "regenerate", "continue_from",
+                                "continue_latents", "continue_through",
+                                "clean_guide", "tail_seconds"}) {
+            if (settings.contains(k)) {
+              Json v = settings[k];
+              if (v.is_string() && (v == "default" || v == "null")) {
+                v = nullptr;
+              }
+              extra[k] = v;
+              settings.erase(k);
+            }
+          }
+          if (!extra.empty()) {
+            settings["extra"] = extra;
+          }
         }
         // Custom's values ("tune <node> steps=6,sage_attn=true"): its
         // Favor Custom, from the preference it has.
@@ -6698,7 +7122,7 @@ main(int argc, char** argv)
         lora_arg(req.tuning, a, next());
       } else if (a == "--first" || a == "--last" || a == "--ref" ||
                  a == "--continue" || a == "--audio-guide" ||
-                 a == "--control") {
+                 a == "--control" || a == "--mask" || a == "--inpaint") {
         auto r = reference_asset(c, *pid, next());
         if (!r.ok()) {
           return fail(r.error());
@@ -6713,11 +7137,57 @@ main(int argc, char** argv)
           // The sound the clip is made to (FL2VA): lips follow a voice.
           req.audio_guide = *r;
         } else if (a == "--control") {
-          // The clip it follows (FL2VA's ControlNet): cut to its length.
-          req.control = *r;
+          // The clip it follows (H3's ControlNet): cut to its length.
+          // Given again, a further control beside it (a depth and a
+          // pose), each its own stream, their contributions summed.
+          if (!req.control) {
+            req.control = *r;
+          } else {
+            req.more_controls.push_back(*r);
+          }
+        } else if (a == "--mask") {
+          // Inpainted: white where it is made again (a timeline drawn
+          // over a clip: its markup, the clip its own).
+          req.inpaint_mask = *r;
+        } else if (a == "--inpaint") {
+          req.inpaint = *r;
         } else {
           req.continue_from = *r;
         }
+      } else if (a == "--pin") {
+        // A PICTURE PINNED at a frame: <picture>@<frame | 1.5s>[:<steps>]
+        // -- no picture, the --ref before it, read as a reference too.
+        // Frame -1 is the last; steps, how many of the denoise's it is
+        // held for (none: all).
+        std::string spec = next();
+        const auto at = spec.rfind('@');
+        if (at == std::string::npos || at + 1 >= spec.size()) {
+          return usage();
+        }
+        GenerateVideoRequest::PinnedPicture pin;
+        if (at == 0) {
+          if (req.references.empty()) {
+            return usage();
+          }
+          pin.picture = req.references.back();
+        } else {
+          auto r = reference_asset(c, *pid, spec.substr(0, at));
+          if (!r.ok()) {
+            return fail(r.error());
+          }
+          pin.picture = *r;
+        }
+        std::string where = spec.substr(at + 1);
+        if (const auto colon = where.find(':'); colon != std::string::npos) {
+          pin.steps = std::atoi(where.c_str() + colon + 1);
+          where.resize(colon);
+        }
+        pin.frame = where.ends_with('s')
+                        ? static_cast<int>(std::lround(
+                              std::atof(where.c_str()) *
+                              (req.fps > 0 ? req.fps : 24.0)))
+                        : std::atoi(where.c_str());
+        req.pins.push_back(pin);
       } else if (a == "--whole") {
         // The --ref before it kept whole: not cut to the clip's length.
         if (req.references.empty()) {
@@ -6730,6 +7200,10 @@ main(int argc, char** argv)
           return usage();
         }
         req.latents_only.push_back(req.references.back());
+      } else if (a == "--control-strength") {
+        // The --control before it at this strength (0..2); give one
+        // each or none (Custom's then shared between them).
+        req.control_strengths.push_back(std::atof(next().c_str()));
       } else if (a == "--tail-seconds") {
         req.tail_seconds = std::atof(next().c_str());
       } else if (a == "--latents") {
@@ -7086,6 +7560,7 @@ main(int argc, char** argv)
     // shows it while the assistant writes.
     bool partial = false;
     bool speed = false;   // --speed: its prefill and decode
+    bool show_images = false;
     int repeat = 1;
     // Pictures need the project they are imported into: find it first.
     for (std::size_t i = 1; i + 1 < args.size(); ++i) {
@@ -7118,6 +7593,14 @@ main(int argc, char** argv)
         req.frames = std::atoi(next().c_str());
       } else if (a == "--song-sound") {
         req.reference_sound = true;
+      } else if (a == "--whole") {
+        // The --ref before it read whole, as `video --whole` reads it.
+        if (!req.references.empty()) {
+          req.whole.push_back(req.references.back());
+        }
+      } else if (a == "--images") {
+        // The pictures the helper is shown, listed (a clip's frames).
+        show_images = true;
       } else if (a == "--partial") {
         partial = true;
       } else if (a == "--speed") {
@@ -7160,6 +7643,19 @@ main(int argc, char** argv)
     // unless named -- a clip from references, Auto's Ref2VA.
     if (req.target != "image" && req.model.empty()) {
       req.model = "auto";
+    }
+    if (show_images) {
+      // What the helper would be sent: the task, then each picture.
+      auto b = c.enhance_brief(req);
+      if (!b.ok()) {
+        return fail(b.error());
+      }
+      std::cout << b->task << "\n\n";
+      for (std::size_t i = 0; i < b->pictures.size(); ++i) {
+        std::cout << "image " << i + 1 << ": "
+                  << b->pictures[i].string() << "\n";
+      }
+      return 0;
     }
     int rc = 0;
     for (int run = 1; run <= repeat; ++run) {

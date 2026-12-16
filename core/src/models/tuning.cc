@@ -283,6 +283,10 @@ loras_of(const Json& in)
     if (missing && asked) {
       e["wanted"] = true;
     }
+    // Two passes: the one it runs in, kept while they are off (0: both).
+    if (const int pass = jget(l, "pass", 0); pass == 1 || pass == 2) {
+      e["pass"] = pass;
+    }
     out.push_back(std::move(e));
   }
   return out;
@@ -412,9 +416,13 @@ declared_offers(const Json& vp, const TuningContext& ctx,
                 std::string_view preference, std::vector<Offer>& out)
 {
   static const std::set<std::string> kOwn = {
-    "steps", "loras", "dits", "vaes", "hyperflow", "pika_flex", "pi_h3",
+    "steps", "loras", "dits", "vaes", "hyperflow", "pika_flex", "anyflow2",
+    "pi_h3",
     "pi_h3_steps", "pi_h3_vae", "hyperflow_flash", "hyperflow_flash_steps",
-    "ultraframe", "ultraframe_mode", "taomate", "vdn", "vdn_range",
+    "ultraframe", "ultraframe_mode", "ultraframe_upscaler",
+    "ultraframe_vae", "ultraframe_noise", "two_pass", "two_pass_scale",
+    "two_pass_upscaler", "two_pass_steps", "two_pass_noise",
+    "two_pass_sigmas", "taomate", "vdn", "vdn_range",
     "sol_attn", "sol_threshold",
     "sol_tau", "sage_attn", "sage_pv8", "sage_pv8_all_rows", "i8_gemm",
     "i8_gemm_tier", "vae_i8_gemm",
@@ -606,7 +614,29 @@ offers(const ModelEntry& m, const TuningContext& ctx,
     for (auto it = fx.begin(); it != fx.end(); ++it) {
       o.fixes[it.key()] = it.value();
     }
-    o.excludes = Json::array({"hyperflow", "taomate", "motion_cache"});
+    o.excludes = Json::array({"hyperflow", "taomate", "motion_cache",
+                              "anyflow2"});
+    out.push_back(std::move(o));
+  }
+  // AnyFlow 2.0: NVlabs' four-step distillation of the DiT, an adapter
+  // whose inference.yml beside it states its grid -- Euler at shifts
+  // 12 / 3 -- and whose curvature heads vpipe folds a step at a time, in
+  // the Turbo LoRA's slot (settle_loras). Custom's to turn on: no preset
+  // does. Not beside another sampler of its own (HyperFlow, Pika H3
+  // Flex, TaoMate), nor MotionCache, which four steps have nothing to
+  // reuse in, nor VDN's branch, which it was not trained beside.
+  if (const Json af = jget(vp, "anyflow2", Json()); af.is_object()) {
+    Offer o{"anyflow2", Kind::Bool};
+    o.available = ctx.anyflow2_installed;
+    o.why = o.available ? "" : "not-installed";
+    o.preset = false;
+    o.fixes = {{"steps", jget(af, "steps", 4)}};
+    const Json fx = jget(af, "fixes", Json::object());
+    for (auto it = fx.begin(); it != fx.end(); ++it) {
+      o.fixes[it.key()] = it.value();
+    }
+    o.excludes = Json::array({"hyperflow", "pika_flex", "taomate",
+                              "motion_cache", "vdn"});
     out.push_back(std::move(o));
   }
   // pi-H3: Lakonik's pi-Flow v2 distillations of FL2VA, two or four
@@ -642,7 +672,7 @@ offers(const ModelEntry& m, const TuningContext& ctx,
       o.fixes[it.key()] = it.value();
     }
     o.excludes = Json::array({"hyperflow", "pika_flex", "taomate",
-                              "motion_cache", "vdn"});
+                              "motion_cache", "vdn", "anyflow2"});
     const bool pi_available = o.available;
     const std::string pi_why = o.why;
     out.push_back(std::move(o));
@@ -692,7 +722,8 @@ offers(const ModelEntry& m, const TuningContext& ctx,
       o.fixes[it.key()] = it.value();
     }
     o.excludes = Json::array({"hyperflow", "pika_flex", "pi_h3", "taomate",
-                              "motion_cache", "vdn", "hyperflow_flash"});
+                              "motion_cache", "vdn", "hyperflow_flash",
+                              "anyflow2"});
     const bool available = o.available;
     const std::string why = o.why;
     out.push_back(std::move(o));
@@ -703,6 +734,119 @@ offers(const ModelEntry& m, const TuningContext& ctx,
     s.preset = "fast";
     s.needs = "ultraframe";
     out.push_back(std::move(s));
+    // What enlarges the draft: its LMS upscaler, in latent space (the
+    // release's), or a pixel upscaler over its frames, encoded back. One
+    // not here goes back to the latent's.
+    const Json ups = jget(uf, "upscalers", Json::object());
+    if (!ups.empty()) {
+      const Json up_asked = asked("ultraframe_upscaler", Json("latent"));
+      std::string up = up_asked.is_string() ? up_asked.get<std::string>()
+                                            : "latent";
+      Offer u{"ultraframe_upscaler", Kind::Choice};
+      u.available = available;
+      u.why = why;
+      u.choices = Json::array({"latent"});
+      Json gone = Json::array();
+      for (const char* k : {"relayvsr", "relayvsr-x2", "kandinsky",
+                            "ultrasharp"}) {
+        if (!ups.contains(k)) {
+          continue;
+        }
+        u.choices.push_back(k);
+        if (!ctx.ultraframe_upscalers.contains(k)) {
+          gone.push_back(k);
+        }
+      }
+      if (!gone.empty()) {
+        u.withheld = {{"ultraframe", gone}};
+      }
+      if (!ctx.ultraframe_upscalers.contains(up)) {
+        up = "latent";
+      }
+      u.preset = "latent";
+      u.needs = "ultraframe";
+      out.push_back(std::move(u));
+      // Its frames by H3's VAE in place of the adapter's pixel head: for
+      // a pixel upscaler alone.
+      Offer d{"ultraframe_vae", Kind::Bool};
+      d.available = available && up != "latent";
+      d.why = !available ? why : d.available ? "" : "needs-pixel-upscaler";
+      d.preset = false;
+      d.needs = "ultraframe";
+      out.push_back(std::move(d));
+      // The refine's noise: the mode's own, the level its adapter was
+      // trained at (MEASURED after a pixel upscaler too: less keeps the
+      // draft's slips -- its lettering -- and comes out no steadier).
+      const Json noise = jget(uf, "noise", Json::object());
+      Offer z{"ultraframe_noise", Kind::Real, 0.2, 0.95, 0.01};
+      z.available = available;
+      z.why = why;
+      z.preset = jget(noise, mode.c_str(), 0.72);
+      z.needs = "ultraframe";
+      out.push_back(std::move(z));
+    }
+  }
+  // TWO PASSES on the model's own DiT (catalog `two_pass`: MiniMax H3's
+  // FL2VA and Ref2VA), a ComfyUI graph's two samplers: the clip drafted at
+  // `two_pass_scale` of its size by the steps, schedule and LoRAs set
+  // here, the draft enlarged -- its latent, or its frames by a pixel
+  // upscaler -- and refined at the size from `two_pass_noise` over
+  // `two_pass_steps`, or over a schedule of its own, the sound carried
+  // through both. Each LoRA runs in both passes or in one (its `pass`).
+  // Not beside a method with a sampler of its own; not for a clip
+  // continued (the tail it keeps is the size of the clip, not a draft's)
+  // or following a control clip (the second pass would not).
+  if (const Json tp = jget(vp, "two_pass", Json()); tp.is_object()) {
+    const bool none = ctx.two_pass_upscalers.empty();
+    Offer o{"two_pass", Kind::Bool};
+    o.available = !edit && ctx.two_pass && !none && !ctx.continuation &&
+                  !ctx.control;
+    o.why = edit               ? "not-for-model"
+            : !ctx.two_pass    ? "needs-engine"
+            : ctx.continuation ? "continues"
+            : ctx.control      ? "controlled"
+            : none             ? "not-installed"
+                               : "";
+    o.preset = false;
+    o.excludes = Json::array({"hyperflow", "pika_flex", "pi_h3", "taomate",
+                              "hyperflow_flash", "anyflow2", "ultraframe"});
+    const bool available = o.available;
+    const std::string why = o.why;
+    out.push_back(std::move(o));
+    const auto add = [&](Offer x, Json preset) {
+      x.available = available;
+      x.why = why;
+      x.preset = std::move(preset);
+      x.needs = "two_pass";
+      out.push_back(std::move(x));
+    };
+    add(Offer{"two_pass_scale", Kind::Real, 0.4, 1.0, 0.05},
+        jget(tp, "scale", 0.8));
+    // What enlarges it, the first here by default: the latent upscaler.
+    Offer u{"two_pass_upscaler", Kind::Choice};
+    std::string first;
+    Json gone = Json::array();
+    for (const char* k : {"latent", "relayvsr", "relayvsr-x2", "kandinsky",
+                          "ultrasharp"}) {
+      const bool here = ctx.two_pass_upscalers.contains(k);
+      if (here && first.empty()) {
+        first = k;
+        u.choices.insert(u.choices.begin(), k);  // what a withheld one is
+      } else {
+        u.choices.push_back(k);
+      }
+      if (!here) {
+        gone.push_back(k);
+      }
+    }
+    if (!gone.empty() && !none) {
+      u.withheld = {{"two_pass", gone}};
+    }
+    add(std::move(u), first.empty() ? "latent" : first);
+    add(Offer{"two_pass_steps", Kind::Int, 1, 50, 1}, jget(tp, "steps", 3));
+    add(Offer{"two_pass_noise", Kind::Real, 0.05, 1.0, 0.01},
+        jget(tp, "noise", 0.64));
+    add(Offer{"two_pass_sigmas", Kind::Sigmas, 0.0, 1.0, 0.0}, "");
   }
   // HyperFlow H3 Flash: Video Rebirth's compressed few-step H3, a DiT of
   // its own (blocks left out, low-rank projections, the two-time
@@ -738,7 +882,7 @@ offers(const ModelEntry& m, const TuningContext& ctx,
       o.fixes[it.key()] = it.value();
     }
     o.excludes = Json::array({"hyperflow", "pika_flex", "taomate",
-                              "motion_cache", "vdn"});
+                              "motion_cache", "vdn", "anyflow2"});
     const bool available = o.available;
     const std::string why = o.why;
     out.push_back(std::move(o));
@@ -778,7 +922,7 @@ offers(const ModelEntry& m, const TuningContext& ctx,
       o.fixes[it.key()] = it.value();
     }
     o.excludes = Json::array({"hyperflow", "pika_flex", "vdn",
-                              "motion_cache"});
+                              "motion_cache", "anyflow2"});
     const bool tm_available = o.available;
     const std::string tm_why = o.why;
     out.push_back(std::move(o));
@@ -1075,7 +1219,8 @@ offers(const ModelEntry& m, const TuningContext& ctx,
     Json fast = Json::array();
     {
       std::set<std::string> taken;
-      for (const char* own : {"hyperflow", "pika_flex", "taomate"}) {
+      for (const char* own : {"hyperflow", "pika_flex", "anyflow2",
+                              "taomate"}) {
         taken.insert(
             jget<std::string>(jget(vp, own, Json::object()), "lora", ""));
       }
@@ -1152,7 +1297,9 @@ offers(const ModelEntry& m, const TuningContext& ctx,
                {"names", std::move(names)},
                {"steps_on", steps_on},
                {"steps_off", steps_off},
-               {"fast", std::move(fast)}};
+               {"fast", std::move(fast)},
+               {"turbo_second", jget(jget(vp, "two_pass", Json::object()),
+                                     "turbo_second", 1.0)}};
     out.push_back(std::move(o));
   }
   // Community checkpoints for the DiT and the VAE, in place of the
@@ -1430,8 +1577,10 @@ schedule_of(const Offer& o, const std::string& text)
 // in ComfyUI, and one that starts below 1 needs a latent to start from;
 // every picture and clip here starts from noise, so neither is
 // completed -- both refused.
+// `from_one`: a schedule of the whole denoise, from pure noise; a second
+// pass's starts where it re-noises the clip to.
 Json
-sigmas_of(const Json& v)
+sigmas_of(const Json& v, bool from_one = true)
 {
   std::vector<double> s;
   if (v.is_string()) {
@@ -1470,7 +1619,8 @@ sigmas_of(const Json& v)
   if (s.empty()) {
     return "";
   }
-  if (s.size() < 2 || s.front() != 1.0 || s.back() != 0.0) {
+  if (s.size() < 2 || s.back() != 0.0 || s.front() > 1.0 ||
+      (from_one && s.front() != 1.0)) {
     return Json();
   }
   for (std::size_t i = 1; i < s.size(); ++i) {
@@ -1542,7 +1692,7 @@ coerce(const Offer& o, const Json& v)
     }
     return Json();
   case Kind::Sigmas:
-    return sigmas_of(v);
+    return sigmas_of(v, o.key != "two_pass_sigmas");
   }
   return Json();
 }
@@ -1613,6 +1763,7 @@ settle_loras(const Offer& o, Json& values, const Json& overrides)
   // slot -- and the Turbo LoRA's place.
   const bool adapter = jget(values, "hyperflow", false) ||
                        jget(values, "pika_flex", false) ||
+                       jget(values, "anyflow2", false) ||
                        jget(values, "pi_h3", false) ||
                        jget(values, "ultraframe", false) ||
                        jget(values, "taomate", false);
@@ -1636,8 +1787,33 @@ settle_loras(const Offer& o, Json& values, const Json& overrides)
       used += l["on"].get<bool>() ? 1 : 0;
     }
   }
+  // A few-step LoRA in BOTH of two passes runs at a share of its strength
+  // in the second: at all of it, a second pass that holds a keyframe or
+  // a pin comes out under a grid of patches (its noise levels are none
+  // the adapter was distilled at). One put in the second alone runs as
+  // its strength says.
+  const double share = jget(o.extra, "turbo_second", 1.0);
+  if (jget(values, "two_pass", false) && share != 1.0) {
+    const Json quick = jget(o.extra, "fast", Json::array());
+    for (auto& l : ls) {
+      if (l.contains("pass")) {
+        continue;
+      }
+      for (const auto& f : quick) {
+        if (jget<std::string>(f, "path", "") ==
+            jget<std::string>(l, "path", "")) {
+          l["second_scale"] = l["scale"].get<double>() * share;
+          break;
+        }
+      }
+    }
+  }
+  // (The steps are the first pass's: one that runs in the second alone
+  // is off for them.)
   const Json* t = find(turbo);
-  const bool on = fast || (t && (*t)["on"].get<bool>());
+  const bool second = t && jget(values, "two_pass", false) &&
+                      jget(*t, "pass", 0) == 2;
+  const bool on = (fast || (t && (*t)["on"].get<bool>())) && !second;
   // Whether the preset itself runs it: what "the other way" is from.
   bool preset_on = false;
   for (const auto& l : o.preset) {
@@ -1781,6 +1957,13 @@ settle(const std::vector<Offer>& offered, const Json& overrides)
       }
     }
   }
+  if (const int n = sigma_steps(jget(values, "two_pass_sigmas", Json()));
+      n > 0) {
+    values["two_pass_steps"] = n;
+    values["two_pass_noise"] =
+        std::atof(values["two_pass_sigmas"].get_ref<const std::string&>()
+                      .c_str());
+  }
   for (const char* k : kSigmaKeys) {
     if (const int n = sigma_steps(jget(values, k, Json()));
         n > 0 && values.contains("steps")) {
@@ -1816,6 +1999,11 @@ set_by(const std::vector<Offer>& offered, const Json& values)
       out["steps"] = k;
       break;
     }
+  }
+  // A second pass's own: its steps and where it starts.
+  if (sigma_steps(jget(values, "two_pass_sigmas", Json())) > 0) {
+    out["two_pass_steps"] = "two_pass_sigmas";
+    out["two_pass_noise"] = "two_pass_sigmas";
   }
   return out;
 }
@@ -1901,7 +2089,8 @@ missing_loras(const ModelEntry& m, const TuningContext& ctx,
               std::string_view preference, const Json& overrides)
 {
   // TaoMate in the Turbo LoRA's place needs none -- the preset's choice,
-  // unless Custom says otherwise; nor does Pika H3 Flex, Custom's alone.
+  // unless Custom says otherwise; nor does Pika H3 Flex or AnyFlow 2.0,
+  // Custom's alone.
   const Json vp = vpipe_block(m);
   bool taomate = taomate_preset(vp, ctx, preference);
   if (overrides.is_object() && overrides.contains("taomate") &&
@@ -1913,6 +2102,10 @@ missing_loras(const ModelEntry& m, const TuningContext& ctx,
                     jget(overrides, "pika_flex", false) &&
                     jget(vp, "pika_flex", Json()).is_object() &&
                     ctx.pika_installed;
+  const bool anyflow2 = overrides.is_object() &&
+                        jget(overrides, "anyflow2", false) &&
+                        jget(vp, "anyflow2", Json()).is_object() &&
+                        ctx.anyflow2_installed;
   // pi-H3: the chosen adapter itself, where it is not here (its pruned
   // DiT is what makes it offered).
   if (overrides.is_object() && jget(overrides, "pi_h3", false) &&
@@ -1944,7 +2137,7 @@ missing_loras(const ModelEntry& m, const TuningContext& ctx,
                          jget(overrides, "hyperflow", false) &&
                          jget(vp, "hyperflow", Json()).is_object() &&
                          ctx.hyperflow_installed;
-  if (taomate || pika || flash || hyperflow) {
+  if (taomate || pika || anyflow2 || flash || hyperflow) {
     return Json::array();
   }
   return pick_turbo(m, ctx, preference).missing;

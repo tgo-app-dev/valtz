@@ -1354,10 +1354,16 @@ Status
 Project::remove_asset(AssetId id)
 {
   std::vector<BlobRef> blobs;
+  std::string name;
+  std::string tags;
   VALTZ_TRY(_env->write([&](db::Txn& txn) -> Status {
     VALTZ_ASSIGN(auto a, get_asset_(txn, id));
     if (!a) {
       return make_error(Code::NotFound, "no such asset");
+    }
+    name = a->name;
+    for (const auto& t : a->tags) {
+      tags += (tags.empty() ? "" : ",") + t;
     }
     {
       VALTZ_ASSIGN(db::Cursor c, txn.cursor(_db.dependents));
@@ -1399,6 +1405,12 @@ Project::remove_asset(AssetId id)
     }
     return txn.del(_db.assets, id_key(id));
   }));
+  // Every removal said, and whether a command (undo) holds it: a tray's
+  // results went missing with none, its path not found (2026-12-13).
+  VALTZ_LOG_INFO("project", "removed asset {} \"{}\" [{}]{}", id.str(),
+                 utf8_prefix(name, 80), tags,
+                 db::Env::Unjournaled::active() ? " -- outside any command"
+                                                : "");
   // In a working copy the blobs stay: the undo history may bring the
   // asset back, and a save collects what nothing holds.
   if (blobs.empty() || _keep_blobs) {

@@ -208,7 +208,7 @@ struct AtlasPromptToolbar: View {
             .fixedSize()
             .help("What the placeholder names: a clip, a picture or a sound of the row")
             TextField("#", text: $number)
-                .textFieldStyle(.roundedBorder)
+                .capsuleTextField()
                 .multilineTextAlignment(.center)
                 .frame(width: 36)
                 .help("Its number among the row's media of its kind")

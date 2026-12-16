@@ -236,19 +236,49 @@ struct InspectorColumn: View {
 /// The inspector's left edge, dragged: the column wider or narrower (its
 /// first width the least), the resize cursor over it. An AppKit view: a
 /// SwiftUI drag gesture takes no event the snapshot hooks post.
-struct InspectorEdgeGrip: NSViewRepresentable {
+struct InspectorEdgeGrip: View {
     let model: AppModel
+
+    var body: some View {
+        // Leftward is wider: the column grows into the editor.
+        EdgeGrip(start: { model.inspectorShownWidth },
+                 drag: { start, dx in model.dragInspector(to: start - dx) },
+                 reset: { model.dragInspector(to: InspectorColumn.width) },
+                 role: .inspector)
+    }
+}
+
+/// A column's EDGE dragged sideways -- the inspector's left edge, the
+/// Prompt Editor's card's -- the resize cursor over it: `start` the
+/// width as the drag begins, `drag` handed it and how far the pointer
+/// went (rightward positive), `reset` a double-click's.
+struct EdgeGrip: NSViewRepresentable {
+    enum Role { case inspector, editor }
+    let start: () -> CGFloat
+    let drag: (CGFloat, CGFloat) -> Void
+    let reset: () -> Void
+    var role: Role = .inspector
 
     func makeNSView(context: Context) -> GripView {
         let v = GripView()
-        v.model = model
+        update(v)
         return v
     }
 
-    func updateNSView(_ v: GripView, context: Context) { v.model = model }
+    func updateNSView(_ v: GripView, context: Context) { update(v) }
+
+    private func update(_ v: GripView) {
+        v.start = start
+        v.drag = drag
+        v.reset = reset
+        v.role = role
+    }
 
     final class GripView: NSView {
-        weak var model: AppModel?
+        var start: () -> CGFloat = { 0 }
+        var drag: (CGFloat, CGFloat) -> Void = { _, _ in }
+        var reset: () -> Void = {}
+        var role: Role = .inspector
         private var startX: CGFloat = 0
         private var startWidth: CGFloat = 0
 
@@ -288,12 +318,18 @@ struct InspectorEdgeGrip: NSViewRepresentable {
             super.viewWillMove(toWindow: w)
         }
 
-        /// The edge on screen (the hooks: INSPECTOR_EDGE).
+        /// The edges on screen (the hooks: INSPECTOR_EDGE, the planner's
+        /// `editoredge`).
         nonisolated(unsafe) static weak var shown: GripView?
+        nonisolated(unsafe) static weak var editorShown: GripView?
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
-            if window != nil { Self.shown = self }
+            guard window != nil else { return }
+            switch role {
+            case .inspector: Self.shown = self
+            case .editor: Self.editorShown = self
+            }
         }
 
         /// The pointer over the edge NOW, by its bounds.
@@ -348,28 +384,29 @@ struct InspectorEdgeGrip: NSViewRepresentable {
         override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
         override func mouseDown(with event: NSEvent) {
-            guard let model else { return }
             startX = event.locationInWindow.x
-            startWidth = model.inspectorShownWidth
+            startWidth = start()
             dragging = true
             settle()
         }
 
         override func mouseDragged(with event: NSEvent) {
-            guard let model else { return }
-            // Leftward is wider: the column grows into the editor.
-            let dx = event.locationInWindow.x - startX
-            model.dragInspector(to: startWidth - dx)
+            drag(startWidth, event.locationInWindow.x - startX)
             NSCursor.columnResize.set()
         }
 
-        // A double-click puts it back at its least.
+        // A double-click puts it back as it was laid out at first.
         override func mouseUp(with event: NSEvent) {
             dragging = false
-            if event.clickCount == 2 {
-                model?.dragInspector(to: InspectorColumn.width)
-            }
+            if event.clickCount == 2 { reset() }
             settle()
+        }
+
+        /// A drag as the pointer makes it, for the hooks: from the edge,
+        /// `dx` points sideways.
+        func scriptedDrag(_ dx: CGFloat) {
+            startWidth = start()
+            drag(startWidth, dx)
         }
 
         /// The cursor it shows now (the hooks).

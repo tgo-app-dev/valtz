@@ -201,6 +201,7 @@ copy_of(Bytes b)
 
 Env::Unjournaled::Unjournaled() { ++t_unjournaled; }
 Env::Unjournaled::~Unjournaled() { --t_unjournaled; }
+bool Env::Unjournaled::active() { return t_unjournaled > 0; }
 
 void
 Env::set_journal(Journal journal, std::vector<Dbi> watched)

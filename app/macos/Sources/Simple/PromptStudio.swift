@@ -322,9 +322,9 @@ private struct TabNameField: View {
             .focused($focused)
             // Read as a field: a light box, the accent's edge.
             .padding(.horizontal, 4)
-            .background(RoundedRectangle(cornerRadius: 4)
+            .background(Capsule()
                 .fill(Color(nsColor: .textBackgroundColor)))
-            .overlay(RoundedRectangle(cornerRadius: 4)
+            .overlay(Capsule()
                 .strokeBorder(Color.accentColor.opacity(0.7)))
             .onSubmit { end(text) }
             .onExitCommand { end(nil) }
@@ -493,6 +493,11 @@ extension AppModel {
     /// was made from it). Already open: the tab showing it, else an
     /// untouched one replaced, else a new one after the open one.
     func openTextAsset(_ a: AssetDTO) {
+        // A multi-shot plan opens in its planner (DESIGN §4aa).
+        if isPlanAsset(a) {
+            openPlan(a.id)
+            return
+        }
         guard a.kind == "text", let text = a.text else { return }
         var tab = PromptTab()
         tab.marked = text

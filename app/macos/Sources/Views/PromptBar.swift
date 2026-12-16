@@ -6,7 +6,8 @@ import SwiftUI
 /// (⌘B, ⌘I, ⌘U in the text), and whether Markdown is drawn as it reads;
 /// what Start makes and the model it runs -- the generation card's own
 /// model field, one choice (the assistant will go by it too) -- and the
-/// card's settings in a popover; attach, the assistant, Start. The prompt card's own corner button leaves.
+/// card's settings in a popover; attach, the assistant, Start. Shrink
+/// Editor, first, leaves it.
 struct PromptBar: View {
     @Bindable var model: AppModel
 
@@ -15,6 +16,8 @@ struct PromptBar: View {
         // and Send: the toolbar keeps what Start makes and its settings.
         let chat = model.agentChat
         HStack(spacing: 12) {
+            shrinkButton
+            Divider().frame(height: 18)
             if !chat {
                 formatting
                 Divider().frame(height: 18)
@@ -42,6 +45,7 @@ struct PromptBar: View {
             if !chat {
                 Divider().frame(height: 18)
                 actions
+                if model.planFromPromptOffered { planButton }
                 startButton
             }
         }
@@ -158,6 +162,46 @@ struct PromptBar: View {
     /// Markdown drawn as it reads, or the text as typed.
     private var markdownToggle: some View { MarkdownToggle(model: model) }
 
+    /// Shrink Editor (⇧⌘E): back to the small prompt box, the stage over
+    /// it -- the one way out of every expanded editor (words, the agent's
+    /// chat, the Multi-shot Planner); the card's own corner button gone.
+    private var shrinkButton: some View {
+        Button {
+            withAnimation(AppModel.motion) { model.exitImmersivePrompt() }
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "rectangle.compress.vertical")
+                Text("Shrink Editor")
+            }
+        }
+        .buttonStyle(.bordered)
+        .buttonBorderShape(.capsule)
+        .fixedSize()
+        .help("Back to the stage, this prompt in the box (⇧⌘E)")
+        .shortcutHint("⇧⌘E")
+        .tourTarget("prompt.editor.back")
+    }
+
+    /// To Multi-shot Plan: the agent sets the prompt up as a plan, the
+    /// Planner opened on it -- while it works, a click stops it.
+    private var planButton: some View {
+        Button(action: model.planFromPromptPressed) {
+            HStack(spacing: 6) {
+                if model.planMaking != nil {
+                    ProgressView().controlSize(.mini)
+                    Text("Planning…")
+                } else {
+                    Image(systemName: "film.stack")
+                    Text("Plan")
+                }
+            }
+        }
+        .buttonStyle(.bordered)
+        .buttonBorderShape(.capsule)
+        .disabled(model.planMaking == nil && !model.canPlanFromPrompt)
+        .help(model.planFromPromptHelp)
+    }
+
     /// Start (⌘↩) -- queued behind the tasks before it -- and Stop (⌘.)
     /// beside it while the stage watches a task.
     @ViewBuilder
@@ -210,7 +254,7 @@ struct MarkdownToggle: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.borderless)
-        .background(RoundedRectangle(cornerRadius: 5)
+        .background(Capsule()
             .fill(on ? Color.accentColor.opacity(0.22) : .clear))
         .foregroundStyle(on ? Color.accentColor : Color.primary)
         .help(on ? "Markdown drawn as it reads: click to see it as typed"

@@ -45,7 +45,7 @@ The loops on this page are silent, so the page stays quiet. Every generated clip
 
 - **Video with sound.** MiniMax H3 turns a prompt, or a picture, into a clip. Give it a first frame and a last frame. The picture takes shape while you watch, step by step.
 - **Pictures.** MiniMax-H3-Image, Qwen-Image 2.1, FLUX.2 klein, FLUX.3 Image Klein, Krea 2, Z-Image, MOSS-Image, P-H3-Image, and Fibo 2.0 for edits. Mark a region and say what should change.
-- **Sound.** Songs with YuE2 and MiniMax-Music3. Speech with MOSS-TTS and Fish Audio Drama 3. Lift a vocal off a track, or a lead vocal off the backing. Mark beats and words on the timeline.
+- **Sound.** Songs with [ACE Music](https://acemusic.ai), YuE2 and MiniMax-Music3. Sound effects with MOSS-SoundEffect. Speech with MOSS-TTS and Fish Audio Drama 3. Lift a vocal off a track, or a lead vocal off the backing. Mark beats and words on the timeline.
 - **Editing.** One-stop, in the app. Grade, cut, titles, sound and the timeline, then export the finished film from the same window.
 - **Longer work.** A long video is shots joined with no seam. Give a picture a voice or a song and the person speaks or sings it. The agent cuts a timeline from clips you already have, watches a clip and describes it, and builds a scene shot by shot.
 - **Several Macs.** In fleet mode, this Mac sends a job to another Mac that can run it. Two Macs on Thunderbolt can also share one generation. A paired Mac can lend this one memory.
@@ -217,7 +217,7 @@ Video is MiniMax H3: FL2VA (first and last frame), Ref2VA, RefMod, the TaoMate a
 
 Pictures are MiniMax-H3-Image, P-H3-Image, Qwen-Image 2.1, Krea 2, FLUX.2 klein, FLUX.3 Image Klein, Z-Image and MOSS-Image; Fibo 2.0 Edit Turbo edits them.
 
-Songs are YuE2 and MiniMax-Music3. Speech is MOSS-TTS and Fish Audio Drama 3. Listening is Qwen3-ASR. Separating a song is BS-RoFormer. Upscaling is RelayVSR and FlashVSR for clips, VOSR 2.0 and RelayVSR for pictures. Frame rate is RIFE.
+Songs are [ACE Music](https://acemusic.ai) V1 Flash, YuE2 and MiniMax-Music3. Sound effects are MOSS-SoundEffect v2.0. Speech is MOSS-TTS and Fish Audio Drama 3. Listening is Qwen3-ASR. Separating a song is BS-RoFormer. Upscaling is RelayVSR and FlashVSR for clips, VOSR 2.0 and RelayVSR for pictures. Frame rate is RIFE.
 
 The agent can use Qwen, DeepSeek, Ternary-Bonsai and LFM3-VL, including GGUF weights.
 

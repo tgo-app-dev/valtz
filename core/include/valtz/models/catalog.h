@@ -140,6 +140,16 @@ struct ModelEntry {
   // clip's two ranks sample apart. Missing, the model reads as a download
   // not finished (partial), never installed.
   std::vector<std::string> beside;
+  // What a download of it from BEFORE its makers republished it left
+  // (catalog `was`: a file of the earlier layout and what it needs beside
+  // it -- AtomicChat's AD-Q4_K_M, one file until they split its n-gram
+  // table off into a second). Found where `file` is not, it is the model,
+  // installed: run from that file as it was, never fetched again.
+  struct Earlier {
+    std::string file;
+    std::vector<std::string> beside;
+  };
+  std::vector<Earlier> was;
   // A CoreML archive's (vpipe-supplement's: `file` the .tar): the folder
   // model-fetch unpacks it into, beside it, which holds the package the
   // stage loads (catalog `package`).
@@ -322,6 +332,10 @@ struct Family {
   std::string              name;
   std::vector<std::string> features;
   std::vector<Member>      members;
+  // The attribution its license asks a product to show (catalog
+  // `credit`: ACE Music's "ACE Music" linked to acemusic.ai), shown in
+  // Capabilities beside the family's name; empty where none is asked.
+  std::string              credit_name, credit_url;
 };
 
 // The longest side a picture model makes, by its engine block

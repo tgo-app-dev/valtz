@@ -1213,7 +1213,7 @@ struct FilterField: View {
         .font(.system(size: 12))
         .padding(.horizontal, 7)
         .frame(height: 24)
-        .background(RoundedRectangle(cornerRadius: 6, style: .continuous)
+        .background(Capsule()
             .fill(Color.primary.opacity(0.06)))
         .contentShape(Rectangle())
         .onTapGesture { focused.wrappedValue = true }
@@ -1497,7 +1497,7 @@ private struct PixelField: View {
                     .foregroundStyle(.secondary)
             }
             TextField(value == nil ? "Mixed" : "", text: $text)
-                .textFieldStyle(.roundedBorder)
+                .capsuleTextField()
                 .controlSize(.small)
                 .multilineTextAlignment(.trailing)
                 .monospacedDigit()

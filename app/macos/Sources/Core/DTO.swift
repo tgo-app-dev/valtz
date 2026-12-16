@@ -148,6 +148,15 @@ struct CatalogModel: Decodable, Sendable, Identifiable {
     var songCaption: Bool?
     var lyricsRequired: Bool?
     var plansScore: Bool?
+    /// The plans it tells apart (ACE Music: "full", "off" -- no melody
+    /// alone); nil all three.
+    var scorePlans: [String]?
+    /// A SOUND EFFECT, not a song (MOSS-SoundEffect): the whole prompt
+    /// its caption, as long as asked -- the Length row's seconds, and its
+    /// Auto's.
+    var soundEffect: Bool?
+    var songLengths: [Int]?
+    var defaultSeconds: Double?
     /// How a continuation's prompt opens, as its model was trained
     /// ("[video continuation + audio reference]"); nil for one without.
     var continuation: String?
@@ -164,9 +173,23 @@ struct CatalogModel: Decodable, Sendable, Identifiable {
     /// A clip model made TO A SOUND (catalog `audio_guide`: FL2VA): the
     /// row's sound pinned over the clip, the picture following it.
     var audioGuide: Bool?
+    /// ...held clean as the clip's own SOUNDTRACK (catalog `soundtrack`:
+    /// FL2VA, Ref2VA), and how many pictures it is PINNED to at its
+    /// frames (catalog `pins`), 0 for none -- where the engine does
+    /// (vpipe's minimax-h3-pins/1).
+    var soundtrack: Bool?
+    var pins: Int?
     /// A clip model that FOLLOWS A CONTROL CLIP (catalog `controlnet`:
     /// FL2VA's ControlNet) -- its ControlNet's id; "" or nil for none.
     var controlnet: String?
+    /// ...and where the engine lays it BESIDE a first or last frame,
+    /// references, a sound or a clip continued through its end (vpipe's
+    /// minimax-h3-control-beside-conditions/1); else from words alone.
+    var controlBeside: Bool?
+    /// It follows SEVERAL control clips at once (the engine's
+    /// several_controls): a depth beside a pose, their contributions
+    /// summed.
+    var controlsSeveral: Bool?
     /// A Vidu S3 task (DESIGN §4y): "avatar", a picture made to speak the
     /// row's sound; "editing", the row's clip edited. Nil for any other.
     var viduTask: String?
@@ -815,6 +838,11 @@ struct GenerateNodeDTO: Decodable, Sendable, Hashable {
         var keyframes: String?
         var continueFrom: String?
         var continueLatents: Bool?
+        /// Through its end (FL2VA's guide, Ref2VA's asked), its guide
+        /// cleaned; the tail read, seconds (0: the model's).
+        var continueThrough: Bool?
+        var cleanGuide: Bool?
+        var tailSeconds: Double?
         var keepLatents: Bool?
         var whole: [String]?
         var referenceSound: Bool?
@@ -989,6 +1017,19 @@ struct RecipeInputDTO: Decodable, Sendable, Hashable {
     var asset: String?
 }
 
+/// A multi-shot plan in sum, for its tile (core plan_summary).
+struct PlanSummaryDTO: Decodable, Sendable, Hashable {
+    var segments: Int
+    var frames: Int
+    var seconds: Double
+    var width: Int
+    var height: Int
+    /// Nothing laid out on it yet.
+    var empty: Bool
+    /// Its first chosen take that is made, "" none.
+    var take: String
+}
+
 struct AssetDTO: Decodable, Sendable, Identifiable, Hashable {
     var id: String
     var name: String
@@ -1049,6 +1090,8 @@ struct AssetDTO: Decodable, Sendable, Identifiable, Hashable {
     /// A BOUND prompt's references, in order (the Atlas's bind node;
     /// through enhancements of it).
     var bound: [String]?
+    /// A multi-shot plan's (a text tagged "plan"), in sum.
+    var plan: PlanSummaryDTO?
     /// What it IS (core project::AssetClass, DESIGN §6a): "flat",
     /// "markup", "generated", "still", "composition".
     var assetClass: String?
@@ -1587,6 +1630,35 @@ struct IntentInfo: Sendable {
 /// One of Favor's options (core models/tuning.h), as the core offers it
 /// for a model: its type and range, whether this Mac and install can
 /// have it (and why not), and how it bears on the others.
+/// A part a few-step method runs on (core Controller::tuning_parts_): a
+/// catalog model -- the method's adapter, a DiT it runs over, an
+/// upscaler -- and how it stands here.
+struct TuningPart: Identifiable, Equatable, Sendable {
+    let id: String
+    let name: String
+    let diskGb: Double
+    /// here | downloading | partial | to_download
+    let state: String
+    let gated: Bool
+    /// needs (always) | one_of (one of them) | mode (the mode `mode`'s)
+    let role: String
+    let mode: String
+
+    init(_ j: [String: Any]) {
+        id = j["id"] as? String ?? ""
+        name = j["name"] as? String ?? ""
+        diskGb = (j["disk_gb"] as? NSNumber)?.doubleValue ?? 0
+        state = j["state"] as? String ?? "to_download"
+        gated = j["gated"] as? Bool ?? false
+        role = j["role"] as? String ?? "needs"
+        mode = j["mode"] as? String ?? ""
+    }
+
+    var here: Bool { state == "here" }
+    /// Here or on its way: a job asked now waits for it.
+    var coming: Bool { state == "here" || state == "downloading" }
+}
+
 struct TuningOption: Identifiable, Equatable, Sendable {
     let key: String
     let type: String          // "bool" | "int" | "real" | "list" | "choice"
@@ -1634,6 +1706,9 @@ struct TuningOption: Identifiable, Equatable, Sendable {
     let declaredNote: String?
     let declaredHelp: String?
     let declaredGroup: String?
+    /// A few-step METHOD's parts (core Controller::tuning_parts_): what it
+    /// runs on, each with its download state -- the Tune panel's badge.
+    let parts: [TuningPart]
     var id: String { key }
 
     init(_ j: [String: Any]) {
@@ -1661,6 +1736,7 @@ struct TuningOption: Identifiable, Equatable, Sendable {
         stepsOn = j["steps_on"] as? Int
         stepsOff = j["steps_off"] as? Int
         fast = (j["fast"] as? [[String: Any]] ?? []).map(FastLoRA.init)
+        parts = (j["parts"] as? [[String: Any]] ?? []).map(TuningPart.init)
         shiftOff = ((j["shift_off"] as? [String: Any]) ?? [:])
             .compactMapValues { ($0 as? NSNumber)?.doubleValue }
         let declared = j["declared"] as? Bool ?? false
@@ -1706,12 +1782,19 @@ struct TuningLoRA: Equatable, Codable, Sendable, Identifiable {
     /// run, Start says so, and it runs again once the file is back.
     var on = false
     var missing = false
+    /// Of a clip's two passes, the one it runs in (1, 2); nil: both.
+    var pass: Int?
+    /// In both: its strength in the second, where the core lowers it (a
+    /// few-step LoRA's). The core's to say, never sent.
+    var secondScale: Double?
     var id: String { path }
     var name: String { URL(fileURLWithPath: path).deletingPathExtension()
         .lastPathComponent }
 
     var json: [String: Any] {
-        ["path": path, "scale": scale, "on": on]
+        var out: [String: Any] = ["path": path, "scale": scale, "on": on]
+        if let pass { out["pass"] = pass }
+        return out
     }
 }
 
@@ -1863,7 +1946,9 @@ struct Tuning: Equatable, Codable, Sendable {
                                scale: $0["scale"] as? Double ?? 1,
                                on: $0["on"] as? Bool ?? false
                                    || $0["wanted"] as? Bool ?? false,
-                               missing: $0["missing"] as? Bool ?? false)
+                               missing: $0["missing"] as? Bool ?? false,
+                               pass: $0["pass"] as? Int,
+                               secondScale: $0["second_scale"] as? Double)
                 }
             case "list" where o.key == "dials":
                 dials = (values[o.key] as? [[String: Any]] ?? [])
@@ -2308,6 +2393,8 @@ struct AgentSession: Decodable, Sendable, Equatable {
     var compactions: Int?
     /// Its transcript in Assets (a text asset), once it has rested.
     var transcript: String?
+    /// The multi-shot plan it made last (a planner's, skills "plan").
+    var plan: String?
 
     /// Working on its own: the person need not answer.
     var busy: Bool {

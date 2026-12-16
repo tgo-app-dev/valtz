@@ -4,6 +4,8 @@
 
 #import <AVFoundation/AVFoundation.h>
 #import <AudioToolbox/AudioToolbox.h>
+#import <CoreVideo/CoreVideo.h>
+#import <ImageIO/ImageIO.h>
 
 #include <algorithm>
 #include <array>
@@ -728,6 +730,168 @@ remux_with_software(const fs::path& in, const fs::path& out,
     }
   }
   return ok_status();
+}
+
+}
+
+namespace valtz::media {
+
+namespace {
+
+// Frame `i`'s pixel (x, y) channel `c` as 0..255.
+std::uint8_t
+planar_at(const PlanarFrames& f, std::int64_t i, std::int64_t c,
+          std::int64_t y, std::int64_t x)
+{
+  const std::int64_t plane = f.height * f.width;
+  const std::int64_t at = (i * f.channels + c) * plane + y * f.width + x;
+  if (!f.half) {
+    return f.data[at];
+  }
+  const float v =
+      static_cast<float>(reinterpret_cast<const _Float16*>(f.data)[at]);
+  return static_cast<std::uint8_t>(
+      std::lround(std::clamp(v, 0.0f, 1.0f) * 255.0f));
+}
+
+// Frame `i` as BGRA, 8 bits, `w` x `h` of it (cut to even), row by row
+// at `stride` bytes.
+void
+to_bgra(const PlanarFrames& f, std::int64_t i, std::int64_t w,
+        std::int64_t h, std::uint8_t* dst, std::size_t stride)
+{
+  const bool alpha = f.channels >= 4;
+  for (std::int64_t y = 0; y < h; ++y) {
+    std::uint8_t* row = dst + static_cast<std::size_t>(y) * stride;
+    for (std::int64_t x = 0; x < w; ++x) {
+      row[4 * x] = planar_at(f, i, 2, y, x);
+      row[4 * x + 1] = planar_at(f, i, 1, y, x);
+      row[4 * x + 2] = planar_at(f, i, 0, y, x);
+      row[4 * x + 3] = alpha ? planar_at(f, i, 3, y, x) : 255;
+    }
+  }
+}
+
+}
+
+Status
+write_frames(const PlanarFrames& f, const fs::path& out, double fps,
+             std::int64_t frame)
+{
+  if (f.data == nullptr || f.frames < 1 || f.width < 2 || f.height < 2 ||
+      f.channels < 3) {
+    return make_error(Code::InvalidArgument, "no frames to write");
+  }
+  std::error_code ec;
+  fs::create_directories(out.parent_path(), ec);
+  fs::remove(out, ec);
+  std::string ext = out.extension().string();
+  std::ranges::transform(ext, ext.begin(), ::tolower);
+  if (ext == ".png") {
+    const std::int64_t i =
+        frame < 0 || frame >= f.frames ? f.frames - 1 : frame;
+    const std::size_t stride = static_cast<std::size_t>(f.width) * 4;
+    std::vector<std::uint8_t> px(stride * static_cast<std::size_t>(f.height));
+    to_bgra(f, i, f.width, f.height, px.data(), stride);
+    CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGContextRef cg = CGBitmapContextCreate(
+        px.data(), static_cast<size_t>(f.width),
+        static_cast<size_t>(f.height), 8, stride, cs,
+        static_cast<CGBitmapInfo>(kCGImageAlphaPremultipliedFirst) |
+            static_cast<CGBitmapInfo>(kCGBitmapByteOrder32Little));
+    CGColorSpaceRelease(cs);
+    CGImageRef img = cg ? CGBitmapContextCreateImage(cg) : nullptr;
+    if (cg) { CGContextRelease(cg); }
+    if (!img) {
+      return make_error(Code::Io, "the frame could not be drawn");
+    }
+    CFURLRef url = (__bridge CFURLRef)file_url(out);
+    CGImageDestinationRef d = CGImageDestinationCreateWithURL(
+        url, CFSTR("public.png"), 1, nullptr);
+    bool done = false;
+    if (d) {
+      CGImageDestinationAddImage(d, img, nullptr);
+      done = CGImageDestinationFinalize(d);
+      CFRelease(d);
+    }
+    CGImageRelease(img);
+    return done ? ok_status()
+                : make_error(Code::Io, "the PNG could not be written");
+  }
+  // A movie: H.264 wants even sides.
+  const std::int64_t w = f.width & ~std::int64_t{1};
+  const std::int64_t h = f.height & ~std::int64_t{1};
+  NSError* err = nil;
+  AVAssetWriter* writer = [AVAssetWriter
+      assetWriterWithURL:file_url(out)
+                fileType:ext == ".mov" ? AVFileTypeQuickTimeMovie
+                                       : AVFileTypeMPEG4
+                   error:&err];
+  if (!writer) {
+    return make_error(Code::Io, "the movie could not be made");
+  }
+  NSDictionary* settings = @{
+    AVVideoCodecKey : AVVideoCodecTypeH264,
+    AVVideoWidthKey : @(w),
+    AVVideoHeightKey : @(h),
+  };
+  AVAssetWriterInput* in =
+      [AVAssetWriterInput assetWriterInputWithMediaType:AVMediaTypeVideo
+                                         outputSettings:settings];
+  in.expectsMediaDataInRealTime = NO;
+  AVAssetWriterInputPixelBufferAdaptor* adaptor =
+      [AVAssetWriterInputPixelBufferAdaptor
+          assetWriterInputPixelBufferAdaptorWithAssetWriterInput:in
+          sourcePixelBufferAttributes:@{
+            (id)kCVPixelBufferPixelFormatTypeKey : @(kCVPixelFormatType_32BGRA),
+            (id)kCVPixelBufferWidthKey : @(w),
+            (id)kCVPixelBufferHeightKey : @(h),
+          }];
+  if (![writer canAddInput:in]) {
+    return make_error(Code::Io, "the movie takes no video");
+  }
+  [writer addInput:in];
+  if (![writer startWriting]) {
+    return make_error(Code::Io, "the movie could not be started");
+  }
+  [writer startSessionAtSourceTime:kCMTimeZero];
+  const int32_t scale = 600;
+  const double rate = fps > 0 ? fps : 24;
+  for (std::int64_t i = 0; i < f.frames; ++i) {
+    while (!in.readyForMoreMediaData) {
+      [NSThread sleepForTimeInterval:0.002];
+    }
+    CVPixelBufferRef pb = nullptr;
+    if (CVPixelBufferPoolCreatePixelBuffer(nullptr, adaptor.pixelBufferPool,
+                                           &pb) != kCVReturnSuccess || !pb) {
+      [writer cancelWriting];
+      return make_error(Code::Io, "no pixel buffer for the movie");
+    }
+    CVPixelBufferLockBaseAddress(pb, 0);
+    to_bgra(f, i, w, h,
+            static_cast<std::uint8_t*>(CVPixelBufferGetBaseAddress(pb)),
+            CVPixelBufferGetBytesPerRow(pb));
+    CVPixelBufferUnlockBaseAddress(pb, 0);
+    const CMTime t = CMTimeMake(
+        static_cast<int64_t>(std::llround(i * scale / rate)), scale);
+    const bool ok = [adaptor appendPixelBuffer:pb withPresentationTime:t];
+    CVPixelBufferRelease(pb);
+    if (!ok) {
+      [writer cancelWriting];
+      return make_error(Code::Io, "a frame could not be written");
+    }
+  }
+  [in markAsFinished];
+  [writer endSessionAtSourceTime:CMTimeMake(
+      static_cast<int64_t>(std::llround(f.frames * scale / rate)), scale)];
+  dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+  [writer finishWritingWithCompletionHandler:^{
+    dispatch_semaphore_signal(sem);
+  }];
+  dispatch_semaphore_wait(sem, DISPATCH_TIME_FOREVER);
+  return writer.status == AVAssetWriterStatusCompleted
+             ? ok_status()
+             : make_error(Code::Io, "the movie could not be finished");
 }
 
 }

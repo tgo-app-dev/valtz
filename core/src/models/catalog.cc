@@ -187,6 +187,12 @@ read_entry(const Json& m, const Contributor& who, ModelEntry& e,
   for (const auto& b : jget(m, "beside", Json::array())) {
     if (b.is_string()) { e.beside.push_back(b.get<std::string>()); }
   }
+  for (const auto& w : jget(m, "was", Json::array())) {
+    if (w.is_object() && !jget<std::string>(w, "file", "").empty()) {
+      e.was.push_back({jget<std::string>(w, "file", ""),
+                       jget(w, "beside", std::vector<std::string>{})});
+    }
+  }
   e.package = jget<std::string>(m, "package", "");
   if (const Json src = jget(m, "source", Json()); src.is_object()) {
     e.source = src;
@@ -575,6 +581,10 @@ Catalog::merge_(const Json& doc, const Contributor& who, bool strict)
       fam.name = f.contains("name") ? text_in(f["name"], who.language)
                                     : id;
     }
+    if (const Json cr = jget(f, "credit", Json()); cr.is_object()) {
+      fam.credit_name = jget<std::string>(cr, "name", "");
+      fam.credit_url = jget<std::string>(cr, "url", "");
+    }
     for (const auto& ft : jget(f, "features", Json::array())) {
       const std::string s = ft.is_string() ? ft.get<std::string>() : "";
       if (feature_capabilities(s).empty()) {
@@ -876,6 +886,13 @@ to_json(Json& j, const ModelEntry& e)
           "with_keyframes", false)},
     {"audio_guide",
      jget(jget(e.engine, "vpipe", Json::object()), "audio_guide", false)},
+    // ...held as its own soundtrack, and pictures pinned at its frames,
+    // where the engine does (the bridge says).
+    {"soundtrack",
+     jget(jget(e.engine, "vpipe", Json::object()), "soundtrack", false)},
+    {"pins", jget(jget(jget(e.engine, "vpipe", Json::object()), "pins",
+                       Json::object()),
+                  "most", 0)},
     // A clip model that follows a CONTROL CLIP (FL2VA's ControlNet): its
     // ControlNet's catalog id, "" for none.
     {"controlnet",
@@ -990,6 +1007,19 @@ to_json(Json& j, const ModelEntry& e)
     j["song_caption"] = jget<std::string>(sb, "style", "tags") == "caption";
     j["lyrics_required"] = jget(sb, "lyrics_required", false);
     j["plans_score"] = jget(sb, "score", true);
+    j["style_required"] = jget(sb, "style_required", false);
+    // A sound effect (MOSS-SoundEffect): the whole prompt its caption,
+    // as long as asked -- the Length row's seconds and its Auto.
+    if (jget<std::string>(sb, "kind", "song") == "effect") {
+      j["sound_effect"] = true;
+      j["song_lengths"] = jget(sb, "lengths", Json::array());
+      j["default_seconds"] = jget(sb, "default_seconds", 10.0);
+    }
+    // The plans it tells apart (ACE Music: a score or none -- no
+    // melody-only plan); absent, all three.
+    if (const Json sp = jget(sb, "score_plans", Json()); sp.is_array()) {
+      j["score_plans"] = sp;
+    }
   }
   // A quantized variant of another model: the app lists the two as one
   // (Favor picks the file: Controller::weights_variant_).

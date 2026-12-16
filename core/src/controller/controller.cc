@@ -17,6 +17,7 @@
 #include "valtz/base/version.h"
 #include "valtz/media/layers.h"
 #include "valtz/media/model-input.h"
+#include "valtz/media/movie.h"
 #include "valtz/media/sound.h"
 #include "valtz/media/stamp.h"
 #include "valtz/media/probe.h"
@@ -761,6 +762,24 @@ Controller::engine_description() const
   return _engine ? _engine->description() : "none";
 }
 
+bool
+Controller::control_beside_conditions() const
+{
+  return _engine && _engine->control_beside_conditions();
+}
+
+bool
+Controller::pins_pictures() const
+{
+  return _engine && _engine->pins_pictures();
+}
+
+bool
+Controller::several_controls() const
+{
+  return _engine && _engine->several_controls();
+}
+
 std::string
 Controller::software() const
 {
@@ -1129,7 +1148,8 @@ Controller::memory_held()
     std::vector<std::string> own{model};
     if (const auto* e = lm ? _catalog.find(model) : nullptr) {
       const Json vp = jget(e->engine, "vpipe", Json::object());
-      for (const char* k : {"mtp_drafter", "dflash_drafter"}) {
+      for (const char* k :
+           {"mtp_drafter", "dflash_drafter", "dflash_drafter_was"}) {
         own.push_back(jget<std::string>(vp, k, ""));
       }
       own.insert(own.end(), e->requires_models.begin(),
@@ -1471,6 +1491,17 @@ Controller::post_(std::string kind, JobId job, Json data,
                  kind == "job.cancelled" || kind == "assist.enhanced")) {
     _agent->on_event(kind, job, data);
   }
+  // A running task's latest live preview -- its TAE's frames, a 2K
+  // clip's draft, a program's frame -- kept for task_preview (an agent's,
+  // an MCP client's) until the task ends.
+  if (kind == "job.preview" && tensor) {
+    std::lock_guard lk(_previews_mu);
+    LivePreview& lp = _previews[job];
+    lp.tensor = tensor;
+    lp.data = data;
+    lp.at = project::now_ms();
+    ++lp.count;
+  }
   // The server's jobs waited for, its clips' progress followed.
   if (_serve && kind.starts_with("job.")) {
     _serve->on_event(kind, job, data);
@@ -1532,8 +1563,14 @@ Controller::finish_job_(JobId id, JobState st, std::string message)
     std::lock_guard lk(_timing_mu);
     _timing.erase(id);
   }
+  {
+    std::lock_guard lk(_previews_mu);
+    _previews.erase(id);
+  }
   // What was held for it goes on, or fails.
   release_held_(id, st);
+  // A plan's Start put together once its last take is made.
+  plan_job_finished_(id, st);
 }
 
 // ---- extensions -------------------------------------------------------
@@ -1925,6 +1962,12 @@ Controller::capability_tree() const
         members.back()["host"] = jget<std::string>(e->source, "host", "");
         members.back()["sources"] = Json::array();
       }
+      // A family whose license asks for its makers' name and link: its
+      // rows' link is their site.
+      if (!f.credit_url.empty()) {
+        members.back()["url"] = f.credit_url;
+        members.back()["site"] = f.credit_name;
+      }
       // Where it can be downloaded from: each source that carries its
       // repo, under its path there (a mirror may name it otherwise).
       if (e->quantize_from.empty() && !e->hf_path.empty() &&
@@ -2053,9 +2096,13 @@ Controller::capability_tree() const
       features.push_back({{"feature", ft}, {"available", why == "ready"},
                           {"why", why}});
     }
-    families.push_back({{"id", f.id}, {"name", f.name},
-                        {"features", std::move(features)},
-                        {"members", std::move(members)}});
+    Json fam = {{"id", f.id}, {"name", f.name},
+                {"features", std::move(features)},
+                {"members", std::move(members)}};
+    if (!f.credit_name.empty()) {
+      fam["credit"] = {{"name", f.credit_name}, {"url", f.credit_url}};
+    }
+    families.push_back(std::move(fam));
   }
   // The slow models folder, where one is set: a download can go there,
   // a model be moved there and back.
@@ -2908,6 +2955,7 @@ Controller::tuning_context(const models::ModelEntry& m) const
   }
   c.hyperflow_installed = installed("hyperflow", "lora");
   c.pika_installed = installed("pika_flex", "lora");
+  c.anyflow2_installed = installed("anyflow2", "lora");
   // pi-H3: a pruned DiT here (the first of `dits`), and which adapters.
   if (const Json pi = jget(vp, "pi_h3", Json()); pi.is_object()) {
     for (const auto& d : jget(pi, "dits", std::vector<std::string>{})) {
@@ -2928,6 +2976,26 @@ Controller::tuning_context(const models::ModelEntry& m) const
       }
     }
   }
+  // Two passes: what can enlarge the draft here.
+  if (const Json tp = jget(vp, "two_pass", Json()); tp.is_object()) {
+    c.two_pass = _engine && _engine->second_passes();
+    for (const auto& id : jget(tp, "latent", std::vector<std::string>{})) {
+      if (const auto* e = _catalog.find(id); e && coming_(*e)) {
+        c.two_pass_upscalers.insert("latent");
+      }
+    }
+    if (_engine && _engine->pixel_upscaled_drafts()) {
+      const Json ups = jget(tp, "upscalers", Json::object());
+      for (const auto& [k, id] : ups.items()) {
+        const auto* e = id.is_string()
+                            ? _catalog.find(id.get<std::string>())
+                            : nullptr;
+        if (e && coming_(*e) && upscaler_runs_(*e)) {
+          c.two_pass_upscalers.insert(k);
+        }
+      }
+    }
+  }
   // DWD UltraFrame: its adapter, a pruned Ref2VA DiT and its upscaler.
   if (const Json uf = jget(vp, "ultraframe", Json()); uf.is_object()) {
     const auto here = [&](const std::string& id) {
@@ -2941,6 +3009,17 @@ Controller::tuning_context(const models::ModelEntry& m) const
     c.ultraframe_installed =
         dit && here(jget<std::string>(uf, "adapter", "")) &&
         here(jget<std::string>(uf, "upscaler", ""));
+    if (_engine && _engine->pixel_upscaled_drafts()) {
+      const Json ups = jget(uf, "upscalers", Json::object());
+      for (const auto& [k, id] : ups.items()) {
+        const auto* e = id.is_string()
+                            ? _catalog.find(id.get<std::string>())
+                            : nullptr;
+        if (e && coming_(*e) && upscaler_runs_(*e)) {
+          c.ultraframe_upscalers.insert(k);
+        }
+      }
+    }
   }
   c.taomate_installed = installed("taomate", "lora");
   c.flash_installed = installed("hyperflow_flash", "dit");
@@ -3056,12 +3135,14 @@ Controller::apply_tuning_(project::Recipe& r, const models::ModelEntry& m,
                              8);
   }
   // The LoRA slots (vpipe's eight): HyperFlow's adapter first when it is
-  // on (Pika H3 Flex's, TaoMate's), then the LoRAs on, in list order. The catalog's Turbo LoRA in the
+  // on (Pika H3 Flex's, AnyFlow 2.0's, TaoMate's), then the LoRAs on, in list order. The catalog's Turbo LoRA in the
   // first is recorded by its id; anything else by its file. The job is
   // given the files.
   struct Slot {
     std::string id, file;
     double      scale = 1.0;
+    int         pass = 0;  // of two, the one it runs in (0: both)
+    double      second = 0.0;  // both: its strength in the second, unlike
   };
   std::vector<Slot> slots;
   if (jget(t, "hyperflow", false)) {
@@ -3071,6 +3152,12 @@ Controller::apply_tuning_(project::Recipe& r, const models::ModelEntry& m,
     // Pika H3 Flex's adapter, at 1.0: its manifest's sampling runs only
     // while it is live (vpipe reads it beside the file).
     slots.push_back({jget<std::string>(jget(vp, "pika_flex", Json::object()),
+                                       "lora", ""), "", 1.0});
+  } else if (jget(t, "anyflow2", false)) {
+    // AnyFlow 2.0's adapter, at 1.0: its grid (inference.yml) runs only
+    // while it is live, and its curvature heads are distilled at 1 --
+    // vpipe reads both beside the file.
+    slots.push_back({jget<std::string>(jget(vp, "anyflow2", Json::object()),
                                        "lora", ""), "", 1.0});
   } else if (jget(t, "pi_h3", false)) {
     // pi-H3's adapter, at 1.0 (its overwrites apply whole while it is
@@ -3122,8 +3209,20 @@ Controller::apply_tuning_(project::Recipe& r, const models::ModelEntry& m,
         }
       }
     }
+    // ...or the PIXEL upscaler asked for, over the draft's frames, as
+    // Settings › Upscaling has it run -- recorded, so a rebuild is alike.
+    const auto up = jget<std::string>(t, "ultraframe_upscaler", "latent");
+    const auto px = jget<std::string>(
+        jget(uf, "upscalers", Json::object()), up.c_str(), "");
     r.params["ultraframe_upscaler"] =
-        jget<std::string>(uf, "upscaler", "");
+        px.empty() ? jget<std::string>(uf, "upscaler", "") : px;
+    if (!px.empty()) {
+      // RelayVSR 2x's arithmetic is RelayVSR's: it has no settings apart.
+      const auto* e = _catalog.find(px == "relayvsr-x2" ? "relayvsr" : px);
+      if (e) {
+        r.params["ultraframe_upscale_tuning"] = upscale_tuning(*e);
+      }
+    }
   } else if (jget(t, "hyperflow_flash", false)) {
     // HyperFlow H3 Flash: no adapter -- a DiT of its own, recorded by its
     // id (resolved where the job runs, ModelRef::dit), its grid chosen by
@@ -3166,7 +3265,9 @@ Controller::apply_tuning_(project::Recipe& r, const models::ModelEntry& m,
       const auto cat = catalog_ids.find(path);
       const bool known = cat != catalog_ids.end();
       slots.push_back({known ? cat->second : "", known ? "" : path,
-                       jget(l, "scale", 1.0)});
+                       jget(l, "scale", 1.0),
+                       jget(t, "two_pass", false) ? jget(l, "pass", 0) : 0,
+                       jget(l, "second_scale", 0.0)});
     }
   }
   if (!slots.empty()) {
@@ -3176,6 +3277,39 @@ Controller::apply_tuning_(project::Recipe& r, const models::ModelEntry& m,
       r.params["lora_file"] = slots[0].file;
     }
     r.params["lora_scale"] = slots[0].scale;
+  }
+  for (std::size_t i = 0; i < slots.size(); ++i) {
+    if (slots[i].pass != 0) {
+      r.params[i == 0 ? std::string("lora_pass")
+                      : std::format("lora{}_pass", i + 1)] = slots[i].pass;
+    }
+    if (slots[i].second != 0.0) {
+      r.params[i == 0 ? std::string("lora_second_scale")
+                      : std::format("lora{}_second_scale", i + 1)] =
+          slots[i].second;
+    }
+  }
+  // TWO PASSES: what enlarges the draft, recorded by its id -- a pixel
+  // upscaler as Settings › Upscaling has it run.
+  if (jget(t, "two_pass", false)) {
+    const Json tp = jget(vp, "two_pass", Json::object());
+    const auto way = jget<std::string>(t, "two_pass_upscaler", "latent");
+    std::string up = jget<std::string>(
+        jget(tp, "upscalers", Json::object()), way.c_str(), "");
+    if (!up.empty()) {
+      if (const auto* e =
+              _catalog.find(up == "relayvsr-x2" ? "relayvsr" : up)) {
+        r.params["two_pass_upscale_tuning"] = upscale_tuning(*e);
+      }
+    } else {
+      const auto ids = jget(tp, "latent", std::vector<std::string>{});
+      const auto here = std::ranges::find_if(ids, [&](const auto& id) {
+        const auto* e = _catalog.find(id);
+        return e && coming_(*e);
+      });
+      up = here != ids.end() ? *here : ids.empty() ? "" : ids.front();
+    }
+    r.params["two_pass_upscaler"] = up;
   }
   // The slots after it take files (a catalog adapter by its file too):
   // "lora2_file" .. "lora8_file".
@@ -3283,6 +3417,7 @@ Controller::preset_summary(const models::ModelEntry& m,
           {"ane_qkv", jget(v, "ane_qkv", false)},
           {"motion_cache", jget(v, "motion_cache", false)},
           {"pika_flex", jget(v, "pika_flex", false)},
+          {"anyflow2", jget(v, "anyflow2", false)},
           {"taomate", jget(v, "taomate", false)},
           {"taomate_lora", jget(v, "taomate_lora", false)}};
 }
@@ -3300,7 +3435,150 @@ Controller::tuning(const std::string& model_id, std::string_view preference,
   auto ctx = tuning_context(*m);
   ctx.continuation = continuation;
   ctx.control = control;
-  return models::tuning_options(*m, ctx, preference, edit, overrides);
+  Json r = models::tuning_options(*m, ctx, preference, edit, overrides);
+  if (r.contains("options")) {
+    tuning_parts_(*m, r["options"]);
+  }
+  return r;
+}
+
+void
+Controller::tuning_parts_(const models::ModelEntry& m, Json& options) const
+{
+  const Json vp = jget(m.engine, "vpipe", Json::object());
+  const auto state = [&](const models::ModelEntry& e) -> std::string {
+    if (downloading(e.id)) {
+      return "downloading";
+    }
+    const auto info = _store->info(e);
+    switch (info.state) {
+    case models::InstallState::Installed:
+      return info.frame ? "to_download" : "here";
+    case models::InstallState::Partial:
+      return "partial";
+    default:
+      return "to_download";
+    }
+  };
+  // A part by its catalog id -- the version of its line in use.
+  const auto part = [&](const std::string& id, const char* role,
+                        const std::string& mode = {}) -> Json {
+    const auto* e = _catalog.find(id);
+    e = e ? version_in_use(*e) : nullptr;
+    if (e == nullptr) {
+      return Json();
+    }
+    Json j{{"id", e->id},         {"name", e->name},
+           {"disk_gb", e->disk_gb}, {"state", state(*e)},
+           {"gated", e->gated},   {"role", role}};
+    if (!mode.empty()) {
+      j["mode"] = mode;
+    }
+    return j;
+  };
+  const auto one = [&](const char* block, const char* key) {
+    Json a = Json::array();
+    if (Json p = part(jget<std::string>(jget(vp, block, Json::object()),
+                                        key, ""),
+                      "needs");
+        !p.is_null()) {
+      a.push_back(std::move(p));
+    }
+    return a;
+  };
+  const auto list = [&](const Json& ids, const char* role, Json& into) {
+    if (!ids.is_array()) {
+      return;
+    }
+    for (const auto& id : ids) {
+      if (id.is_string()) {
+        if (Json p = part(id.get<std::string>(), role); !p.is_null()) {
+          into.push_back(std::move(p));
+        }
+      }
+    }
+  };
+  for (Json& o : options) {
+    const std::string key = jget<std::string>(o, "key", "");
+    Json parts = Json::array();
+    if (key == "hyperflow" || key == "pika_flex" || key == "anyflow2" ||
+        key == "taomate") {
+      parts = one(key.c_str(), "lora");
+    } else if (key == "vdn") {
+      parts = one("vdn", "branch");
+    } else if (key == "hyperflow_flash") {
+      parts = one("hyperflow_flash", "dit");
+    } else if (key == "pi_h3") {
+      const Json pi = jget(vp, "pi_h3", Json::object());
+      list(jget(pi, "dits", Json::array()), "one_of", parts);
+      // A local: items() of jget's temporary dangles.
+      const Json adapters = jget(pi, "adapters", Json::object());
+      for (const auto& [k, id] : adapters.items()) {
+        if (!id.is_string()) {
+          continue;
+        }
+        if (Json p = part(id.get<std::string>(), "mode", k); !p.is_null()) {
+          parts.push_back(std::move(p));
+        }
+      }
+    } else if (key == "ultraframe") {
+      const Json uf = jget(vp, "ultraframe", Json::object());
+      if (Json p = part(jget<std::string>(uf, "adapter", ""), "needs");
+          !p.is_null()) {
+        parts.push_back(std::move(p));
+      }
+      list(jget(uf, "dits", Json::array()), "one_of", parts);
+      if (Json p = part(jget<std::string>(uf, "upscaler", ""), "needs");
+          !p.is_null()) {
+        parts.push_back(std::move(p));
+      }
+    } else if (key == "two_pass" || key == "two_pass_upscaler") {
+      // Two passes need one way of enlarging the draft; each its own.
+      const Json tp = jget(vp, "two_pass", Json::object());
+      const bool ways = key == "two_pass_upscaler";
+      // (Its latent way's upscaler: the one here, else the first.)
+      const auto ids = jget(tp, "latent", std::vector<std::string>{});
+      const auto here = std::ranges::find_if(ids, [&](const auto& id) {
+        const auto* e = _catalog.find(id);
+        return e && coming_(*e);
+      });
+      if (Json p = part(here != ids.end() ? *here
+                        : ids.empty()     ? std::string()
+                                          : ids.front(),
+                        ways ? "mode" : "one_of", "latent");
+          !p.is_null()) {
+        parts.push_back(std::move(p));
+      }
+      const Json ups = jget(tp, "upscalers", Json::object());
+      for (const char* k : {"relayvsr", "relayvsr-x2", "kandinsky",
+                            "ultrasharp"}) {
+        if (Json p = part(jget<std::string>(ups, k, ""),
+                          ways ? "mode" : "one_of", k);
+            !p.is_null()) {
+          parts.push_back(std::move(p));
+        }
+      }
+    } else if (key == "ultraframe_upscaler") {
+      // Each way of enlarging the draft, its own download.
+      const Json uf = jget(vp, "ultraframe", Json::object());
+      if (Json p = part(jget<std::string>(uf, "upscaler", ""), "mode",
+                        "latent");
+          !p.is_null()) {
+        parts.push_back(std::move(p));
+      }
+      const Json ups = jget(uf, "upscalers", Json::object());
+      for (const char* k : {"relayvsr", "relayvsr-x2", "kandinsky",
+                            "ultrasharp"}) {
+        if (Json p = part(jget<std::string>(ups, k, ""), "mode", k);
+            !p.is_null()) {
+          parts.push_back(std::move(p));
+        }
+      }
+    }
+    if (!parts.empty()) {
+      o["parts"] = std::move(parts);
+    }
+  }
 }
 
 // ---- the upscalers' options (Settings › Upscaling) ---------------------
@@ -4572,7 +4850,14 @@ Controller::download_model(const std::string& model_id,
   // paused, stopped or cut short, the model reads as Partial -- a sharded
   // one paused between shards has no `.part` to say so.
   fs::path mark;
+  // Whole before it began (a download asked again -- Retry, a version,
+  // another source): what came down is all there still if it fails or
+  // stops, so its mark goes with it. Left, it read the model Partial for
+  // good (2026-12-14, reported: a ModelScope fetch of a repo not there).
+  bool was_whole = false;
   if (copy_bits == 0 && !e->hf_path.empty()) {
+    was_whole = _store->info(*e).state == models::InstallState::Installed &&
+                _store->info(*e).compressed_bits == 0;
     mark = models::ModelStore::download_mark(download_base_(*e, storage),
                                              *e);
     std::error_code ec;
@@ -4585,8 +4870,14 @@ Controller::download_model(const std::string& model_id,
   }
   Status submitted = _engine->submit(
       std::move(spec),
-      [this, gated, name, id, discarded, copy_bits, mark,
+      [this, gated, name, id, discarded, copy_bits, mark, was_whole,
        mark_copy](const engine::JobEvent& ev) {
+    const auto unmark_if_whole = [&] {
+      if (was_whole && !mark.empty()) {
+        std::error_code ec;
+        fs::remove(mark, ec);
+      }
+    };
     switch (ev.kind) {
     case engine::JobEventKind::Started:
       _jobs.update(ev.job, [](JobRecord& r) { r.state = JobState::Running; });
@@ -4655,6 +4946,7 @@ Controller::download_model(const std::string& model_id,
     case engine::JobEventKind::Failed: {
       finish_job_(ev.job, JobState::Failed, ev.text);
       discarded(false);
+      unmark_if_whole();
       _store->rescan();
       download_ended_(id, false, false);
       // A gated repo refused: its file list is public, its files are
@@ -4675,6 +4967,7 @@ Controller::download_model(const std::string& model_id,
     case engine::JobEventKind::Cancelled:
       finish_job_(ev.job, JobState::Cancelled, "");
       discarded(false);
+      unmark_if_whole();
       _store->rescan();
       download_ended_(id, false, true);
       post_("job.cancelled", ev.job);
@@ -6643,7 +6936,7 @@ Controller::withdraw_tasks_(ProjectId pid, std::uint64_t seq)
   for (const JobId& job : live) {
     VALTZ_LOG_INFO("build", "job {}: its request undone, withdrawn",
                    job.str());
-    (void)cancel(job);
+    (void)cancel(job, "an undo of its request");
   }
 }
 
@@ -6652,6 +6945,92 @@ Controller::withdrawn_(JobId job) const
 {
   std::lock_guard lk(_job_commands_mu);
   return _withdrawn.contains(job);
+}
+
+Result<Json>
+Controller::task_preview(JobId job, const fs::path& out,
+                         std::int64_t frame) const
+{
+  const auto rec = _jobs.get(job);
+  if (!rec) {
+    return make_error(Code::NotFound,
+                      std::format("no task {}: it is no task, or it ended "
+                                  "long ago", job.str()));
+  }
+  Json r = {{"job", job.str()}, {"state", to_str(rec->state)},
+            {"op", rec->op}, {"title", rec->title},
+            {"model", rec->recipe.model},
+            {"asked", jget(rec->recipe.params, "preview", true)}};
+  if (const auto* e = _catalog.find(rec->recipe.model);
+      e && !e->preview_with.empty()) {
+    const auto* tae = _catalog.find(e->preview_with);
+    r["tae"] = {{"id", e->preview_with},
+                {"name", tae ? tae->name : e->preview_with},
+                {"installed", tae && _store->info(*tae).state ==
+                                         models::InstallState::Installed}};
+  } else {
+    r["tae"] = nullptr;
+  }
+  LivePreview lp;
+  {
+    std::lock_guard lk(_previews_mu);
+    if (auto it = _previews.find(job); it != _previews.end()) {
+      lp = it->second;
+    }
+  }
+  r["previews"] = lp.count;
+  if (!lp.tensor) {
+    const bool running = rec->state == JobState::Running;
+    const bool ended = rec->state == JobState::Finished ||
+                       rec->state == JobState::Failed ||
+                       rec->state == JobState::Cancelled;
+    r["note"] =
+        ended ? "It has ended: its result is the asset it made, its "
+                "previews gone with it."
+        : !jget(rec->recipe.params, "preview", true)
+            ? "Its live preview is off (asked so: Custom's Live Preview)."
+        : r["tae"].is_null()
+            ? "Its model has no previewer: nothing is shown until it is "
+              "made (a 2K clip shows its draft once drafted)."
+        : !jget(r["tae"], "installed", false)
+            ? "Its previewer is not downloaded: no preview."
+        : running ? "No preview yet: one comes with its first denoising "
+                    "step."
+                  : "It waits its turn: no preview yet.";
+    return r;
+  }
+  const engine::Tensor& t = *lp.tensor;
+  const auto n = t.shape.size();
+  if (n < 3 || t.data == nullptr ||
+      (t.dtype != engine::Tensor::DType::U8 &&
+       t.dtype != engine::Tensor::DType::F16)) {
+    r["note"] = "Its latest preview cannot be read here.";
+    return r;
+  }
+  media::PlanarFrames f;
+  f.data = t.data;
+  f.frames = n >= 4 ? t.shape[n - 4] : 1;
+  f.channels = t.shape[n - 3];
+  f.height = t.shape[n - 2];
+  f.width = t.shape[n - 1];
+  f.half = t.dtype == engine::Tensor::DType::F16;
+  for (const char* k : {"step", "steps", "progress", "phase", "fps",
+                        "draft", "refine_steps", "mosaic", "batch_size"}) {
+    if (lp.data.is_object() && lp.data.contains(k)) {
+      r[k] = lp.data[k];
+    }
+  }
+  r["frames"] = f.frames;
+  r["kind"] = f.frames > 1 ? "clip" : "picture";
+  r["width"] = f.width;
+  r["height"] = f.height;
+  r["age_ms"] = std::max<std::int64_t>(0, project::now_ms() - lp.at);
+  if (!out.empty()) {
+    const double fps = jget(lp.data, "fps", 24.0);
+    VALTZ_TRY(media::write_frames(f, out, fps, frame));
+    r["file"] = out.string();
+  }
+  return r;
 }
 
 Json
@@ -6902,6 +7281,27 @@ Controller::thumbnail(ProjectId pid, AssetId aid, int max_px, bool plain)
   const std::string key = cache::CacheStore::key_for(
       content, std::format("thumb-{}{}.jpg", max_px,
                            timeline ? "-black-709" : ""));
+  // One of a key at a time: two views asking at once -- a tray's tile and
+  // the planner, for a take just made -- staged the same file, the second
+  // commit finding it gone and its view left without a picture.
+  struct Making {
+    Controller& c;
+    const std::string& key;
+    Making(Controller& ctl, const std::string& k) : c(ctl), key(k)
+    {
+      std::unique_lock lk(c._thumbs_mu);
+      c._thumbs_cv.wait(lk, [&] { return !c._thumbs_making.contains(key); });
+      c._thumbs_making.insert(key);
+    }
+    ~Making()
+    {
+      {
+        std::lock_guard lk(c._thumbs_mu);
+        c._thumbs_making.erase(key);
+      }
+      c._thumbs_cv.notify_all();
+    }
+  } making(*this, key);
   if (is_ephemeral_(pid)) {
     // Kept in the package: nothing of the session in the shared cache.
     const fs::path dir = p->blobs().tmp_dir() / "thumbs";
@@ -7079,6 +7479,22 @@ Controller::assistant_mtp(const models::ModelEntry& m) const
 {
   return _assistant_mtp &&
          jget(jget(m.engine, "vpipe", Json::object()), "mtp", true);
+}
+
+const models::ModelEntry*
+Controller::dflash_drafter_of(const models::ModelEntry& m) const
+{
+  const Json vp = jget(m.engine, "vpipe", Json::object());
+  const auto* d = _catalog.find(jget<std::string>(vp, "dflash_drafter", ""));
+  if (d && _store->info(*d).state == models::InstallState::Installed) {
+    return d;
+  }
+  if (const auto* was = _catalog.find(
+          jget<std::string>(vp, "dflash_drafter_was", ""));
+      was && _store->info(*was).state == models::InstallState::Installed) {
+    return was;
+  }
+  return d;
 }
 
 Status
@@ -7381,8 +7797,7 @@ Controller::assistants() const
                         {"name", d->name},
                         {"state", models::to_str(_store->info(*d).state)}};
     }
-    if (const auto* d = _catalog.find(
-            jget<std::string>(vp, "dflash_drafter", ""))) {
+    if (const auto* d = dflash_drafter_of(*e)) {
       // What it holds beside the model at 8 and 4 bits (catalog
       // engine.vpipe.held_gb): the Drafter pop-up's sizes.
       row["dflash"] = {{"id", d->id},
@@ -8150,8 +8565,7 @@ Controller::helper_params_(const models::ModelEntry& m) const
   // DFlash 2 when chosen and here (it takes over from MTP in text-chat);
   // else MTP, as above.
   if (_assistant_drafter == "dflash") {
-    if (const auto* d = _catalog.find(
-            jget<std::string>(vp, "dflash_drafter", ""));
+    if (const auto* d = dflash_drafter_of(m);
         d && _store->info(*d).state == models::InstallState::Installed) {
       p["draft_model"] = _store->info(*d).path().string();
       p["draft_bits"] = _assistant_drafter_bits;
@@ -8710,6 +9124,7 @@ Controller::on_chat_event_(const engine::JobEvent& ev,
       if (r.ok()) {
         // An Atlas enhance node's: its prompt made.
         enhance_node_done_(ev.job, r->prompt);
+        plan_enhance_done_(ev.job, r->prompt);
         Json d = Json(*r);
         if (!stats.empty()) {
           d["stats"] = stats;
@@ -9102,6 +9517,10 @@ Controller::enhance_chat_(EnhancePromptRequest req)
   er.size = req.size;
   er.seconds = req.seconds;
   er.speech = m && m->has(models::Capability::TextToSpeech);
+  er.sound_effect =
+      m && jget<std::string>(jget(jget(m->engine, "vpipe", Json::object()),
+                                  "song", Json::object()),
+                             "kind", "song") == "effect";
   er.voice = voice;
   // A script of several speakers (Drama 3): how many voices it is given.
   if (er.speech && jget(jget(jget(m->engine, "vpipe", Json::object()),
@@ -9216,6 +9635,49 @@ Controller::enhance_chat_(EnhancePromptRequest req)
   return c;
 }
 
+Result<std::vector<double>>
+Controller::sampled_frames_(ProjectId pid, project::Project& p, AssetId id,
+                            double from, double to, double every,
+                            std::vector<engine::JobInput>& images)
+{
+  VALTZ_ASSIGN(fs::path src, rendered_(pid, id, 0, 0));
+  VALTZ_ASSIGN(ContentHash key, render_key_(p, id, 0, 0));
+  VALTZ_ASSIGN(media::PixelSize size,
+               media::sampled_size(src, video_frame_most(_video_size), 32));
+  // Drawn into memory in one read of the part, then each frame kept in
+  // the cache as a file of its own (a chat reads files), by the clip's
+  // rendering, the part, the rate and the size.
+  const std::size_t bytes = static_cast<std::size_t>(size.width) *
+                            static_cast<std::size_t>(size.height) * 3;
+  std::vector<std::vector<std::uint8_t>> frames;
+  std::vector<double> times;
+  VALTZ_TRY(media::sample_movie(
+      src, every, size,
+      [&](std::int64_t, double t) -> Result<media::FrameBuffer> {
+        frames.emplace_back(bytes);
+        times.push_back(t);
+        return media::FrameBuffer{frames.back().data(), bytes, {}};
+      },
+      [](std::int64_t) { return ok_status(); }, from, to));
+  const std::string tag =
+      std::format("enhance-{}x{}-{:.3f}-{:.3f}-{:.4f}", size.width,
+                  size.height, from, to, every);
+  std::vector<double> shown;
+  for (std::size_t i = 0; i < frames.size(); ++i) {
+    auto out = cached_(
+        pid, cache::CacheStore::key_for(key, std::format("{}-{}.jpg", tag, i)),
+        [&](const fs::path& o) {
+          return media::write_planar_jpeg(frames[i].data(), size, o);
+        });
+    if (!out.ok()) {
+      return out.error();
+    }
+    images.push_back({"image", *out, {}, {}});
+    shown.push_back(times[i]);
+  }
+  return shown;
+}
+
 void
 Controller::clip_request_(
     project::Project* p, const models::ModelEntry& m,
@@ -9269,13 +9731,79 @@ Controller::clip_request_(
     images.push_back({"image", *path, {}, {}});
     return true;
   };
+  // CLIPS are shown as Summarize Video reads one (2026-12-13): a frame
+  // of each was not enough -- the prompt said what the clip did not.
+  // The part the video model reads, at the Video Summary's rate (Auto by
+  // that part's length, or Settings') and frame size; every clip's frames
+  // within two fifths of the helper's context, the rate thinned evenly
+  // where they would not fit.
+  const models::ModelEntry* helper =
+      _micro_enhance && micro_model() ? micro_model() : assistant_model();
+  const int context = helper ? helper_context_(*helper) : 0;
+  const auto most = video_frame_most(_video_size);
+  const int per_frame = std::max(1, (most.width / 32) * (most.height / 32));
+  const double budget =
+      std::max(8, context > 0 ? context * 2 / 5 / per_frame : 64);
+  double thin = 1.0;  // every clip's rate times this
+  auto every_for = [&](double span) { return video_every(span) * thin; };
+  auto plan = [&](const std::vector<double>& spans) {
+    double frames = 0;
+    for (const double sp : spans) {
+      if (sp > 0) {
+        frames += std::ceil(sp / video_every(sp));
+      }
+    }
+    thin = frames > budget ? frames / budget : 1.0;
+  };
+  auto clock = [](double t) { return std::format("{:.2f} s", t); };
+  // A clip's part [from, to) shown, its frames in order; "" where none
+  // could be drawn.
+  auto show_part = [&](AssetId id, double from, double to) -> std::string {
+    const double every = every_for(to - from);
+    const auto first = images.size() + 1;
+    auto times = sampled_frames_(*req.project, *p, id, from, to, every,
+                                 images);
+    if (!times.ok() || times->empty()) {
+      if (!times.ok()) {
+        VALTZ_LOG_WARN("controller", "enhance: {} not sampled: {}",
+                       id.str(), times.error().message);
+      }
+      return {};
+    }
+    const auto last = images.size();
+    if (last == first) {
+      return std::format("image {} shown above, at {}", first,
+                         clock(times->front()));
+    }
+    return std::format(
+        "images {}-{} shown above, its frames in order as it plays, one "
+        "every {:.3g} s, from {} (image {}) to {} (image {})",
+        first, last, every, clock(times->front()), first,
+        clock(times->back()), last);
+  };
+  auto clip_seconds = [&](AssetId id) -> double {
+    if (!p) {
+      return 0;
+    }
+    auto a = p->asset(id);
+    auto n = a.ok() ? clip_frames_(*p, *a)
+                    : Result<std::pair<std::int64_t, Rational>>(a.error());
+    if (n.ok() && n->first > 0 && n->second.num > 0) {
+      return static_cast<double>(n->first) / n->second.to_double();
+    }
+    return seconds_of(id);
+  };
   // A CONTINUED clip is shown where it ends, not its thumbnail (a frame
-  // ~10% in -- a timeline's first): the frame where the part read
-  // starts, then its LAST, so the assistant writes on from there and not
-  // from what the clip showed before (reported, 2026-12-07). `tail`: the
-  // part read, in seconds. Images of 512 at most, as a thumbnail's.
-  auto show_end = [&](AssetId id, double tail) -> std::pair<int, int> {
-    std::pair<int, int> shown{0, 0};
+  // ~10% in -- a timeline's first): the part read sampled, then its LAST
+  // frame, so the assistant writes on from there and not from what the
+  // clip showed before (reported, 2026-12-07). `tail`: the part read, in
+  // seconds. The last frame 512 at most, as a thumbnail's.
+  struct Shown {
+    std::string part;  // the part read, sampled ("" none)
+    int last = 0;      // the last frame's image
+  };
+  auto show_end = [&](AssetId id, double tail) -> Shown {
+    Shown shown;
     if (!p) {
       return shown;
     }
@@ -9309,25 +9837,27 @@ Controller::clip_request_(
       images.push_back({"image", *out, {}, {}});
       return static_cast<int>(images.size());
     };
-    // A second at least between the two, else the last alone.
-    if (last - from >= std::llround(rate)) {
-      shown.first = frame(from);
+    // The part read up to its last frame -- two samples of it at least,
+    // else the last frame alone.
+    const double span = static_cast<double>(last - from) / rate;
+    if (span >= 2 * every_for(span)) {
+      shown.part = show_part(id, static_cast<double>(from) / rate,
+                             static_cast<double>(last) / rate);
     }
-    shown.second = frame(last);
+    shown.last = frame(last);
     return shown;
   };
-  auto said_end = [](std::pair<int, int> shown) -> std::string {
-    if (!shown.second) {
+  auto said_end = [](const Shown& shown) -> std::string {
+    if (!shown.last) {
       return {};
     }
     std::string s = " (";
-    if (shown.first) {
-      s += std::format("where the part read starts: image {}; ",
-                       shown.first);
+    if (!shown.part.empty()) {
+      s += std::format("the part read: {}; ", shown.part);
     }
     return s + std::format("its LAST frame, where the target video "
                            "begins: image {}, shown above)",
-                           shown.second);
+                           shown.last);
   };
   auto is_picture = [&](AssetId id) {
     auto a = p->asset(id);
@@ -9362,6 +9892,7 @@ Controller::clip_request_(
     GenerateVideoRequest v;
     v.references = req.references;
     v.continue_from = req.continue_from;
+    v.whole = req.whole;
     auto media = p ? video_references_(*p, v, m, fps)
                    : Result<Json>(Json::object());
     // A row the model cannot take is Start's to say; written without.
@@ -9369,6 +9900,28 @@ Controller::clip_request_(
                                  : Json::array();
     const auto sound = media.ok() ? jget<std::string>(*media, "sound", "")
                                   : std::string();
+    // The part of each clip the video model reads: a reference cut to
+    // the clip's length unless kept whole, a continued clip's tail.
+    auto read_of = [&](const Json& e, AssetId id) -> double {
+      const double whole = clip_seconds(id);
+      if (jget<std::string>(e, "role", "") == "continue") {
+        const int tf = jget(e, "tail_frames", 0);
+        return std::min(whole, (tf > 0 ? tf : 22) / fps);
+      }
+      return jget(e, "whole", false) || er.seconds <= 0
+                 ? whole
+                 : std::min(whole, er.seconds);
+    };
+    {
+      std::vector<double> spans;
+      for (const auto& e : list) {
+        const auto id = AssetId::parse(jget<std::string>(e, "asset", ""));
+        if (id && jget<std::string>(e, "kind", "") == "video") {
+          spans.push_back(read_of(e, *id));
+        }
+      }
+      plan(spans);
+    }
     int audio = 0;
     // The summary's task types (the guide's), as each is used here.
     bool continues = false, guided = false, reused = false, heard = false;
@@ -9422,9 +9975,22 @@ Controller::clip_request_(
         }
         const bool cont = jget<std::string>(e, "role", "") == "continue";
         if (cont) {
-          const int tf = jget(e, "tail_frames", 0);
-          const double tail = (tf > 0 ? tf : 22) / fps;
-          line += said_end(show_end(*id, tail));
+          line += said_end(show_end(*id, read_of(e, *id)));
+        } else if (const double rd = read_of(e, *id);
+                   rd > 0 && p) {
+          const auto part = show_part(*id, 0, rd);
+          if (!part.empty()) {
+            line += std::format(" ({}, the part the video model reads: "
+                                "{})",
+                                rd < clip_seconds(*id) - 0.05
+                                    ? std::format("its first {}",
+                                                  clock(rd))
+                                    : std::string("all of it"),
+                                part);
+          } else if (show(*id)) {
+            line += std::format(" (a frame of it: image {} shown above)",
+                                images.size());
+          }
         } else if (show(*id)) {
           line += std::format(" (a frame of it: image {} shown above)",
                               images.size());
@@ -9491,6 +10057,7 @@ Controller::clip_request_(
     const int guide = jget(jget(jget(vp, "continuation", Json::object()),
                                 "guide", Json::object()),
                            "frames", 22);
+    plan({guide / fps});
     line += said_end(show_end(*req.continue_from, guide / fps));
     er.references.push_back(std::move(line));
   } else if (p && req.base && req.last &&
@@ -10517,6 +11084,8 @@ Controller::generate_video(GenerateVideoRequest req)
     if (req.control) {
       row.push_back(*req.control);
     }
+    row.insert(row.end(), req.more_controls.begin(),
+               req.more_controls.end());
   }
   // Valtz's own segments out of what the model reads (assist/
   // segments.h: "regenerate_prompt:", the refine's words); the prompt
@@ -10612,8 +11181,20 @@ Controller::generate_video(GenerateVideoRequest req)
   // Keyframes, a guide or a sound BESIDE references: where the model
   // keeps them so and vpipe lays them beside references (generate-
   // video's `keyframes_with_references`).
+  // A sound HELD as the clip's own soundtrack (catalog `soundtrack`)
+  // lies in the soundtrack's own rows, beside nothing.
+  const bool held =
+      req.audio_guide && pins_pictures() && m &&
+      jget(jget(m->engine, "vpipe", Json::object()), "soundtrack", false);
+  // A model that only HOLDS one (Ref2VA) has no guide to fall back on.
+  if (req.audio_guide && !held && m) {
+    const Json of = jget(m->engine, "vpipe", Json::object());
+    if (jget(of, "soundtrack", false) && !jget(of, "audio_guide", false)) {
+      return make_error(Code::Unsupported, msg::kPinsNeedEngine);
+    }
+  }
   const bool beside_refs =
-      refs && (req.first || req.last || req.audio_guide ||
+      refs && (req.first || req.last || (req.audio_guide && !held) ||
                guide.is_object());
   if (beside_refs && !beside(m)) {
     return make_error(Code::InvalidArgument, msg::kVideoFirstOrReferences);
@@ -10645,7 +11226,7 @@ Controller::generate_video(GenerateVideoRequest req)
   // Made to a sound (catalog `audio_guide`): not with a clip continued
   // through its end, which keeps that clip's.
   if (req.audio_guide) {
-    if (!jget(vp, "audio_guide", false)) {
+    if (!held && !jget(vp, "audio_guide", false)) {
       return make_error(Code::Unsupported, msg::kAudioGuideNotForModel,
                         {{"model", m->name}});
     }
@@ -10658,25 +11239,118 @@ Controller::generate_video(GenerateVideoRequest req)
                         {{"name", ga.name}});
     }
   }
+  // PICTURES PINNED at its frames (catalog `pins`); their frames are
+  // checked against the length made, below.
+  if (!req.pins.empty()) {
+    const int most = jget(jget(vp, "pins", Json::object()), "most", 0);
+    if (most <= 0) {
+      return make_error(Code::Unsupported, msg::kPinsNotForModel,
+                        {{"model", m->name}});
+    }
+    if (!pins_pictures()) {
+      return make_error(Code::Unsupported, msg::kPinsNeedEngine);
+    }
+    if (req.pins.size() > static_cast<std::size_t>(most)) {
+      return make_error(Code::InvalidArgument, msg::kPinsTooMany,
+                        {{"model", m->name},
+                         {"count", std::to_string(most)}});
+    }
+    if (jget(req.tuning, "ultraframe", false)) {
+      return make_error(Code::InvalidArgument, msg::kPinsWithOption,
+                        {{"option", "DWD UltraFrame"}});
+    }
+    for (const auto& pin : req.pins) {
+      VALTZ_ASSIGN(project::Asset pa, p->asset(pin.picture));
+      if (pa.kind != project::AssetKind::Image) {
+        return make_error(Code::InvalidArgument, msg::kPinNeedsPicture,
+                          {{"name", pa.name}});
+      }
+    }
+  }
   // FOLLOWING A CONTROL CLIP (catalog `controlnet`: FL2VA's ControlNet,
-  // vpipe 09df9cab): from words alone -- vpipe runs a request carrying
-  // keyframes, references or a guide without the condition, so such a
-  // one is refused here rather than made unlike what was asked.
+  // vpipe 09df9cab). Beside a first or last frame, references, a sound or
+  // a clip continued through its end only where vpipe lays it beside them
+  // (minimax-h3-control-beside-conditions/1: the control over the whole
+  // clip made, a continuation's redone tail included) -- an older one runs
+  // such a request without the condition, so it is refused there rather
+  // than made unlike what was asked.
   const models::ModelEntry* controlnet = nullptr;
-  if (req.control) {
+  bool control_beside = false;
+  // INPAINTED (the ControlNet's inpaint condition): the clip and its mask
+  // -- a timeline drawn over a clip names it -- checked as a control is.
+  std::optional<AssetId> inpaint = req.inpaint;
+  if (req.inpaint && !req.inpaint_mask) {
+    return make_error(Code::InvalidArgument, msg::kInpaintNeedsMask);
+  }
+  if (req.inpaint_mask) {
+    VALTZ_ASSIGN(project::Asset ma, p->asset(*req.inpaint_mask));
+    const bool maskable =
+        ma.kind == project::AssetKind::Video ||
+        ma.kind == project::AssetKind::Image ||
+        ma.cls == project::AssetClass::Markup;
+    if (!maskable) {
+      return make_error(Code::InvalidArgument, msg::kInpaintMaskKind,
+                        {{"name", ma.name}});
+    }
+    if (!inpaint) {
+      inpaint = masked_clip_(*p, *req.inpaint_mask);
+    }
+    if (!inpaint) {
+      return make_error(Code::InvalidArgument, msg::kInpaintNeedsClip,
+                        {{"name", ma.name}});
+    }
+    VALTZ_ASSIGN(project::Asset ia, p->asset(*inpaint));
+    if (ia.kind != project::AssetKind::Video) {
+      return make_error(Code::InvalidArgument, msg::kControlNeedsClip,
+                        {{"name", ia.name}});
+    }
+    if (req.regenerate.value_or(false)) {
+      return make_error(Code::InvalidArgument, msg::kInpaintOnePass);
+    }
+  }
+  if (!req.more_controls.empty() && !req.control) {
+    return make_error(Code::InvalidArgument, msg::kControlNeedsClip,
+                      {{"name", "-"}});
+  }
+  if (req.control || inpaint) {
     const Json cn = jget(vp, "controlnet", Json());
     if (!cn.is_object()) {
       return make_error(Code::Unsupported, msg::kControlNotForModel,
                         {{"model", m->name}});
     }
-    if (refs || req.first || req.last || req.audio_guide ||
-        req.continue_from) {
+    control_beside = refs || req.first || req.last || req.audio_guide ||
+                     req.continue_from;
+    if (control_beside &&
+        !(_engine && _engine->control_beside_conditions())) {
       return make_error(Code::InvalidArgument, msg::kControlAlone);
     }
-    VALTZ_ASSIGN(project::Asset ca, p->asset(*req.control));
-    if (ca.kind != project::AssetKind::Video) {
-      return make_error(Code::InvalidArgument, msg::kControlNeedsClip,
-                        {{"name", ca.name}});
+    if (req.control) {
+      VALTZ_ASSIGN(project::Asset ca, p->asset(*req.control));
+      if (ca.kind != project::AssetKind::Video) {
+        return make_error(Code::InvalidArgument, msg::kControlNeedsClip,
+                          {{"name", ca.name}});
+      }
+    }
+    // SEVERAL control clips (a depth and a pose): each a clip, beside a
+    // first, only where vpipe runs them together; a strength each or none.
+    if (!req.more_controls.empty()) {
+      if (!(_engine && _engine->several_controls())) {
+        return make_error(Code::Unsupported, msg::kSeveralControls);
+      }
+      for (const AssetId& id : req.more_controls) {
+        VALTZ_ASSIGN(project::Asset ca, p->asset(id));
+        if (ca.kind != project::AssetKind::Video) {
+          return make_error(Code::InvalidArgument, msg::kControlNeedsClip,
+                            {{"name", ca.name}});
+        }
+      }
+    }
+    const std::size_t n_controls =
+        (req.control ? 1 : 0) + req.more_controls.size();
+    if (!req.control_strengths.empty() &&
+        req.control_strengths.size() != n_controls) {
+      return make_error(Code::InvalidArgument, msg::kControlStrengths,
+                        {{"count", std::to_string(n_controls)}});
     }
     if (!_engine || !_engine->supports(engine::kOpFollowControl)) {
       return make_error(Code::Unsupported, msg::kControlNeedsEngine,
@@ -10743,6 +11417,27 @@ Controller::generate_video(GenerateVideoRequest req)
                ? offset
                : offset + (frames - offset + step - 1) / step * step;
   const double fps = req.fps > 0 ? req.fps : jget(defaults, "fps", 24.0);
+  // Each pin's frame in the clip as MADE: after a tail it redoes, and
+  // within it.
+  Json pins = Json::array();
+  for (const auto& pin : req.pins) {
+    const std::int64_t at =
+        pin.frame < 0 ? frames + pin.frame : overlap + pin.frame;
+    if (at < overlap || at >= frames) {
+      VALTZ_ASSIGN(project::Asset pa, p->asset(pin.picture));
+      return make_error(Code::InvalidArgument, msg::kPinOutside,
+                        {{"name", pa.name},
+                         {"frame", std::to_string(pin.frame)},
+                         {"last", std::to_string(frames - overlap - 1)}});
+    }
+    for (const auto& q : pins) {
+      if (jget<std::int64_t>(q, "frame", 0) == at) {
+        return make_error(Code::InvalidArgument, msg::kPinTwice,
+                          {{"frame", std::to_string(pin.frame)}});
+      }
+    }
+    pins.push_back({{"frame", at}, {"steps", std::max(0, pin.steps)}});
+  }
   // Past the size the model was trained at (catalog `regenerate`'s
   // `above`: 768 on H3's short side) a clip from words or pictures is
   // DRAFTED there and REGENERATED at the size asked -- the draft's
@@ -10768,8 +11463,61 @@ Controller::generate_video(GenerateVideoRequest req)
   // DWD UltraFrame is a draft and a refine of its own (the graph builder
   // lays both): no refiner after it.
   const bool ultra = jget(req.tuning, "ultraframe", false);
+  // TWO PASSES are too. Asked for by name and not to be had, refused:
+  // never quietly made in one, nor enlarged another way.
+  const bool two_pass = jget(req.tuning, "two_pass", false) && !ultra;
+  if (two_pass && jget(vp, "two_pass", Json()).is_object()) {
+    if (!_engine || !_engine->second_passes()) {
+      return make_error(Code::Unsupported, msg::kTwoPassEngine);
+    }
+    if (req.continue_from) {
+      return make_error(Code::InvalidArgument, msg::kTwoPassContinues);
+    }
+    if (req.control || req.inpaint_mask || !req.more_controls.empty()) {
+      return make_error(Code::InvalidArgument, msg::kControlWithOption,
+                        {{"option", "Two Passes"}});
+    }
+    const Json tp = jget(vp, "two_pass", Json::object());
+    const auto here = tuning_context(*m).two_pass_upscalers;
+    const auto way = jget<std::string>(req.tuning, "two_pass_upscaler", "");
+    if (way.empty() ? here.empty() : !here.contains(way)) {
+      std::string id = jget<std::string>(
+          jget(tp, "upscalers", Json::object()), way.c_str(), "");
+      if (id.empty()) {
+        const auto ls = jget(tp, "latent", std::vector<std::string>{});
+        id = ls.empty() ? std::string() : ls.front();
+      }
+      const auto* e = _catalog.find(id);
+      if (e && coming_(*e)) {
+        return make_error(Code::Unsupported, msg::kPixelDraftEngine);
+      }
+      return make_error(Code::NotFound, msg::kModelNotInstalled,
+                        {{"model", e ? e->name : way}});
+    }
+  }
+  // Its draft enlarged by a PIXEL upscaler asked for by name: refused
+  // where it cannot be, never quietly the latent's.
+  if (const auto way = jget<std::string>(req.tuning, "ultraframe_upscaler",
+                                         "latent");
+      ultra && way != "latent") {
+    const Json ups = jget(jget(vp, "ultraframe", Json::object()),
+                          "upscalers", Json::object());
+    if (const auto* e =
+            _catalog.find(jget<std::string>(ups, way.c_str(), ""))) {
+      if (!_engine || !_engine->pixel_upscaled_drafts() ||
+          !upscaler_runs_(*e)) {
+        return make_error(Code::Unsupported, msg::kPixelDraftEngine);
+      }
+      if (!coming_(*e)) {
+        return make_error(Code::NotFound, msg::kModelNotInstalled,
+                          {{"model", e->name}});
+      }
+    }
+  }
   const models::ModelEntry* refiner =
-      past && !pi_dwd && !flash && !ultra && req.regenerate.value_or(true)
+      past && !pi_dwd && !flash && !ultra && !two_pass &&
+              !req.inpaint_mask &&
+              req.regenerate.value_or(true)
           ? refiner_of_(*m) : nullptr;
   if (past && pi_dwd) {
     VALTZ_LOG_INFO("generate", "pi-H3 DWD past {}P: made at its size in "
@@ -10810,7 +11558,8 @@ Controller::generate_video(GenerateVideoRequest req)
   // picture takes the preset's Turbo LoRA instead -- unless its adapter
   // runs as a plain LoRA, which an ordinary denoise opens on a picture
   // with.
-  if ((req.first || req.last || refs || req.audio_guide) &&
+  if ((req.first || req.last || refs || req.audio_guide ||
+       !req.pins.empty()) &&
       !jget(overrides, "taomate_lora", false)) {
     overrides["taomate"] = false;
   }
@@ -10878,7 +11627,43 @@ Controller::generate_video(GenerateVideoRequest req)
                         {{"option", "TaoMate"}});
     }
     r.params["controlnet"] = controlnet->id;
-    r.inputs.push_back({"control", *req.control, 0});
+    if (req.control) {
+      r.inputs.push_back({"control", *req.control, 0});
+    }
+    for (const AssetId& id : req.more_controls) {
+      r.inputs.push_back({"control", id, 0});
+    }
+    // A strength each control: given, else -- several -- Custom's
+    // ControlNet strength SHARED between them (their contributions sum;
+    // past ~1 the clip washes out). One control given none: Custom's.
+    {
+      const std::size_t n = (req.control ? 1 : 0) + req.more_controls.size();
+      Json scales = Json::array();
+      if (!req.control_strengths.empty()) {
+        for (double s : req.control_strengths) {
+          scales.push_back(std::clamp(s, 0.0, 2.0));
+        }
+      } else if (n > 1) {
+        const double s = jget(jget(r.params, "tuning", Json::object()),
+                              "controlnet_scale", 1.0);
+        for (std::size_t i = 0; i < n; ++i) {
+          scales.push_back(s / static_cast<double>(n));
+        }
+      }
+      if (!scales.empty()) {
+        r.params["controlnet_scales"] = scales;
+      }
+    }
+    // Inpainted: the clip kept outside its mask, the mask drawn white
+    // where it is made again (mask_rendered_, at submit).
+    if (inpaint) {
+      r.inputs.push_back({"inpaint", *inpaint, 0});
+      r.inputs.push_back({"mask", *req.inpaint_mask, 0});
+    }
+    // Beside other conditions: recorded, so a rebuild lays it alike.
+    if (control_beside) {
+      r.params["control_beside"] = true;
+    }
   }
   // The refine's own arithmetic, settled with the model's under
   // kRegeneratePrefix (Custom's, else the refiner's as Settings ›
@@ -10909,7 +11694,11 @@ Controller::generate_video(GenerateVideoRequest req)
   // (DESIGN §4e): what a continuation of it may pick up from.
   if (req.keep_latents && jget(vp, "keeps_latents", false) && !pi_dwd &&
       !jget(jget(r.params, "tuning", Json::object()), "ultraframe",
-            false)) {
+            false) &&
+      // (Two passes keep the second's, the clip's size: past what one
+      // pass makes, a continuation is drafted smaller and could not
+      // take them.)
+      !(two_pass && past)) {
     r.params["keep_latents"] = true;
   }
   if (req.tensor_parallel.is_object()) {
@@ -10976,6 +11765,16 @@ Controller::generate_video(GenerateVideoRequest req)
   if (req.audio_guide) {
     r.params["audio_guide"] = true;
     r.inputs.push_back({"audio_guide", *req.audio_guide, 0});
+    if (held) {
+      r.params["audio_held"] = true;
+    }
+  }
+  // Its pictures pinned, one a frame, in order.
+  if (!pins.empty()) {
+    r.params["pins"] = pins;
+    for (const auto& pin : req.pins) {
+      r.inputs.push_back({"pin", pin.picture, 0});
+    }
   }
   if (beside_refs) {
     r.params["keyframes_with_references"] = true;
@@ -11101,8 +11900,23 @@ Controller::generate_video(GenerateVideoRequest req)
     if (req.audio_guide) {
       x["audio_guide"] = req.audio_guide->str();
     }
+    if (!req.pins.empty()) {
+      Json list = Json::array();
+      for (const auto& pin : req.pins) {
+        list.push_back({{"picture", pin.picture.str()},
+                        {"frame", pin.frame},
+                        {"steps", pin.steps}});
+      }
+      x["pins"] = list;
+    }
     if (req.control) {
       x["control"] = req.control->str();
+    }
+    if (!req.more_controls.empty()) {
+      x["more_controls"] = id_list(req.more_controls);
+    }
+    if (!req.control_strengths.empty()) {
+      x["control_strengths"] = req.control_strengths;
     }
     if (row != refs) {
       x["row"] = id_list(row);
@@ -11118,6 +11932,9 @@ Controller::generate_video(GenerateVideoRequest req)
     }
     if (req.continue_through) {
       x["continue_through"] = true;
+    }
+    if (req.clean_guide) {
+      x["clean_guide"] = true;
     }
     if (req.keep_latents) {
       x["keep_latents"] = true;
@@ -12274,6 +13091,9 @@ Controller::upscaler_runs_(const models::ModelEntry& e) const
       "kind", "");
   if (kind == "relayvsr") {
     return _engine->supports(engine::kOpUpscaleRelay);
+  }
+  if (kind == "esrgan") {
+    return _engine->supports(engine::kOpUpscaleEsrgan);
   }
   return kind != "kandinsky" ||
          _engine->supports(engine::kOpUpscaleKandinsky);
@@ -13470,7 +14290,13 @@ Controller::generate_audio(GenerateAudioRequest req)
   const bool caption = jget<std::string>(sb, "style", "tags") == "caption";
   const bool plans = jget(sb, "score", true);
   assist::SongText song = assist::split_song(words, caption);
-  if (!req.lyrics.empty()) {
+  // A SOUND EFFECT (MOSS-SoundEffect: catalog song.kind "effect"): the
+  // whole prompt is its caption -- nothing sung, no sections to read.
+  const bool effect = jget<std::string>(sb, "kind", "song") == "effect";
+  if (effect) {
+    song = {};
+    song.style = one_line(words);
+  } else if (!req.lyrics.empty()) {
     // Lyrics given apart -- all of them sung, headers or not -- replace
     // any the prompt holds.
     song.lyrics = assist::tag_pictures(req.lyrics, {}, "");
@@ -13480,6 +14306,11 @@ Controller::generate_audio(GenerateAudioRequest req)
   }
   if (jget(sb, "lyrics_required", false) && song.lyrics.empty()) {
     return make_error(Code::InvalidArgument, msg::kSongNeedsLyrics,
+                      {{"model", m->name}});
+  }
+  // ACE Music plans from its description: none, no song.
+  if (jget(sb, "style_required", false) && song.style.empty()) {
+    return make_error(Code::InvalidArgument, msg::kSongNeedsStyle,
                       {{"model", m->name}});
   }
   if (plans && req.plan != "full" && req.plan != "melody" &&
@@ -13502,11 +14333,16 @@ Controller::generate_audio(GenerateAudioRequest req)
   if (!runs_soon(*m, "audio", "generate")) {
     return make_error(Code::NotFound, msg::kNoAudioModel);
   }
-  // A cap the model would pass anyway is no cap.
+  // A cap the model would pass anyway is no cap. A sound effect's is its
+  // LENGTH, always sent: as asked, at most its longest, else its own.
   const double most = jget(vp, "max_seconds", 360.0);
-  const double cap = req.max_seconds > 0 && req.max_seconds < most
-                         ? req.max_seconds
-                         : 0.0;
+  const double cap =
+      effect ? std::min(req.max_seconds > 0
+                            ? req.max_seconds
+                            : jget(sb, "default_seconds", 10.0),
+                        most)
+      : req.max_seconds > 0 && req.max_seconds < most ? req.max_seconds
+                                                      : 0.0;
 
   project::Recipe r;
   r.op = std::string(engine::kOpGenerateAudio);
@@ -13516,9 +14352,32 @@ Controller::generate_audio(GenerateAudioRequest req)
               {"style", song.style},
               {"lyrics", song.lyrics},
               {"seed", req.seed >= 0 ? req.seed : random_seed()}};
-  // The score it plans first: one that plans none records no plan.
+  // The score it plans first: one that plans none records no plan; one
+  // that tells only a score from none (ACE Music: catalog score_plans)
+  // writes its whole score for a melody asked.
   if (plans) {
-    r.params["cot"] = req.plan;
+    std::string plan = req.plan;
+    if (const Json sp = jget(sb, "score_plans", Json());
+        sp.is_array() && std::ranges::find(sp, Json(plan)) == sp.end()) {
+      plan = "full";
+    }
+    r.params["cot"] = plan;
+  }
+  // The lyrics' language, where the model is told it (ACE Music sings
+  // English unless told, warning): by their script -- English (plain
+  // ASCII letters), Chinese, Japanese, Korean, Russian -- Custom's own
+  // choice winning (the graph's).
+  if (jget(sb, "language", false) && !song.lyrics.empty()) {
+    const std::string l = assist::speech_language(song.lyrics);
+    const std::string code = l == "English"    ? "en"
+                             : l == "Chinese"  ? "zh"
+                             : l == "Japanese" ? "ja"
+                             : l == "Korean"   ? "ko"
+                             : l == "Russian"  ? "ru"
+                                               : "";
+    if (!code.empty()) {
+      r.params["lyrics_language"] = code;
+    }
   }
   stamp_origin(r, *m);
   if (cap > 0) {
@@ -14521,6 +15380,19 @@ Controller::submit_build_(
     // be sent.)
     members = fleet_candidates_(r.op, needs, here.ok(), own_bytes, id,
                                 run_member);
+    // A member whose vpipe pins no picture would make the clip without.
+    if (r.params.contains("pins") || jget(r.params, "audio_held", false)) {
+      std::erase_if(members, [](const Json& mb) {
+        return !jget(jget(mb, "self", Json::object()), "pins", false);
+      });
+    }
+    // One whose vpipe has no second pass would make it without its sound.
+    if (jget(jget(r.params, "tuning", Json::object()), "two_pass", false)) {
+      std::erase_if(members, [](const Json& mb) {
+        return !jget(jget(mb, "self", Json::object()), "second_pass",
+                     false);
+      });
+    }
   }
   // One member asked for, and it cannot take it: said, not run here.
   if (!run_member.empty() && members.empty()) {
@@ -14577,12 +15449,25 @@ Controller::submit_build_(
   for (const auto& in : inputs) {
     VALTZ_ASSIGN(project::Asset ia, p->asset(in.asset));
     const bool picture_in = in.role == "base" || in.role == "reference" ||
-                            in.role == "first" || in.role == "last";
+                            in.role == "first" || in.role == "last" ||
+                            in.role == "pin" || in.role == "mask";
     // The history's "base as sent": an edit's base, a clip's opening.
     const bool opening = in.role == "base" || in.role == "first";
     const bool drawn = ia.cls == project::AssetClass::Still ||
                        ia.cls == project::AssetClass::Composition ||
                        ia.cls == project::AssetClass::Markup;
+    // An INPAINT MASK drawn white where the clip is made again: a markup,
+    // or a timeline's markup over the clip, as a silhouette.
+    if (in.role == "mask" && drawn) {
+      engine::JobInput ji;
+      ji.role = in.role;
+      VALTZ_ASSIGN(ji.path, mask_rendered_(pid, in.asset));
+      VALTZ_ASSIGN(ji.info, media::probe_file(ji.path));
+      VALTZ_ASSIGN(ji.hash, hash_file(ji.path));
+      VALTZ_LOG_INFO("build", "{} drawn as an inpaint mask", ia.name);
+      spec.inputs.push_back(std::move(ji));
+      continue;
+    }
     if (drawn) {
       // A composition or a markup goes in AS IT IS DRAWN -- a picture, a
       // movie with its mix, a mix -- flattened only now, and kept in the
@@ -14984,10 +15869,16 @@ Controller::resolve_build_(const std::string& model, const Json& params,
     }
     helpers["regenerate_spec"] = spec;
   }
-  // DWD UltraFrame (Ref2VA's two stages): its LMS latent upscaler.
-  if (const auto up = jget<std::string>(rp, "ultraframe_upscaler", "");
-      !up.empty() && jget(jget(rp, "tuning", Json::object()), "ultraframe",
-                          false)) {
+  // DWD UltraFrame (Ref2VA's two stages): its LMS latent upscaler -- or
+  // what enlarges the draft of a clip made in two passes.
+  const Json rpt = jget(rp, "tuning", Json::object());
+  if (const auto up =
+          jget(rpt, "ultraframe", false)
+              ? jget<std::string>(rp, "ultraframe_upscaler", "")
+          : jget(rpt, "two_pass", false)
+              ? jget<std::string>(rp, "two_pass_upscaler", "")
+              : std::string();
+      !up.empty()) {
     const auto* e = _catalog.find(up);
     if (!e) {
       return make_error(Code::NotFound, msg::kRecipeModelUnknown,
@@ -16006,8 +16897,9 @@ Controller::on_export_event_(const engine::JobEvent& ev)
 }
 
 Status
-Controller::cancel(JobId id)
+Controller::cancel(JobId id, std::string_view by)
 {
+  VALTZ_LOG_INFO("controller", "{}: stop asked by {}", id.str(), by);
   // A program being drawn (procedural.cc): its renderer killed.
   {
     std::lock_guard lk(_procedural_stops_mu);
@@ -16553,6 +17445,11 @@ Controller::fleet_self_() const
           {"thunderbolt", fleet::to_json(tb_state_())},
           {"splits", up && _engine->splits_dit()},
           {"splits_decode", up && _engine->splits_decode()},
+          // Pictures pinned and a soundtrack held (vpipe's
+          // minimax-h3-pins/1): a job with either goes only there.
+          {"pins", up && _engine->pins_pictures()},
+          // A second pass on any adapters (minimax-h3-second-pass/1).
+          {"second_pass", up && _engine->second_passes()},
           {"split_families",
            up ? Json(_engine->split_families()) : Json::array()},
           // The models it runs from a compressed copy (DESIGN §8b): a

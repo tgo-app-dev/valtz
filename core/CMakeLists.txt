@@ -68,6 +68,7 @@ set(VALTZ_CORE_SOURCES
   src/assist/moss-image.cc
   src/assist/rewrite-prompts.cc
   src/assist/segments.cc
+  src/assist/shot-plan.cc
   src/assist/transcript.cc
   src/assist/video-summary.cc
   src/agent/agent.cc
@@ -105,6 +106,7 @@ set(VALTZ_CORE_SOURCES
   src/controller/event-bus.cc
   src/controller/generate-nodes.cc
   src/controller/tunings.cc
+  src/controller/plans.cc
   src/controller/training.cc
   src/controller/serve.cc
   src/controller/serve-provider.cc
@@ -155,6 +157,15 @@ valtz_embed("${CMAKE_CURRENT_SOURCE_DIR}/resources/skills/yue2-song.md"
 valtz_embed(
   "${CMAKE_CURRENT_SOURCE_DIR}/resources/skills/minimax-music3.md"
   kMinimaxMusic3Skill minimax-music3-skill.cc)
+# ACE Music's song writer: Valtz's own, after acemusic.ai's help on
+# writing a song's style and lyrics (DESIGN §4d).
+valtz_embed("${CMAKE_CURRENT_SOURCE_DIR}/resources/skills/ace-music.md"
+  kAceMusicSkill ace-music-skill.cc)
+# MOSS-SoundEffect's sound designer: Valtz's own, after the model card's
+# description of its captions (DESIGN §4d).
+valtz_embed(
+  "${CMAKE_CURRENT_SOURCE_DIR}/resources/skills/moss-soundeffect.md"
+  kMossSoundEffectSkill moss-soundeffect-skill.cc)
 # The agent's guide to the editor's tools: Valtz's own (DESIGN §9b).
 valtz_embed("${CMAKE_CURRENT_SOURCE_DIR}/resources/skills/valtz-agent.md"
   kValtzAgentSkill valtz-agent-skill.cc)
@@ -162,6 +173,10 @@ valtz_embed("${CMAKE_CURRENT_SOURCE_DIR}/resources/skills/valtz-agent.md"
 # editor's tools left to the one agent that changes it (DESIGN §9b).
 valtz_embed("${CMAKE_CURRENT_SOURCE_DIR}/resources/skills/valtz-chat.md"
   kValtzChatSkill valtz-chat-skill.cc)
+# A planner's guide: a video prompt set up as a multi-shot plan, nothing
+# made (DESIGN §4aa).
+valtz_embed("${CMAKE_CURRENT_SOURCE_DIR}/resources/skills/valtz-plan.md"
+  kValtzPlanSkill valtz-plan-skill.cc)
 # A procedural session's guide: programs written and drawn in a sandboxed
 # page (DESIGN §4t).
 valtz_embed(

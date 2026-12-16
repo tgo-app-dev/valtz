@@ -133,6 +133,20 @@ struct TapCount {
 Result<TapCount> tap_wait(vpipe::StageHandle tap, std::uint64_t frames,
                           const std::function<bool()>& tick = {});
 
+// How many frames have gone by a tap, asked WITHOUT waiting: each read()
+// takes the answer to the question before, if it has come, and asks again
+// -- a progress poll's, a tenth of a second behind at most.
+class TapWatch {
+public:
+  explicit TapWatch(vpipe::StageHandle tap) : _tap(tap) {}
+  std::uint64_t read();
+
+private:
+  vpipe::StageHandle   _tap;
+  vpipe::CommandHandle _asked;
+  std::uint64_t        _passed = 0;
+};
+
 class SourceWriter {
 public:
   // `keep_going`, when given, is asked every tenth of a second while a

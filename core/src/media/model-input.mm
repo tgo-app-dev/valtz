@@ -939,8 +939,10 @@ sampled_size(const fs::path& src, PixelSize most, int align)
 
 Status
 sample_movie(const fs::path& src, double every, PixelSize size,
-             const SampleTarget& target, const FrameDone& done)
+             const SampleTarget& target, const FrameDone& done,
+             double from, double to)
 {
+  from = std::max(0.0, from);
   if (size.width <= 0 || size.height <= 0 || !(every > 0)) {
     return make_error(Code::InvalidArgument, "bad sampling");
   }
@@ -968,6 +970,15 @@ sample_movie(const fs::path& src, double every, PixelSize size,
                                                    outputSettings:settings];
     out.alwaysCopiesSampleData = NO;
     [reader addOutput:out];
+    // A span: read from a little before it (a frame showing at `from`
+    // began before it), to its end.
+    if (from > 0 || to > from) {
+      const double start = std::max(0.0, from - 0.5);
+      reader.timeRange = CMTimeRangeMake(
+          CMTimeMakeWithSeconds(start, 600),
+          to > from ? CMTimeMakeWithSeconds(to - start, 600)
+                    : kCMTimePositiveInfinity);
+    }
     if (![reader startReading]) {
       return make_error(Code::Io, std::format(
           "cannot read {}", src.filename().string()));
@@ -991,8 +1002,12 @@ sample_movie(const fs::path& src, double every, PixelSize size,
         CVPixelBufferRef pb = CMSampleBufferGetImageBuffer(sb);
         const double t = CMTimeGetSeconds(
             CMSampleBufferGetPresentationTimeStamp(sb));
+        if (to > from && t + slack >= to) {
+          CFRelease(sb);
+          break;
+        }
         if (pb && std::isfinite(t) &&
-            t + slack >= static_cast<double>(n) * every) {
+            t + slack >= from + static_cast<double>(n) * every) {
           CIImage* img = upright([CIImage imageWithCVPixelBuffer:pb], turn);
           auto buf = target(n, t);
           if (!buf.ok()) {
@@ -1009,7 +1024,7 @@ sample_movie(const fs::path& src, double every, PixelSize size,
           }
           // The marks this frame stood for, passed: a clip slower than
           // the sampling gives each frame once.
-          while (static_cast<double>(n) * every <= t + slack) {
+          while (from + static_cast<double>(n) * every <= t + slack) {
             ++n;
           }
         }
@@ -2158,6 +2173,24 @@ namespace {
 // A stack's frames in order, composed (Core Image pictures on its canvas):
 // the clips read forward from where each first shows, the pictures once.
 // What a writer, an encoder and a single frame all draw.
+// Coverage as white on black, opaque: white blended over black through
+// the picture's alpha (a colour matrix read its colours unpremultiplied
+// and came out black).
+CIImage*
+silhouette_of(CIImage* img)
+{
+  const CGRect e = img.extent;
+  CIImage* white = [[CIImage imageWithColor:[CIColor whiteColor]]
+      imageByCroppingToRect:e];
+  CIImage* black = [[CIImage imageWithColor:[CIColor blackColor]]
+      imageByCroppingToRect:e];
+  return [white imageByApplyingFilter:@"CIBlendWithAlphaMask"
+                  withInputParameters:@{
+    kCIInputBackgroundImageKey : black,
+    kCIInputMaskImageKey : img,
+  }];
+}
+
 class StackReader {
 public:
   ~StackReader()
@@ -2241,6 +2274,11 @@ public:
           return make_error(Code::Corrupt, "the clip gave no frames");
         }
       }
+      // A silhouette draws its mattes alone: the rest clear, in place.
+      if (stack.silhouette && !l.matte && img) {
+        img = [[CIImage imageWithColor:[CIColor clearColor]]
+            imageByCroppingToRect:img.extent];
+      }
       const double lf = local_frame(lt, t, _rate);
       // A mask not on masks nothing.
       in.push_back({img, l.adjust.at(lf), l.crop.at(lf),
@@ -2248,7 +2286,8 @@ public:
                     _legacy && i == 0 ? 1.0 : w.opacity[i], w.dip[i],
                     w.dip_level[i]});
     }
-    return compose_images(in, stack.canvas);
+    VALTZ_ASSIGN(CIImage* out, compose_images(in, stack.canvas));
+    return stack.silhouette ? silhouette_of(out) : out;
   }
 
 private:
@@ -2570,6 +2609,20 @@ write_stack_frame(const MovieStack& stack, Rational rate,
 }
 
 Status
+write_silhouette_png(const fs::path& src, const fs::path& out)
+{
+  @autoreleasepool {
+    CIImage* img = [CIImage imageWithContentsOfURL:
+                                [NSURL fileURLWithPath:@(src.c_str())]];
+    if (!img) {
+      return make_error(Code::Io, std::format("cannot read {}",
+                                              src.string()));
+    }
+    return write_png16(silhouette_of(img), out);
+  }
+}
+
+Status
 write_planar_png16(const float* planes, PixelSize size, const fs::path& out)
 {
   if (!planes || size.width <= 0 || size.height <= 0) {
@@ -2598,6 +2651,60 @@ write_planar_png16(const float* planes, PixelSize size, const fs::path& out)
     CGColorSpaceRelease(srgb);
     return write_png16(img, out);
   }
+}
+
+Status
+write_planar_jpeg(const std::uint8_t* planes, PixelSize size,
+                  const fs::path& out)
+{
+  if (!planes || size.width <= 0 || size.height <= 0) {
+    return make_error(Code::InvalidArgument, "an empty picture");
+  }
+  @autoreleasepool {
+    const std::size_t plane = static_cast<std::size_t>(size.width) *
+                              static_cast<std::size_t>(size.height);
+    NSMutableData* rgbx = [NSMutableData dataWithLength:plane * 4];
+    auto* px = static_cast<std::uint8_t*>(rgbx.mutableBytes);
+    for (std::size_t i = 0; i < plane; ++i) {
+      for (std::size_t c = 0; c < 3; ++c) {
+        px[i * 4 + c] = planes[c * plane + i];
+      }
+      px[i * 4 + 3] = 255;
+    }
+    CGColorSpaceRef srgb = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGDataProviderRef dp =
+        CGDataProviderCreateWithCFData((__bridge CFDataRef)rgbx);
+    CGImageRef img = CGImageCreate(
+        static_cast<size_t>(size.width), static_cast<size_t>(size.height),
+        8, 32, static_cast<size_t>(size.width) * 4, srgb,
+        static_cast<CGBitmapInfo>(kCGImageAlphaNoneSkipLast), dp,
+        nullptr, false, kCGRenderingIntentDefault);
+    CGDataProviderRelease(dp);
+    CGColorSpaceRelease(srgb);
+    if (!img) {
+      return make_error(Code::Internal, "cannot make the picture");
+    }
+    NSURL* url = [NSURL fileURLWithPath:@(out.c_str())];
+    CGImageDestinationRef d = CGImageDestinationCreateWithURL(
+        (__bridge CFURLRef)url, CFSTR("public.jpeg"), 1, nullptr);
+    if (!d) {
+      CGImageRelease(img);
+      return make_error(Code::Io, std::format("cannot write {}",
+                                              out.string()));
+    }
+    NSDictionary* props = @{
+      (id)kCGImageDestinationLossyCompressionQuality : @0.9,
+    };
+    CGImageDestinationAddImage(d, img, (__bridge CFDictionaryRef)props);
+    const bool done = CGImageDestinationFinalize(d);
+    CFRelease(d);
+    CGImageRelease(img);
+    if (!done) {
+      return make_error(Code::Io, std::format("cannot write {}",
+                                              out.string()));
+    }
+  }
+  return ok_status();
 }
 
 Status

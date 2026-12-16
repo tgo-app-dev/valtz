@@ -485,16 +485,60 @@ ModelStore::scan_roots_(const ModelEntry& e,
       // Its file there with what it needs beside it (catalog `beside`):
       // installed; without one of those, a download not finished --
       // resumed, the file kept, the rest fetched.
+      const auto parted = [](fs::path p) { return p += ".part"; };
       const bool whole = std::ranges::all_of(e.beside, [&](const auto& b) {
         return fs::is_regular_file(f.parent_path() / b, ec);
       });
-      // A download of it under way here (download_mark): not whole yet.
-      const bool marked = !e.hf_path.empty() &&
-                          fs::exists(download_mark(root, e), ec);
-      if (fs::is_regular_file(f, ec) && whole && !marked) {
+      // Its files there (a file is renamed from its `.part` once whole,
+      // so one there is whole): installed, whatever download mark is
+      // left -- the mark tells a folder paused between its shards, which
+      // a model of named files has no need of. A mark left by a download
+      // that failed over whole files (2026-12-14, reported: Qwen4's
+      // uncensored GGUF Partial for good) said Partial for ever.
+      if (fs::is_regular_file(f, ec) && whole) {
         info.state = InstallState::Installed;
         info.bytes = fs::file_size(f, ec);
         return info;
+      }
+      // A download of it under way here (download_mark): not whole yet.
+      const bool marked = !e.hf_path.empty() &&
+                          fs::exists(download_mark(root, e), ec);
+      // Its earlier layout, whole (catalog `was`): that file, as it was --
+      // unless a download of the current one has brought something over
+      // it (its files the earlier layout does not share, or their
+      // `.part`s). A mark alone -- a download asked for and failed at
+      // once, its source without the repo -- is no such thing.
+      if (!fs::exists(f, ec) && !fs::exists(part, ec)) {
+        for (const auto& w : e.was) {
+          const bool started =
+              marked && std::ranges::any_of(e.beside, [&](const auto& b) {
+                if (b == w.file ||
+                    std::ranges::find(w.beside, b) != w.beside.end()) {
+                  return false;
+                }
+                const fs::path bf = f.parent_path() / b;
+                return fs::exists(bf, ec) || fs::exists(parted(bf), ec);
+              });
+          if (started) {
+            // Coming down over it: partial, not missing.
+            if (best.state == InstallState::Missing) {
+              info.state = InstallState::Partial;
+              best = info;
+            }
+            continue;
+          }
+          const fs::path wf = dir / w.file;
+          const bool w_whole =
+              std::ranges::all_of(w.beside, [&](const auto& b) {
+                return fs::is_regular_file(wf.parent_path() / b, ec);
+              });
+          if (fs::is_regular_file(wf, ec) && w_whole) {
+            info.file = w.file;
+            info.state = InstallState::Installed;
+            info.bytes = fs::file_size(wf, ec);
+            return info;
+          }
+        }
       }
       if (fs::is_regular_file(f, ec) && best.state == InstallState::Missing) {
         info.state = InstallState::Partial;

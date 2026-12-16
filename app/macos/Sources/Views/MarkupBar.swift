@@ -66,7 +66,7 @@ struct MarkupBar: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.borderless)
-                .background(RoundedRectangle(cornerRadius: 5)
+                .background(Capsule()
                     .fill(m.tool == t ? Color.accentColor.opacity(0.22)
                                       : .clear))
                 .foregroundStyle(m.tool == t ? Color.accentColor
@@ -760,7 +760,7 @@ private struct GradientPanel: View {
                     n.stops[i].at = min(1, max(0, v / 100))
                     change(n, true)
                 }), format: .number.precision(.fractionLength(0)))
-                .textFieldStyle(.roundedBorder)
+                .capsuleTextField()
                 .frame(width: 44)
             Text(verbatim: "%").foregroundStyle(.secondary)
             Button {
@@ -946,7 +946,7 @@ private struct FontPanel: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             TextField("Typeface", text: $filter)
-                .textFieldStyle(.roundedBorder)
+                .capsuleTextField()
             List(selection: Binding(
                 get: { font.family },
                 set: { if let f = $0 { font.family = f } })) {
@@ -965,7 +965,7 @@ private struct FontPanel: View {
                     get: { font.size },
                     set: { font.size = min(1000, max(1, $0)) }),
                           format: .number.precision(.fractionLength(0)))
-                    .textFieldStyle(.roundedBorder)
+                    .capsuleTextField()
                     .frame(width: 56)
                 Stepper("Size", value: Binding(
                     get: { font.size },
@@ -987,7 +987,7 @@ private struct FontPanel: View {
                 Text("Line Spacing").foregroundStyle(.secondary)
                 TextField("Line Spacing", value: $spacing,
                           format: .number.precision(.fractionLength(1)))
-                    .textFieldStyle(.roundedBorder)
+                    .capsuleTextField()
                     .frame(width: 56)
                 Stepper("Line Spacing", value: $spacing, in: 1...3,
                         step: 0.1)

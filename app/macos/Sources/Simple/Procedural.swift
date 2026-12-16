@@ -214,7 +214,7 @@ struct RenderAgainSheet: View {
                         .help("The same seed draws the same picture; another, another take")
                 }
             }
-            .textFieldStyle(.roundedBorder)
+            .capsuleTextField()
             Text(form.drawing == nil
                  ? "Drawn as a new picture or clip, beside its program in Assets."
                  : "Drawn as its next version; a still drawn as a clip, or a clip as a still, is a new one.")
@@ -252,14 +252,14 @@ struct ProceduralSettingsRows: View {
             HStack(spacing: 6) {
                 TextField("Width", value: $model.proceduralWidth,
                           format: .number.grouping(.never))
-                    .textFieldStyle(.roundedBorder)
+                    .capsuleTextField()
                     .frame(width: 64)
                     .onSubmit { model.setProceduralSize(
                         model.proceduralWidth, model.proceduralHeight) }
                 Text("×").foregroundStyle(.secondary)
                 TextField("Height", value: $model.proceduralHeight,
                           format: .number.grouping(.never))
-                    .textFieldStyle(.roundedBorder)
+                    .capsuleTextField()
                     .frame(width: 64)
                     .onSubmit { model.setProceduralSize(
                         model.proceduralWidth, model.proceduralHeight) }
@@ -297,7 +297,7 @@ struct ProceduralSettingsRows: View {
                         set: { model.proceduralSeconds = min(max($0, 0.1),
                                                              600) }),
                               format: .number.precision(.fractionLength(0...1)))
-                        .textFieldStyle(.roundedBorder)
+                        .capsuleTextField()
                         .frame(width: 52)
                     Text("seconds").foregroundStyle(.secondary)
                 }

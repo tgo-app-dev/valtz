@@ -226,7 +226,7 @@ private struct GenShelfPanel: View {
             if items.isEmpty {
                 Text(shelf == .tray
                      ? "What you generate here lands in the tray. Accept it to keep it in the project."
-                     : "The project's pictures, clips and sounds.")
+                     : "The project's pictures, clips, sounds and multi-shot plans.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
@@ -388,6 +388,8 @@ struct GenTile: View {
 
     private var picked: Bool { model.genSelection.contains(asset.id) }
     private var onStage: Bool { model.genStage.contains(asset.id) }
+    /// A multi-shot plan: opened in its planner, on no stage or row.
+    private var isPlan: Bool { model.isPlanAsset(asset) }
 
     /// The label's height under the picture: a row for the name, and in
     /// the tray a second for how it was made.
@@ -400,7 +402,7 @@ struct GenTile: View {
                 withAnimation(.easeOut(duration: 0.12)) { hovering = h }
             }
             .help(Text(verbatim: asset.name))
-            .task(id: "\(asset.id)-\(asset.head)-\(asset.modified)") {
+            .task(id: "\(asset.id)-\(asset.head)-\(asset.modified)-\(asset.plan?.take ?? "")") {
                 await load()
             }
     }
@@ -470,8 +472,9 @@ struct GenTile: View {
         .overlay(alignment: .topLeading) {
             HStack(spacing: 4) {
                 if asset.kind != "image" {
-                    badge(asset.kind == "video" ? "video.fill"
-                                                : "waveform")
+                    badge(isPlan ? "film.stack"
+                          : asset.kind == "video" ? "video.fill"
+                                                  : "waveform")
                 }
                 if onStage && task == nil {
                     badge("eye.fill")
@@ -536,6 +539,9 @@ struct GenTile: View {
     /// "12.3 sec · Qwen-Image 2.1 Turbo": what is known of it.
     private var made: String {
         var parts: [String] = []
+        if let p = asset.plan {
+            return p.empty ? String(localized: "Empty plan") : planWords(p)
+        }
         // A batch's picture: its share of the batch's time.
         if let s = asset.timing?.seconds, s.isFinite, s > 0 {
             parts.append(InspectorView.duration(
@@ -545,6 +551,13 @@ struct GenTile: View {
             parts.append(model.modelName(m))
         }
         return parts.joined(separator: " · ")
+    }
+
+    /// "3 segments · 8.5 s".
+    private func planWords(_ p: PlanSummaryDTO) -> String {
+        let n = p.segments == 1 ? String(localized: "1 segment")
+            : String(localized: "\(String(p.segments)) segments")
+        return n + " · " + String(format: "%.1f s", p.seconds)
     }
 
     /// The line between the picture and its label.
@@ -615,6 +628,20 @@ struct GenTile: View {
                                                                 : .fill)
         } else if task != nil {
             ProgressView().controlSize(.small)
+        } else if isPlan {
+            VStack(spacing: 8) {
+                Image(systemName: "film.stack")
+                    .font(.system(size: 28))
+                Text("Multi-shot Plan")
+                    .font(.system(size: 10, weight: .medium))
+                // The library's label is one row: told here.
+                if !inTray, !made.isEmpty {
+                    Text(verbatim: made)
+                        .font(.system(size: 10).monospacedDigit())
+                        .foregroundStyle(.tertiary)
+                }
+            }
+            .foregroundStyle(.secondary)
         } else {
             Image(systemName: asset.kind == "audio" ? "waveform"
                               : asset.kind == "video" ? "film" : "photo")
@@ -626,8 +653,13 @@ struct GenTile: View {
     /// The capsule of three: stage, row, accept.
     private var actions: some View {
         HStack(spacing: 2) {
-            // On the stage already: taken off it.
-            if onStage {
+            if isPlan {
+                capsuleButton("square.and.pencil",
+                              help: "Open in the Multi-shot Planner") {
+                    model.openPlan(asset.id)
+                }
+            } else if onStage {
+                // On the stage already: taken off it.
                 capsuleButton("eye.slash", help: "Remove from the stage") {
                     model.removeFromGenStage(asset.id)
                 }
@@ -636,15 +668,19 @@ struct GenTile: View {
                     model.sendToGenStage(asset.id)
                 }
             }
-            capsuleButton("paperclip",
-                          help: "Send to the prompt's references") {
-                model.sendToGenRow(asset.id)
+            if !isPlan {
+                capsuleButton("paperclip",
+                              help: "Send to the prompt's references") {
+                    model.sendToGenRow(asset.id)
+                }
             }
             // The library's are the project's: nothing to accept.
             if inTray {
                 capsuleButton(asset.isScratch ? "checkmark"
                                               : "checkmark.circle.fill",
-                              help: asset.isScratch
+                              help: asset.isScratch && isPlan
+                                  ? "Save the plan and its references to the Asset Library — its takes stay here until you accept them"
+                                  : asset.isScratch
                                   ? "Accept into the Asset Library, with its prompt and references"
                                   : "In the Asset Library",
                               on: !asset.isScratch) {
@@ -697,7 +733,12 @@ struct GenTile: View {
             image = await AudioWaveform.image(url, width: 384, height: 384)
             return
         }
-        let id = asset.id
+        // A plan's look: its first take's, once one is made.
+        let id = isPlan ? asset.plan?.take ?? "" : asset.id
+        guard !id.isEmpty else {
+            image = nil
+            return
+        }
         image = await Task.detached(priority: .utility) {
             core.thumbnail(project: project, asset: id, maxPixels: 512)
                 .flatMap { AppModel.loadImage($0) }

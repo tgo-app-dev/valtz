@@ -131,7 +131,23 @@ struct GuideMedia {
   // it -- lips following a voice -- and kept as the clip's sound. No
   // picture: it lies beside the keyframes and references.
   bool                  sound_only = false;
+  // ...HELD as the clip's own soundtrack (param "audio_held", vpipe's
+  // minimax-h3-pins/1): its latents in the generated soundtrack's rows,
+  // clean at every step (port 19), in place of a guide laid beside a
+  // soundtrack still being made (port 13).
+  bool                  held = false;
   bool kept() const { return !latent.empty(); }
+};
+
+// A PICTURE PINNED at a frame of the clip (params "pins", inputs "pin";
+// vpipe's minimax-h3-pins/1): fitted to the clip's frame as a keyframe is,
+// VAE-encoded, its latent frame held at `frame` for the denoise's first
+// `steps` steps (0: to its end) -- generate-video's `pin_latents` (port
+// 18), `pin_frames`, `pin_steps`. Beside references, keyframes or neither.
+struct PinMedia {
+  RefImage picture;
+  int      frame = 0;
+  int      steps = 0;
 };
 
 // A CONTROL CLIP the clip follows (param "controlnet", input "control":
@@ -141,9 +157,20 @@ struct GuideMedia {
 // control's geometry kept, not stretched) and encoded by the model's own
 // video VAE into generate-video's `control_latent` (port 15). A clip
 // shorter than the one made has its last latent frame held by vpipe.
+// INPAINTED too (`inpaint`, `mask`): the clip kept outside its mask,
+// read and fitted as the control is, and the mask -- a clip, or one
+// picture for every frame, white where the clip is made again --
+// encoded together by vae-encode's `mask` port into generate-video's
+// `inpaint_condition` (port 16). Either part alone, or both.
 struct ControlMedia {
-  std::filesystem::path clip;
+  std::filesystem::path clip;        // empty: no control clip
   ContentHash           hash = {};
+  // Further control clips (a depth beside a pose): each its own stream
+  // through the ControlNet, generate-video's `control_latents` list.
+  std::vector<std::filesystem::path> more_clips;
+  std::filesystem::path inpaint;     // empty: not inpainted
+  std::filesystem::path mask;
+  bool                  mask_still = false;   // one picture, every frame
 };
 
 // A picture the engine must feed after launch: decode `path` into a
@@ -329,6 +356,11 @@ struct BuiltGraph {
   // A regenerated clip's draft, decoded: one [F, 3, H, W] clip, shown in
   // place of the TAE's while the refine runs (DESIGN §4q).
   std::string           draft_sink;
+  // UltraFrame's draft enlarged in pixel space, frame by frame: the tap
+  // its frames go by once enlarged -- how many are done, of `frames_out`
+  // -- for the phase's count (JobProgress::set_frames).
+  std::string           frames_tap;
+  int                   frames_out = 0;
   // A clip refined in its own denoise (catalog `refine`: MAGI-2 past
   // 544): the preview's steps and the refine's, one vpipe count between
   // them -- the refine's share shown as its own phase (JobProgress).
@@ -538,7 +570,8 @@ Result<BuiltGraph> build_video(const JobSpec&,
                                const std::optional<RefImage>& last = {},
                                const EncodingCache* = nullptr,
                                const GuideMedia* guide = nullptr,
-                               const ControlMedia* control = nullptr);
+                               const ControlMedia* control = nullptr,
+                               const std::vector<PinMedia>& pins = {});
 // A VIDU S3 clip's media (DESIGN §4y), every one a file vpipe reads:
 // Avatar's picture that speaks and the sound it says, its pictures
 // brought in from the start; Editing's clip and its reference pictures.

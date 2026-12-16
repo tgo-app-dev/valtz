@@ -147,12 +147,14 @@ Result<PreviewPicture> preview_movie_frame(const std::filesystem::path& src,
 // transform applied), in sRGB, 8-bit, planar [3, h, w] at `size`, into
 // the buffer `target` hands out for its index and its time in the clip,
 // then `done`. Every frame is decoded (a file is read in order), only the
-// marked ones drawn. Blocking.
+// marked ones drawn. Blocking. A SPAN [from, to) of the clip's seconds
+// (`to` 0: its end) reads that part alone, its marks from `from` -- an
+// enhancer shown a reference as the video model reads it (DESIGN §9).
 using SampleTarget =
     std::function<Result<FrameBuffer>(std::int64_t, double)>;
 Status sample_movie(const std::filesystem::path& src, double every,
                     PixelSize size, const SampleTarget& target,
-                    const FrameDone& done);
+                    const FrameDone& done, double from = 0, double to = 0);
 
 // The size sample_movie draws a clip at: its upright shape within `most`
 // -- its long edge at most the larger of the two, its short at most the
@@ -182,6 +184,10 @@ struct MovieLayer {
   KeyedCrop             crop;
   bool                  visible = true;
   bool                  mask = false;
+  // Drawn into a SILHOUETTE stack (MovieStack::silhouette): a markup
+  // drawn over a clip as an inpaint mask. The rest of such a stack draws
+  // nothing.
+  bool                  matte = false;
   // Its place in time; the default -- from the start, forever, its source
   // at the timeline's time -- is how a stack from before plays.
   LayerTiming           timing;
@@ -209,6 +215,10 @@ struct MovieStack {
   // Its frame rate; 0: the one it is drawn at (the bottom clip's).
   Rational                    rate{0, 1};
   std::vector<TransitionSpec> transitions;
+  // An INPAINT MASK drawn (DESIGN §4e): its `matte` layers' coverage
+  // alone, white on black -- what is drawn regenerated -- the clips and
+  // pictures they were drawn over left out, their places kept.
+  bool                        silhouette = false;
 };
 
 // {"layers": [{"file", "video", "audio_only", "adjust", "crop", "visible",
@@ -237,6 +247,11 @@ Status encode_movie_stack(const MovieStack& stack, Rational rate,
 // PNG: a still composition's layer showing a frame of a clip.
 Status write_movie_frame(const std::filesystem::path& src, double seconds,
                          const std::filesystem::path& out);
+
+// A picture's SILHOUETTE -- its alpha as white on black -- written as a
+// 16-bit PNG: a markup drawn as an inpaint mask (DESIGN §4e).
+Status write_silhouette_png(const std::filesystem::path& src,
+                            const std::filesystem::path& out);
 
 // One frame of the stack (timeline frame `frame`), written as a 16-bit
 // PNG at the stack's own size, on black as it plays.
@@ -304,6 +319,11 @@ private:
 // are.
 Status write_planar_png16(const float* planes, PixelSize size,
                           const std::filesystem::path& out);
+
+// A picture's planes [3, h, w], 8-bit sRGB as sample_movie draws them,
+// written as a JPEG: a clip's sampled frames shown to the enhancer.
+Status write_planar_jpeg(const std::uint8_t* planes, PixelSize size,
+                         const std::filesystem::path& out);
 
 // decode_planar, u8, unadjusted.
 Status decode_planar_srgb(const std::filesystem::path& src, PixelSize size,

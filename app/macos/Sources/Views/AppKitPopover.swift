@@ -61,7 +61,9 @@ private struct AppKitPopover<Content: View>: NSViewRepresentable {
     struct Root: View {
         let fit: PopoverFit?
         let content: Content
-        var body: some View { content.environment(\.popoverFit, fit) }
+        var body: some View {
+            content.environment(\.popoverFit, fit).capsuleControls()
+        }
     }
 
     @MainActor
@@ -104,6 +106,16 @@ private struct AppKitPopover<Content: View>: NSViewRepresentable {
                 let swallow = MainActor.assumeIsolated { () -> Bool in
                     guard let p, self?.popover === p else { return false }
                     let own = p.contentViewController?.view.window
+                    // A popover of its own (the Tune panel's parts list):
+                    // a window whose parent chain reaches this one. Its
+                    // presses and its Escape are its own.
+                    var inner = false
+                    var w = e.window?.parent
+                    while let x = w, !inner {
+                        inner = x === own
+                        w = x.parent
+                    }
+                    if inner { return false }
                     if e.type == .keyDown {
                         guard e.keyCode == 53 else { return false }
                         self?.dismiss(tell: true)

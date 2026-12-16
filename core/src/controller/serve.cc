@@ -27,6 +27,26 @@
 namespace valtz {
 
 namespace fs = std::filesystem;
+
+namespace {
+// A file's URI, its path percent-encoded (RFC 3986: all but the
+// unreserved characters and the separators) -- Application Support's
+// space among them.
+std::string
+file_uri(const fs::path& p)
+{
+  std::string out = "file://";
+  for (const unsigned char ch : p.string()) {
+    if (std::isalnum(ch) || ch == '/' || ch == '-' || ch == '.' ||
+        ch == '_' || ch == '~') {
+      out += static_cast<char>(ch);
+    } else {
+      out += std::format("%{:02X}", ch);
+    }
+  }
+  return out;
+}
+}
 using namespace serve_detail;
 
 
@@ -487,7 +507,7 @@ Controller::ServeHost::ended_(JobId job, serve::HttpResponder* resp)
     if (resp != nullptr && !asked && resp->gone()) {
       asked = true;
       lk.unlock();
-      (void)_c.cancel(job);
+      (void)_c.cancel(job, "the server's client going away");
       lk.lock();
     }
   }
@@ -787,7 +807,8 @@ public:
                      .description = t.description,
                      .input_schema = t.parameters,
                      .read_only = t.kind == "read",
-                     .destructive = t.name.starts_with("remove_")});
+                     .destructive = t.name.starts_with("remove_")
+                                    || t.name == "cancel_task"});
     }
     return out;
   }
@@ -930,6 +951,24 @@ public:
         out.content.push_back({.type = "image",
                                .data = b64(*bytes),
                                .mime = ext_mime(p)});
+      }
+    }
+    // A task's preview clip (get_task_preview): the movie itself, embedded
+    // -- the client may be on another Mac (lan=on), where its path is
+    // nothing. Small (a TAE's frames, half the clip's size or less); a
+    // larger one is named by its path alone.
+    if (name == "get_task_preview") {
+      const fs::path f = jget<std::string>(r->result, "file", "");
+      std::error_code ec;
+      if ((f.extension() == ".mp4" || f.extension() == ".mov") &&
+          fs::file_size(f, ec) <= (64u << 20) && !ec) {
+        if (auto bytes = read_file(f); bytes.ok()) {
+          out.content.push_back(
+              {.type = "resource", .data = b64(*bytes),
+               .mime = f.extension() == ".mov" ? "video/quicktime"
+                                               : "video/mp4",
+               .uri = file_uri(f)});
+        }
       }
     }
     return out;

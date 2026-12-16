@@ -97,7 +97,8 @@ Controller::onboarding_plan(const std::vector<std::string>& uses) const
   const std::vector<std::string> voice = {"moss-tts-v1.5-w8g64",
                                           "moss-tts-v1.5", "drama-3-int4",
                                           "drama-3"};
-  const std::vector<std::string> music = {"yue2-3b", "minimax-music3"};
+  const std::vector<std::string> music = {"yue2-3b", "ace-music-v1-flash",
+                                          "minimax-music3"};
 
   Json picks = Json::array();
   // Each model once: its plan's line, the uses needing it.

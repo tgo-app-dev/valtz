@@ -89,16 +89,32 @@ struct GenStage: View {
                 }
                 .frame(height: Self.bar)
                 .transition(.opacity)
-            } else if model.genOffersCompare {
-                // Two pictures alone: the compare offered where the one
-                // picture's tools would be -- the title bar's Compare.
-                TitleBarButton(symbol: "square.split.2x1",
-                               title: "Compare",
-                               help: "Compare the two pictures on the stage",
-                               labeled: true) {
-                    model.toggleGenCompare()
+            } else if model.genOffersCompare
+                        || model.genOffersCharacterSheet {
+                // Pictures alone: the compare (two) offered where the one
+                // picture's tools would be -- the title bar's Compare --
+                // and, the box making pictures, a character reference
+                // sheet of them.
+                HStack(spacing: 10) {
+                    if model.genOffersCompare {
+                        TitleBarButton(symbol: "square.split.2x1",
+                                       title: "Compare",
+                                       help: "Compare the two pictures on the stage",
+                                       labeled: true) {
+                            model.toggleGenCompare()
+                        }
+                        .titleBarCapsule()
+                    }
+                    if model.genOffersCharacterSheet {
+                        TitleBarButton(symbol: "person.crop.rectangle.stack",
+                                       title: "Character Reference",
+                                       help: "The pictures on the stage as references, and a prompt for a character reference sheet of who they show — heads and full figures from the front, at 45° and in profile. Look it over, choose the model and size, then Start",
+                                       labeled: true) {
+                            model.genCharacterSheet()
+                        }
+                        .titleBarCapsule()
+                    }
                 }
-                .titleBarCapsule()
                 .frame(height: Self.bar)
                 .transition(.opacity)
             }
@@ -115,10 +131,13 @@ struct GenStage: View {
                     HStack(spacing: 10) {
                         if !model.genPlayback.isEmpty {
                             // Cropping: the five that find a frame alone.
+                            // Always there: as much of it as the row
+                            // holds, the tools taking what it leaves.
                             GenTransport(model: model,
                                          playback: model.genPlayback,
                                          compact: model.genCropShown != nil
-                                             || model.genTrimShown != nil)
+                                             || model.genTrimShown != nil,
+                                         room: transportRoom)
                                 .fixedSize()
                                 .onGeometryChange(for: CGFloat.self) {
                                     $0.size.width
@@ -156,6 +175,15 @@ struct GenStage: View {
         .onDrop(of: DroppedMedia.dropTypes,
                 delegate: GenStageDrop(model: model,
                                        targeted: $dropTargeted))
+    }
+
+    /// What the transport may take of the row under the stage: all of it
+    /// but a folded tools button beside it, where there are tools.
+    private var transportRoom: CGFloat {
+        guard stageWidth > 0 else { return .infinity }
+        let tools = model.genToolAsset != nil && model.genCropShown == nil
+            && model.genTrimShown == nil
+        return max(0, stageWidth - 2 * Self.shadowRoom - (tools ? 54 : 0))
     }
 
     /// What the tools of the row under the stage may take: the stage's
@@ -953,7 +981,7 @@ private struct SuperResolutionPanel: View {
                     .labelsHidden()
                     .frame(width: 48)
                     .multilineTextAlignment(.trailing)
-                    .textFieldStyle(.roundedBorder)
+                    .capsuleTextField()
                     .onSubmit(take)
                     .onChange(of: typed) { _, _ in take() }
                 Text(verbatim: "×")
@@ -1398,13 +1426,49 @@ struct GenTransport: View {
     /// The crop's row beside it: no Loop or mute (kept as they were),
     /// no fast wind.
     var compact = false
+    /// The width it may take: the whole -- Loop, the sound, seven
+    /// buttons -- else the five, else three (|< ▶ >|).
+    var room: CGFloat = .infinity
+    /// Each form's own width, measured out of sight.
+    @State private var widths: [Int: CGFloat] = [:]
+
+    /// 0 the whole, 1 the five, 2 the three: the first that fits.
+    private var level: Int {
+        let first = compact ? 1 : 0
+        for l in first...2 {
+            guard let w = widths[l] else { return first }
+            if w <= room { return l }
+        }
+        return 2
+    }
 
     var body: some View {
+        form(level)
+            // Each measured where it is not seen: what decides the one
+            // shown.
+            .background {
+                ZStack {
+                    ForEach(0..<3, id: \.self) { l in
+                        form(l)
+                            .fixedSize()
+                            .onGeometryChange(for: CGFloat.self) {
+                                $0.size.width
+                            } action: { widths[l] = $0 }
+                    }
+                }
+                .hidden()
+                .allowsHitTesting(false)
+                // No ⌘? labels for the copies measured.
+                .environment(\.shortcutHintsHidden, true)
+            }
+    }
+
+    private func form(_ l: Int) -> some View {
         // Two clips or more play muted: the sound shown off.
         let allClips = playback.clipsMuted
             && playback.clips.count == playback.players.count
-        HStack(spacing: 10) {
-            if !compact {
+        return HStack(spacing: 10) {
+            if l == 0 {
                 TitleBarButton(symbol: "repeat", title: "Loop",
                                help: playback.loop
                                    ? "Play once"
@@ -1416,7 +1480,7 @@ struct GenTransport: View {
                 rate: playback.rate,
                 muted: playback.muted || allClips,
                 sound: model.genFrameRate.isMilliseconds, events: false,
-                compact: compact,
+                compact: l == 1, minimal: l == 2,
                 act: .init(
                     mute: { playback.muted.toggle() },
                     // |< >|: a trim's marks first, then the ends.

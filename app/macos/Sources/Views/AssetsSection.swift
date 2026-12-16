@@ -346,7 +346,15 @@ extension AppModel {
     /// on its open space) takes it off, the same way reversed, and puts
     /// the active one back, editable. A double-click (or the pencil)
     /// makes it the active one instead.
-    func viewAsset(_ a: AssetDTO) {
+    ///
+    /// `quiet`: put on the stage at once, not lifted in, and not played
+    /// by itself -- the planner's playback showing take after take.
+    func viewAsset(_ a: AssetDTO, quiet: Bool = false) {
+        // A multi-shot plan opens in its planner (DESIGN §4aa).
+        if isPlanAsset(a) {
+            openPlan(a.id)
+            return
+        }
         guard viewedAsset != a.id, !refusedForRefMod(a) else { return }
         guard !refusedForColorTarget(), !refusedForCompare(a) else { return }
         noteNavigation()
@@ -372,6 +380,11 @@ extension AppModel {
         viewedAsset = a.id
         viewReturn = back
         if focusedReference != nil { endActivation(restore: false) }
+        if quiet {
+            stageReturn = nil
+            putOnStage(a)
+            return
+        }
         swapStageAnimated { [weak self] in
             self?.stageReturn = nil
             self?.putOnStage(a)
@@ -878,7 +891,8 @@ extension AppModel {
         for id in ids {
             // A composition with no file to stand in for it (a still
             // showing a clip's frame) is drawn, as the core draws it.
-            guard let a = asset(id: id),
+            // A multi-shot plan is opened, never a reference.
+            guard let a = asset(id: id), !isPlanAsset(a),
                   let url = a.url ?? (a.isComposition && projectId != nil
                       ? core?.renderedPath(project: projectId!, asset: id)
                       : nil) else { continue }
@@ -1558,7 +1572,7 @@ struct AssetsSection: View {
                     .labelStyle(.titleAndIcon)
                     .padding(.horizontal, 5)
                     .padding(.vertical, 2)
-                    .background(RoundedRectangle(cornerRadius: 5)
+                    .background(Capsule()
                         .fill(dropFolder == "" ? Color.accentColor
                             .opacity(0.18) : .clear))
                     .contentShape(Rectangle())
@@ -1720,7 +1734,7 @@ private struct NameField: View {
 
     var body: some View {
         TextField("Name", text: $name)
-            .textFieldStyle(.roundedBorder)
+            .capsuleTextField()
             .focused($focused)
             .onSubmit { end(name) }
             .onExitCommand { end("") }

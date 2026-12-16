@@ -165,9 +165,14 @@ struct UpscalingView: View {
                                 .help("Render Upscaled runs this one")
                         }
                         Spacer()
-                        Button("Restore Defaults") { model.resetUpscaler(u.id) }
+                        // 4x-UltraSharp has nothing to set.
+                        if !u.options.isEmpty {
+                            Button("Restore Defaults") {
+                                model.resetUpscaler(u.id)
+                            }
                             .controlSize(.small)
                             .disabled(!u.custom)
+                        }
                     }
                     .settingsMark(u.name,
                                   u.kinds.contains("video")
@@ -184,6 +189,8 @@ struct UpscalingView: View {
                             Text("Makes every frame at exactly four times the size it reads: a one-step 5B model writes a keyframe every few frames, and a small decoder makes each frame against the keyframes around it. Its 8.4 GB of weights stay loaded through the clip, beside a working set that grows with the frames it reads. It restores a picture too, as a clip of one frame, when chosen for pictures above. With RelayVSR 2x downloaded, its Model Scale can run the 2x model where a layer is scaled 2x or less.")
                         } else if u.family == "kandinsky-sr" {
                             Text("Restores a picture in one step, in tiles of 1024 pixels, at exactly twice or four times the size it reads: twice where a layer is scaled 2x or less, else four times, then fitted to the size shown. It reads no prompt and draws no noise, so the same picture and settings give the same result. Its Creativity says how far it may move from the picture: low keeps it faithful, high invents more detail and can change what is there.")
+                        } else if u.family == "esrgan" {
+                            Text("Sharpens a picture at exactly four times the size it reads, then fitted to the size shown: a classic ESRGAN of 67 MB. It reads no prompt and draws no noise, so the same picture gives the same result. It crispens the edges and texture that are there rather than inventing detail. For non-commercial use (CC BY-NC-SA 4.0).")
                         } else if u.kind == "video" {
                             Text("Restores a clip a group of frames at a time, in one step each. Its attention is already sparse by its own weights, so it takes no Sol-Attn.")
                         } else {

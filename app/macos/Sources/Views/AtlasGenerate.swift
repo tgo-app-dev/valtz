@@ -261,6 +261,118 @@ extension AppModel {
         }
     }
 
+    /// What its settings do not say, set (core generate_node_op's
+    /// "extra"): a clip's latents kept, its high-res pass, the clip it
+    /// continues and how. NSNull, false, "" or 0: not asked.
+    func atlasSetNodeExtra(_ node: String, _ extra: [String: Any],
+                           model: String? = nil) {
+        var s: [String: Any] = ["extra": extra]
+        if let model { s["model"] = model }
+        atlasSetNode(node, s)
+    }
+
+    /// How a generate node's row clip may be CONTINUED (DESIGN §4e), as
+    /// Continue's menu offers it: through its end from its kept latents
+    /// (the model that is guided so -- the node's own where it is one),
+    /// cleaned; its last seconds from its kept latents; or read again as
+    /// a reference.
+    struct NodeContinuation {
+        var through: (model: String, name: String, frames: Int,
+                      asked: Bool, cleans: Bool)?
+        var latentGuides: [GuideLength] = []
+        var guides: [GuideLength] = []
+        var isEmpty: Bool {
+            through == nil && latentGuides.isEmpty && guides.isEmpty
+        }
+    }
+
+    enum NodeCarry {
+        case through(cleaned: Bool), latents(Int), reference(Int)
+    }
+
+    /// The node's clip `clip` continued as `how` -- nil: none continued.
+    /// Through its end runs the model that is guided so; read as a
+    /// reference (or its latents carried beside it), a model of
+    /// references -- Auto's where the node's reads none.
+    func atlasContinueNode(_ node: String, clip: AssetDTO?,
+                           how: NodeCarry?,
+                           options: NodeContinuation? = nil) {
+        guard let n = atlasGenerateNode(node) else { return }
+        guard let clip, let how else {
+            atlasSetNodeExtra(node, [
+                "continue_from": "", "continue_latents": false,
+                "continue_through": false, "clean_guide": false,
+                "tail_seconds": 0])
+            return
+        }
+        let current = n.started?.model ?? atlasNodeModel(n)
+        let o = options ?? atlasContinuation(of: clip, nodeModel: n.model)
+        let entry = catalog.first { $0.id == current }
+        var x: [String: Any] = ["continue_from": clip.id]
+        var m: String?
+        switch how {
+        case .through(let cleaned):
+            guard let t = o.through else {
+                flash(String(localized: "“\(clip.name)” kept no latents its end can be continued through."),
+                      level: .warning)
+                return
+            }
+            x["continue_latents"] = true
+            x["continue_through"] = t.asked
+            x["clean_guide"] = cleaned && t.cleans
+            x["tail_seconds"] = 0
+            if t.model != current { m = t.model }
+        case .latents(let s), .reference(let s):
+            if case .latents = how {
+                x["continue_latents"] = true
+            } else {
+                x["continue_latents"] = false
+            }
+            x["continue_through"] = false
+            x["clean_guide"] = false
+            x["tail_seconds"] = s
+            if entry?.capabilities.contains("reference-to-video") != true {
+                m = ""
+            }
+        }
+        atlasSetNodeExtra(node, x, model: m)
+    }
+
+    func atlasContinuation(of clip: AssetDTO,
+                           nodeModel: String) -> NodeContinuation {
+        var o = NodeContinuation()
+        let lengths = guideLengths(of: clip)
+        let refs = !autoPick("edit", .video).isEmpty
+        if refs { o.guides = lengths }
+        // Through its end: the node's model CHOSEN where it is guided
+        // so, else as the editor's Continue picks it (the model that made
+        // the clip first).
+        let runs = [autoPick("generate", .video), autoPick("edit", .video)]
+            .filter { !$0.isEmpty }
+        let shown = clip.isComposition ? tailClip(of: clip) : clip
+        let made = shown?.recipe?.model ?? ""
+        let t = [nodeModel, made, autoPick("generate", .video)]
+            .filter { !$0.isEmpty && runs.contains($0) }
+            .lazy.compactMap { id in
+                self.catalog.first {
+                    $0.id == id && $0.continuesThrough != nil
+                }
+            }.first
+        let tails = (t?.continuesThrough.map { [$0] } ?? [])
+            + lengths.map(\.frames)
+        let kept = latents(of: clip, tails: tails)
+        guard kept.kept else { return o }
+        var fits = kept.fits[...]
+        if let t, let n = t.continuesThrough, fits.popFirst() == true {
+            o.through = (t.id, t.name, n, t.continuesThroughAsked == true,
+                         t.cleansGuide == true)
+        }
+        if refs {
+            o.latentGuides = zip(lengths, fits).filter(\.1).map(\.0)
+        }
+        return o
+    }
+
     /// Run: the editor's request, made from the node; its result in the
     /// graph after it, its task in Assets.
     func atlasStartNode(_ node: String) {
@@ -358,12 +470,14 @@ final class AtlasNodeTuning: TuningHost {
     var tuningRegenerates: Bool {
         guard let app, let n = app.atlasGenerateNode(node),
               n.target == "video" else { return false }
-        return app.regenerateDraft(model: modelId, width: n.width,
+        return n.extra?.regenerate != false
+            && app.regenerateDraft(model: modelId, width: n.width,
                                    height: n.height) != nil
     }
     var tuningCore: CoreService? { app?.core }
     func tuningWarn(_ text: String) { app?.flash(text, level: .warning) }
     func tuningNote(_ text: String) { app?.flash(text, level: .info) }
+    var tuningApp: AppModel? { app }
     var tuningModel: String { modelId }
     var tuningProject: String? { app?.projectId }
     var tuningBase: Preference { base }
@@ -1098,7 +1212,7 @@ struct AtlasGenerateExpanded: View {
     private var also: [String] {
         guard let x = gen.extra else { return [] }
         var out: [String] = []
-        if let c = x.continueFrom {
+        if let c = x.continueFrom, gen.target != "video" {
             let name = model.asset(id: c)?.name ?? ""
             out.append(x.continueLatents == true
                 ? String(localized: "continues “\(name)” from its kept latents")
@@ -1110,7 +1224,7 @@ struct AtlasGenerateExpanded: View {
         if x.noBase == true {
             out.append(String(localized: "composed from its pictures, none edited"))
         }
-        if x.keepLatents == true {
+        if x.keepLatents == true, catalogEntry?.keepsLatents != true {
             out.append(String(localized: "keeps its latents"))
         }
         if let w = x.whole, !w.isEmpty {
@@ -1119,7 +1233,7 @@ struct AtlasGenerateExpanded: View {
         if x.referenceSound == true {
             out.append(String(localized: "the song as its soundtrack"))
         }
-        if let r = x.regenerate {
+        if let r = x.regenerate, !highResOffered {
             out.append(r ? String(localized: "regenerated past 768P")
                          : String(localized: "not regenerated"))
         }
@@ -1209,13 +1323,39 @@ struct AtlasGenerateExpanded: View {
                         .fixedSize()
                         .disabled(frozen)
                     TextField("Auto", text: text(.size))
-                        .textFieldStyle(.roundedBorder)
+                        .capsuleTextField()
                         .multilineTextAlignment(.center)
                         .frame(width: AppModel.typedFieldWidth)
                         .focused($focus, equals: .size)
                         .onSubmit { commit(.size) }
                         .disabled(frozen)
                         .help("Type a size -- 1200x800, or one side and ?, 1200 x ? -- empty: the model's own (an edit: its picture's)")
+                }
+                // Past 768P with the refiner here (DESIGN §4q): drafted
+                // and regenerated -- the default -- or one pass, as the
+                // card's High-res pass row.
+                if highResOffered {
+                    GridRow {
+                        label("High-res pass")
+                        FilledSegments(
+                            items: [(true, String(localized: "Draft and Regenerate")),
+                                    (false, String(localized: "One Pass"))],
+                            tips: [String(localized: "Drafted at 768P, then regenerated at the size by Open-H3-Regenerate-2K"),
+                                   String(localized: "Made at the size directly, as the model makes it")],
+                            selection: Binding(
+                                get: { gen.extra?.regenerate ?? true },
+                                set: { v in
+                                    guard let v else { return }
+                                    model.atlasSetNodeExtra(gen.id, [
+                                        "regenerate": v ? NSNull()
+                                                        : false as Any])
+                                }),
+                            width: $selW)
+                            .fixedSize()
+                            .disabled(frozen)
+                            .gridCellColumns(2)
+                            .gridCellAnchor(.leading)
+                    }
                 }
                 if let note = sizeNote {
                     GridRow {
@@ -1249,6 +1389,34 @@ struct AtlasGenerateExpanded: View {
                         .fixedSize()
                         .disabled(frozen)
                     secondsField
+                }
+                // Its latents kept with it (DESIGN §4e), as the card's
+                // Latents row: a continuation can then carry it on from
+                // them.
+                if catalogEntry?.keepsLatents == true {
+                    GridRow {
+                        label("Latents")
+                        Toggle("Keep for continuing", isOn: Binding(
+                            get: { gen.extra?.keepLatents == true },
+                            set: { model.atlasSetNodeExtra(
+                                gen.id, ["keep_latents": $0]) }))
+                            .toggleStyle(.checkbox)
+                            .disabled(frozen)
+                            .help("Keep the clip's latents with it in the project (a few MB): a continuation can then carry it on from them -- the model's own frames and sound -- as well as from its picture and sound read again")
+                            .gridCellColumns(2)
+                            .gridCellAnchor(.leading)
+                    }
+                }
+                // A clip of its row CONTINUED (DESIGN §4e), as Continue's
+                // menu offers it: through its end or its last seconds from
+                // its kept latents, or read again as a reference.
+                if !rowClips.isEmpty || gen.extra?.continueFrom != nil {
+                    GridRow {
+                        label("Continues")
+                        continueMenu
+                            .gridCellColumns(2)
+                            .gridCellAnchor(.leading)
+                    }
                 }
             } else if gen.target == "audio" {
                 GridRow {
@@ -1307,7 +1475,7 @@ struct AtlasGenerateExpanded: View {
                             .textSelection(.enabled)
                     } else {
                         TextField("Random", text: text(.seed))
-                            .textFieldStyle(.roundedBorder)
+                            .capsuleTextField()
                             .frame(width: 120)
                             .focused($focus, equals: .seed)
                             .onSubmit { commit(.seed) }
@@ -1333,7 +1501,7 @@ struct AtlasGenerateExpanded: View {
 
     private var secondsField: some View {
         TextField("Default", text: text(.seconds))
-            .textFieldStyle(.roundedBorder)
+            .capsuleTextField()
             .multilineTextAlignment(.center)
             .frame(width: AppModel.typedFieldWidth)
             .focused($focus, equals: .seconds)
@@ -1510,14 +1678,121 @@ struct AtlasGenerateExpanded: View {
         gen.started?.model ?? model.atlasNodeModel(gen)
     }
 
+    /// The clips of its row (and the one it continues): what a
+    /// continuation may carry on.
+    private var rowClips: [AssetDTO] {
+        var ids = gen.refs
+        if let c = gen.extra?.continueFrom, !ids.contains(c) { ids.append(c) }
+        return ids.compactMap { model.asset(id: $0) }
+            .filter { $0.kind == "video" }
+    }
+
+    /// Drafted and regenerated past 768P: offered, as the card offers it.
+    private var highResOffered: Bool {
+        gen.target == "video" && !continuesThroughEnd
+            && model.regenerateDraft(model: nodeModel, width: gen.width,
+                                     height: gen.height) != nil
+    }
+
+    /// Continued THROUGH its end (FL2VA's guide, Ref2VA's asked): made
+    /// at the continued clip's size.
+    private var continuesThroughEnd: Bool {
+        guard let x = gen.extra, x.continueFrom != nil else { return false }
+        if x.continueThrough == true || x.cleanGuide == true { return true }
+        return x.continueLatents == true && (x.tailSeconds ?? 0) == 0
+            && catalogEntry?.capabilities
+                .contains("reference-to-video") != true
+    }
+
+    private func setContinue(_ clip: AssetDTO?,
+                             _ how: AppModel.NodeCarry? = nil,
+                             _ o: AppModel.NodeContinuation? = nil) {
+        model.atlasContinueNode(gen.id, clip: clip, how: how, options: o)
+    }
+
+    private var continueLabel: String {
+        guard let x = gen.extra, let c = x.continueFrom else {
+            return String(localized: "Not Continued")
+        }
+        let name = model.asset(id: c)?.name ?? ""
+        let n = x.tailSeconds.map { String(format: "%g", $0) }
+        if x.cleanGuide == true {
+            return String(localized: "“\(name)” through its end, cleaned")
+        }
+        if continuesThroughEnd {
+            return String(localized: "“\(name)” through its end, from its kept latents")
+        }
+        if x.continueLatents == true {
+            return n.map { String(localized: "“\(name)”: its last \($0) s, from its kept latents") }
+                ?? String(localized: "“\(name)” from its kept latents")
+        }
+        return n.map { String(localized: "“\(name)”: its last \($0) s, as a reference") }
+            ?? String(localized: "“\(name)”, as a reference")
+    }
+
+    private var continueMenu: some View {
+        Menu {
+            if gen.extra?.continueFrom != nil {
+                Button("Not Continued") { setContinue(nil) }
+                Divider()
+            }
+            ForEach(rowClips, id: \.id) { clip in
+                let o = model.atlasContinuation(
+                    of: clip, nodeModel: gen.started?.model ?? gen.model)
+                Section(clip.name) {
+                    if let t = o.through {
+                        Button("Through Its End, from Its Kept Latents · \(t.name)") {
+                            setContinue(clip, .through(cleaned: false), o)
+                        }
+                        if t.cleans {
+                            Button("Through Its End, Cleaned · \(t.name)") {
+                                setContinue(clip, .through(cleaned: true), o)
+                            }
+                        }
+                    }
+                    ForEach(o.latentGuides, id: \.self) { g in
+                        Button("From Its Kept Latents: Last \(String(format: "%.1f", g.seconds)) s") {
+                            setContinue(clip, .latents(g.asked), o)
+                        }
+                    }
+                    ForEach(o.guides, id: \.self) { g in
+                        Button("Last \(String(format: "%.1f", g.seconds)) s, as a Reference") {
+                            setContinue(clip, .reference(g.asked), o)
+                        }
+                    }
+                    if o.isEmpty {
+                        Text("Nothing here continues it")
+                    }
+                }
+            }
+        } label: {
+            Text(verbatim: continueLabel)
+        }
+        .fixedSize()
+        .disabled(frozen)
+        .help("Carry a clip of the row on: through its end or its last seconds from the latents it kept, or its last seconds read again as a reference")
+    }
+
     /// Under Size, past 768P: the draft and the size it is regenerated at
     /// -- or, its refiner not here, what would regenerate it -- as the
     /// card says it.
     private var sizeNote: String? {
+        // Through its end: at the continued clip's size.
+        if gen.target == "video", continuesThroughEnd,
+           let c = gen.extra?.continueFrom.flatMap({ model.asset(id: $0) }),
+           let f = c.ownFrame ?? c.info.map({
+               FrameSizeDTO(w: $0.frame.w, h: $0.frame.h)
+           }) {
+            let n = String(catalogEntry?.continuesThrough ?? 22)
+            return String(localized: "Made at the size of the clip it continues, \(String(f.w)) × \(String(f.h)): its last \(n) frames are redone at it, then it goes on.")
+        }
         guard gen.target == "video", gen.width > 0, gen.height > 0,
               let m = model.catalog.first(where: { $0.id == nodeModel }),
               let r = m.regenerate else { return nil }
         let b = "\(String(gen.width)) × \(String(gen.height))"
+        if gen.extra?.regenerate == false, highResOffered {
+            return String(localized: "Made at \(b) in one pass, past the \(String(r.above)) on its short side the model was trained at: no draft and no refine, and refused before it starts if it does not fit in memory.")
+        }
         if let draft = model.regenerateDraft(model: nodeModel,
                                              width: gen.width,
                                              height: gen.height) {

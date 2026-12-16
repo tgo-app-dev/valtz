@@ -132,7 +132,7 @@ private struct MeaningSheet: View {
                       prompt: Text("e.g. a small felt teapot robot with an orange button face"),
                       axis: .vertical)
                 .lineLimit(3...5)
-                .textFieldStyle(.roundedBorder)
+                .capsuleTextField()
             HStack {
                 Spacer()
                 Button("Not Now") { trainer.putOffMeaning() }
@@ -674,7 +674,7 @@ private struct TrainerStage: View {
                           prompt: Text("No caption: the trigger alone"),
                           axis: .vertical)
                     .lineLimit(1...3)
-                    .textFieldStyle(.roundedBorder)
+                    .capsuleTextField()
                     .disabled(trainer.training)
                 if trainer.referenceKind != nil {
                     TrainerReferences(trainer: trainer, item: item)
@@ -780,7 +780,7 @@ private struct TrainerConfig: View {
                               prompt: Text("e.g. a small felt teapot robot with an orange button face"),
                               axis: .vertical)
                         .lineLimit(2...4)
-                        .textFieldStyle(.roundedBorder)
+                        .capsuleTextField()
                         .labelsHidden()
                         .multilineTextAlignment(.leading)
                         .font(Self.value)
@@ -1057,7 +1057,7 @@ private struct ResolutionChip: View {
                 .padding(.vertical, 3)
                 .foregroundStyle(on ? Color(nsColor: .windowBackgroundColor)
                                     : .primary)
-                .background(RoundedRectangle(cornerRadius: 5)
+                .background(Capsule()
                     .fill(on ? Color.primary : Color.primary.opacity(0.08)))
         }
         .buttonStyle(.plain)

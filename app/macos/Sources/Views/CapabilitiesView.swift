@@ -995,7 +995,8 @@ private struct MemberRow: View {
                 }
                 // As the icons beside it, not the system's link blue.
                 .foregroundStyle(.secondary)
-                .help("Open its page on Hugging Face")
+                .help(m.site.map { Text("Open \($0)'s site") }
+                      ?? Text("Open its page on Hugging Face"))
             }
         }
         .controlSize(.small)
@@ -1400,7 +1401,7 @@ struct GatedDownloadSheet: View {
                     SecureField("Access token", text: $token,
                                 prompt: Text(verbatim: "hf_…"))
                         .labelsHidden()
-                        .textFieldStyle(.roundedBorder)
+                        .capsuleTextField()
                         .frame(width: 300)
                         .onSubmit(download)
                 }

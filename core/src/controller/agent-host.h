@@ -30,6 +30,14 @@
 
 namespace valtz {
 
+// Custom's switches for the DiTs here that run a model whose own is not
+// (catalog `frame`: its configuration alone): HyperFlow H3 Flash, then
+// pi-H3. And the words for one. (agent-tools.cc; the planner's too.)
+std::vector<std::string> dits_for_frame(const models::Catalog&,
+                                        const models::ModelStore&,
+                                        const models::ModelEntry&);
+std::string dit_switch_label(const std::string& key);
+
 class Controller::AgentHost {
 public:
   explicit AgentHost(Controller& c);
@@ -219,6 +227,9 @@ public:
     // that drew nothing.
     bool                                program_guided = false;
     bool                                program_guide_due = false;
+    // The plan it made last (create_plan): a planner's result, opened by
+    // the app once it is done.
+    std::string                         plan;
     std::vector<agent::Message>         messages;
     std::vector<Step>                   steps;
     std::unique_ptr<agent::Backend>     backend;
@@ -322,10 +333,15 @@ public:
   // A PROCEDURAL session's ("procedural", DESIGN §4t): programs drawn
   // and read, and the full table's that look.
   static const std::vector<Tool>& procedural_tools();
+  // A PLANNER's ("plan", DESIGN §4aa): a video prompt set up as a
+  // multi-shot plan -- the plan's tools that make one, read it and edit
+  // it, a segment's prompt built, and the full table's that look;
+  // nothing generated.
+  static const std::vector<Tool>& plan_tools();
   // The two that draw and read a program, in every table but "none".
   static std::vector<Tool> program_tools();
   // The tools of a session's skills: "full", "chat", "procedural",
-  // "none" (none).
+  // "plan", "none" (none).
   static const std::vector<Tool>& tools_for(std::string_view skills);
   static std::vector<agent::ToolSpec>
   tool_specs(std::string_view skills = "full");
@@ -501,6 +517,8 @@ private:
                               std::vector<std::filesystem::path>&);
   Result<Json> t_grab_frame(Session&, Step&, const Json&,
                             std::vector<std::filesystem::path>&);
+  Result<Json> t_make_inpaint_mask(Session&, Step&, const Json&,
+                                   std::vector<std::filesystem::path>&);
   Result<Json> t_get_recipe(Session&, Step&, const Json&,
                             std::vector<std::filesystem::path>&);
   Result<Json> t_make_refmod(Session&, Step&, const Json&,
@@ -566,6 +584,22 @@ private:
   // again (Controller::set_model_version, as Capabilities' pop-up).
   Result<Json> t_set_model_version(Session&, Step&, const Json&,
                                    std::vector<std::filesystem::path>&);
+  // THE MULTI-SHOT PLANNER's (DESIGN §4aa; plans.cc): a plan made, read,
+  // edited, its segments' prompts built and enhanced, a segment made, the
+  // whole started.
+  Result<Json> t_create_plan(Session&, Step&, const Json&,
+                             std::vector<std::filesystem::path>&);
+  Result<Json> t_get_plan(Session&, Step&, const Json&,
+                          std::vector<std::filesystem::path>&);
+  Result<Json> t_edit_plan(Session&, Step&, const Json&,
+                           std::vector<std::filesystem::path>&);
+  Result<Json> t_plan_segment(Session&, Step&, const Json&,
+                              std::vector<std::filesystem::path>&);
+  // A planner's: plan_segment's `build` alone.
+  Result<Json> t_build_segment_prompt(Session&, Step&, const Json&,
+                                      std::vector<std::filesystem::path>&);
+  Result<Json> t_start_plan(Session&, Step&, const Json&,
+                            std::vector<std::filesystem::path>&);
   // The lines of versions a name means: its id or name -- a version's
   // gives its line -- else every line whose id, name, Capabilities label
   // or a version's name holds each of its words; every line for none.
@@ -604,6 +638,18 @@ private:
                               std::vector<std::filesystem::path>&);
   Result<Json> t_enhance_prompt(Session&, Step&, const Json&,
                                 std::vector<std::filesystem::path>&);
+  // THE TASK QUEUE (DESIGN §3a): the project's tasks -- generations,
+  // upscales, exports -- running and queued, and one of them stopped.
+  Result<Json> t_list_tasks(Session&, Step&, const Json&,
+                            std::vector<std::filesystem::path>&);
+  Result<Json> t_cancel_task(Session&, Step&, const Json&,
+                             std::vector<std::filesystem::path>&);
+  // A task's LIVE PREVIEW (Controller::task_preview): its state, and the
+  // latest fetched -- a clip as a movie, a frame as a picture.
+  Result<Json> t_task_preview_status(Session&, Step&, const Json&,
+                                     std::vector<std::filesystem::path>&);
+  Result<Json> t_get_task_preview(Session&, Step&, const Json&,
+                                  std::vector<std::filesystem::path>&);
   Result<Json> t_wait_for_generations(Session&, Step&, const Json&,
                                       std::vector<std::filesystem::path>&);
   Result<Json> t_ask_user(Session&, Step&, const Json&,
@@ -633,6 +679,8 @@ private:
                                 std::vector<std::filesystem::path>&);
   Result<Json> t_set_timeline_length(Session&, Step&, const Json&,
                                      std::vector<std::filesystem::path>&);
+  Result<Json> t_generate_sound_effect(Session&, Step&, const Json&,
+                                       std::vector<std::filesystem::path>&);
   Result<Json> t_generate_music(Session&, Step&, const Json&,
                                 std::vector<std::filesystem::path>&);
   Result<Json> t_generate_voiceover(Session&, Step&, const Json&,
@@ -677,6 +725,10 @@ private:
   // that runs here.
   const models::ModelEntry* script_model_() const;
   const models::ModelEntry* voice_model_() const;
+  // The sound-effect model (MOSS-SoundEffect) a sound effect is made
+  // with by default -- the best-ranked that runs here: Auto keeps to
+  // songs, so it names none.
+  const models::ModelEntry* effect_model_() const;
   // FAVOR AND ITS OPTIONS as the agent names them (each generating tool's
   // `favor` and `options`, DESIGN §9b): the request's preference and
   // Custom values for `m`, each name read loosely against what `m`
@@ -711,6 +763,7 @@ private:
   std::optional<MadeAs> made_before_(Session& s,
                                      std::optional<AssetId> comp,
                                      std::optional<AssetId> from);
+  static bool made_in_one_pass_(project::Project& p, AssetId clip);
   // The settled values said shortly: the favor, the steps, the adapters
   // and switches on.
   Json runs_with_(const Json& values, std::string_view preference,

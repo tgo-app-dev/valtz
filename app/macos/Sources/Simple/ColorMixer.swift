@@ -877,12 +877,10 @@ private struct ColorTargetButton: View {
                 .padding(.horizontal, 9)
                 .padding(.vertical, 3)
                 .foregroundStyle(on ? Color.white : Color.accentColor)
-                .background(RoundedRectangle(cornerRadius: 6,
-                                             style: .continuous)
+                .background(Capsule()
                     .fill(on ? AnyShapeStyle(Color.accentColor)
                              : AnyShapeStyle(Color.accentColor.opacity(0.12))))
-                .overlay(RoundedRectangle(cornerRadius: 6,
-                                          style: .continuous)
+                .overlay(Capsule()
                     .strokeBorder(Color.accentColor.opacity(on ? 0 : 0.6)))
                 .contentShape(Rectangle())
         }

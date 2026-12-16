@@ -77,6 +77,33 @@ inline constexpr Message kNotATune{
 inline constexpr Message kTuneOtherModel{
     "core.tune_other_model",
     "“{name}” was saved for {model}: choose that model to load it."};
+// The Multi-shot Planner's (DESIGN §4aa).
+inline constexpr Message kNotAPlan{
+    "core.not_a_plan", "“{name}” is not a multi-shot plan."};
+inline constexpr Message kPlanNothingThere{
+    "core.plan_nothing_there", "The plan has no {id}."};
+inline constexpr Message kPlanNeeds{
+    "core.plan_needs",
+    "That plan edit needs “{key}”: the id of what it changes."};
+inline constexpr Message kPlanNoRoom{
+    "core.plan_no_room", "There is no room for that on its track."};
+inline constexpr Message kPlanBadOp{
+    "core.plan_bad_op", "A plan cannot do “{op}”."};
+inline constexpr Message kPlanModelRate{
+    "core.plan_model_rate",
+    "{model} makes clips at {model_fps} fps, not the plan's {fps}."};
+inline constexpr Message kPlanNoSegments{
+    "core.plan_no_segments",
+    "The plan has no segments yet: add one on its segment track."};
+inline constexpr Message kPlanNoTakeBefore{
+    "core.plan_no_take_before",
+    "Segment {n} has no take to continue from yet: make it first."};
+inline constexpr Message kPlanNoTake{
+    "core.plan_no_take",
+    "Segment {n} has no take to put together yet."};
+inline constexpr Message kPlanNoPrompt{
+    "core.plan_no_prompt",
+    "Segment {n} has nothing to say yet: give the plan actions there."};
 inline constexpr Message kModelNotInstalled{
     "core.model_not_installed",
     "{model} is not installed. Download it from Models."};
@@ -661,6 +688,12 @@ inline constexpr Message kSongNeedsLyrics{
     "the description, under [Verse] and [Chorus] headers -- for music "
     "without words, the headers alone ([Intro], [Instrumental], "
     "[Outro])."};
+inline constexpr Message kSongNeedsStyle{
+    "core.song_needs_style",
+    "{model} writes a song from its description, and this prompt has "
+    "none: describe the music first -- its genre, mood, instruments and "
+    "voice -- then the lyrics under [Verse] and [Chorus] headers, or "
+    "none for an instrumental."};
 inline constexpr Message kNoSpeechModel{
     "core.no_speech_model",
     "No speech model is ready: Drama 3, or MOSS-TTS and its audio "
@@ -924,8 +957,58 @@ inline constexpr Message kControlNeedsClip{
     "map, a pose)."};
 inline constexpr Message kControlAlone{
     "core.control_alone",
-    "A clip that follows a control clip is made from words alone: no "
-    "first or last frame, reference, sound or continuation beside it."};
+    "On this engine a clip that follows a control clip is made from "
+    "words alone: no first or last frame, reference, sound or "
+    "continuation beside it. Update Valtz to use them together."};
+inline constexpr Message kSeveralControls{
+    "core.several_controls",
+    "On this engine a clip follows one control clip at a time. Update "
+    "Valtz to follow several together (a depth and a pose)."};
+// PICTURES PINNED at frames of a clip (GenerateVideoRequest::pins).
+inline constexpr Message kTwoPassEngine{
+    "core.two_pass_engine",
+    "Two passes need a newer engine: update Valtz."};
+inline constexpr Message kTwoPassContinues{
+    "core.two_pass_continues",
+    "Two passes do not continue a clip: the end it kept is the clip's size, "
+    "not a draft's. Turn Two Passes off in Custom."};
+inline constexpr Message kSplitTwoPass{
+    "core.split_two_pass",
+    "Made whole: a clip's two passes run on one Mac."};
+inline constexpr Message kPinsNeedEngine{
+    "core.pins_need_engine",
+    "On this engine a clip is not held to pictures at its frames. Update "
+    "Valtz."};
+inline constexpr Message kPinsNotForModel{
+    "core.pins_not_for_model",
+    "{model} does not hold a clip to pictures at its frames. Choose "
+    "MiniMax H3."};
+inline constexpr Message kPinNeedsPicture{
+    "core.pin_needs_picture", "Only a picture is pinned at a frame: {name} "
+    "is none."};
+inline constexpr Message kPinOutside{
+    "core.pin_outside",
+    "{name} is pinned at frame {frame}, past the clip's last, {last}."};
+inline constexpr Message kPinTwice{
+    "core.pin_twice", "Two pictures are pinned at frame {frame}."};
+inline constexpr Message kPinsTooMany{
+    "core.pins_too_many", "{model} holds at most {count} pinned pictures."};
+inline constexpr Message kPinsWithOption{
+    "core.pins_with_option",
+    "{option} makes a clip without pinned pictures: turn it off in "
+    "Tune."};
+inline constexpr Message kSplitPins{
+    "core.split_pins",
+    "Made whole: the paired Mac's vpipe does not pin pictures or hold a "
+    "soundtrack -- update it."};
+inline constexpr Message kPixelDraftEngine{
+    "core.pixel_draft_engine",
+    "On this engine DWD UltraFrame's draft is enlarged by its latent "
+    "upscaler alone. Update Valtz to enlarge its frames."};
+inline constexpr Message kControlStrengths{
+    "core.control_strengths",
+    "Give a strength for each of the {count} control clips, or none: "
+    "then Custom's ControlNet strength is shared between them."};
 inline constexpr Message kControlNotInstalled{
     "core.control_not_installed",
     "{model} is not downloaded: get it in Settings › Capabilities › "
@@ -934,6 +1017,22 @@ inline constexpr Message kControlNeedsEngine{
     "core.control_needs_engine",
     "{model} follows a control clip only on a newer engine: update "
     "Valtz."};
+inline constexpr Message kInpaintNeedsMask{
+    "core.inpaint_needs_mask",
+    "A clip to inpaint needs a mask: a clip or picture white where it is "
+    "made again, or a mask drawn over it."};
+inline constexpr Message kInpaintNeedsClip{
+    "core.inpaint_needs_clip",
+    "Which clip does “{name}” mask? Put the clip to inpaint in the row, "
+    "or draw the mask over it (Make Inpaint Mask)."};
+inline constexpr Message kInpaintMaskKind{
+    "core.inpaint_mask_kind",
+    "“{name}” is no mask: a mask is a clip, a picture, a markup or a "
+    "timeline."};
+inline constexpr Message kInpaintOnePass{
+    "core.inpaint_one_pass",
+    "An inpainted clip is made in one pass: a high-res pass would redraw "
+    "what the mask keeps."};
 inline constexpr Message kControlWithOption{
     "core.control_with_option",
     "{option} does not run with a control clip: turn it off in Custom."};

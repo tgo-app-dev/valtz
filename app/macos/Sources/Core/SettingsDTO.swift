@@ -123,6 +123,9 @@ struct CapabilityTree: Decodable, Sendable {
         var role: String
         var hfPath: String
         var url: String
+        /// Whose site `url` is, where its license asks for its makers'
+        /// name and link (ACE Music's); nil: its Hugging Face page.
+        var site: String?
         var state: String       // installed | partial | missing
         var bytes: Int64
         var diskGb: Double

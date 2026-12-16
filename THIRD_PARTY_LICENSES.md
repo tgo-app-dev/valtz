@@ -165,3 +165,11 @@ person using it, from its publisher, under the publisher's own license
 one; Fish Audio Drama 3's, the Fish Audio Community License, allow it
 only under USD 500,000 of annual revenue). The catalog names each model's source, and its license where it
 records one (`core/resources/model-catalog.json`).
+
+Songs may be made with **ACE Music** (<https://acemusic.ai>): ACE Music
+V1 Flash by TimeDomain, Inc., downloaded under the ACE Music v1 Flash
+Community License Agreement -- its LICENSE comes with the download.
+Commercial use is permitted; past USD 500,000 of annual revenue, or for
+a service whose main purpose is generating music, TimeDomain's separate
+license is needed, and neither the model nor its songs may be used to
+train another model.

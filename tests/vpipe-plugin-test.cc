@@ -917,6 +917,8 @@ TEST(engine_progress, a_job_that_wrote_nothing_names_its_stages_refusal)
   CHECK(vp::is_refusal("LoadTensorStage('x'): no file; skipping.\n"));
   CHECK(!vp::is_refusal("VideoRefEncoderStage('e'): whole_references "
                         "names reference 3 but the request has 2; ignored"));
+  CHECK(vp::is_refusal("EsrganUpscaleStage('upscale'): a 9000x9000 picture "
+                       "needs 40.0 GB; the picture is dropped"));
   CHECK(!vp::is_refusal("model ready (48 layers)"));
   const std::string why = vp::no_file_reason("the clip", line);
   CHECK(why.starts_with("vpipe finished without writing the clip: "
@@ -1013,10 +1015,86 @@ TEST(engine_progress, a_regenerate_s_draft_and_refine)
   u.set_regenerate(/*drafted=*/false);
   CHECK(u.read(reports({report(1, "denoise", 1, 150)}), 0).phase ==
         kPhaseRegenerate);
+  // UltraFrame's draft enlarged in pixel space: its frames decoded and
+  // upscaled -- Kandinsky's report one a frame -- are the enlarging.
+  vp::JobProgress x(/*after=*/0, /*download=*/false);
+  x.set_regenerate(/*drafted=*/true);
+  CHECK(x.read(reports({report(1, "denoise", 40, 40)}), 0).phase ==
+        kPhaseDenoise);
+  CHECK(x.read(reports({report(2, "vae decode", 1, 8)}), 1).phase ==
+        kPhaseEnlarge);
+  CHECK(x.read(reports({report(3, "kandinsky image sr", 5, 100)}), 2).phase ==
+        kPhaseEnlarge);
+  CHECK(x.read(reports({report(4, "kandinsky image sr", 5, 100)}), 3).phase ==
+        kPhaseEnlarge);
+  CHECK(x.read(reports({report(5, "denoise", 2, 50)}), 4).phase ==
+        kPhaseRegenerate);
+  // 4x-UltraSharp's alike; on a picture of its own, the restoring.
+  vp::JobProgress e(/*after=*/0, /*download=*/false);
+  e.set_regenerate(/*drafted=*/true);
+  CHECK(e.read(reports({report(1, "denoise", 40, 40)}), 0).phase ==
+        kPhaseDenoise);
+  CHECK(e.read(reports({report(2, "esrgan upscale", 1, 6)}), 1).phase ==
+        kPhaseEnlarge);
+  CHECK(e.read(reports({report(3, "denoise", 2, 50)}), 2).phase ==
+        kPhaseRegenerate);
+  vp::JobProgress still(/*after=*/0, /*download=*/false);
+  CHECK(still.read(reports({report(1, "esrgan upscale", 1, 6)}), 0).phase ==
+        kPhaseRestore);
   // Not a regenerate: a latent upscaler's report is its phase alone.
   vp::JobProgress plain(/*after=*/0, /*download=*/false);
   CHECK(plain.read(reports({report(1, "denoise", 1, 8)}), 0).phase ==
         kPhaseDenoise);
+}
+
+// A draft enlarged FRAME BY FRAME is one count over the clip, whoever
+// enlarges it: 4x-UltraSharp's report a frame (4 tiles here) ran the bar
+// 0-100% for each.
+TEST(engine_progress, a_drafts_frames_are_counted_as_one)
+{
+  vp::JobProgress p(/*after=*/0, /*download=*/false);
+  p.set_regenerate(/*drafted=*/true);
+  p.set_frames(10);
+  p.read(reports({report(1, "denoise", 40, 40)}), 0);
+  // Its latent decoded: not counted yet.
+  CHECK(p.read(reports(Json::array()), 1).total == 0);
+  std::uint64_t id = 2;
+  double t = 2, last = 0;
+  auto see = [&](const vp::JobPhase& r) {
+    CHECK(r.phase == kPhaseEnlarge && r.total == 40);
+    CHECK(r.estimate >= last && r.estimate < 1.0);
+    last = r.estimate;
+    return r;
+  };
+  for (std::uint64_t f = 0; f < 10; ++f, ++id) {
+    for (std::uint64_t tile = 0; tile <= 4; ++tile, t += 0.1) {
+      // The tap is a poll behind: the frame before not counted at first.
+      p.set_frames_done(tile == 0 && f > 0 ? f - 1 : f);
+      const auto r = see(p.read(
+          reports({report(id, "esrgan upscale", tile, 4)}), t));
+      CHECK(r.done <= f * 4 + tile);
+      CHECK(tile == 0 || r.done == std::min<std::uint64_t>(f * 4 + tile, 39));
+    }
+    // Between two frames, nothing live: the count stands.
+    see(p.read(reports(Json::array()), t += 0.1));
+  }
+  // All through: on its way back to a latent, then the refine.
+  p.set_frames_done(10);
+  const auto done = p.read(reports(Json::array()), t + 1);
+  CHECK(done.phase == kPhaseEnlarge && done.total == 0);
+  CHECK(p.read(reports({report(id, "denoise", 2, 50)}), t + 2).phase ==
+        kPhaseRegenerate);
+
+  // Frames quicker than the poll, their reports never seen: the tap's
+  // count alone; RelayVSR's one report, with no total of its own.
+  vp::JobProgress q(/*after=*/0, /*download=*/false);
+  q.set_regenerate(/*drafted=*/true);
+  q.set_frames(10);
+  q.read(reports({report(1, "denoise", 40, 40)}), 0);
+  q.read(reports({report(2, "relayvsr upscale", 0, 0)}), 1);
+  q.set_frames_done(7);
+  const auto r = q.read(reports({report(2, "relayvsr upscale", 7, 0)}), 2);
+  CHECK(r.phase == kPhaseEnlarge && r.done == 7 && r.total == 10);
 }
 
 // A clip REFINED IN ITS OWN DENOISE (MAGI-2's 1080p refiner): one

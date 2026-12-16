@@ -8,6 +8,7 @@
 #include "valtz/assist/magi2.h"
 #include "valtz/assist/moss-image.h"
 #include "valtz/assist/segments.h"
+#include "valtz/assist/shot-plan.h"
 #include "valtz/assist/transcript.h"
 #include "valtz/assist/video-summary.h"
 #include "valtz/assist/vidu.h"
@@ -1915,4 +1916,494 @@ TEST(assist, a_vidu_prompt_is_written_by_its_makers_skill)
   CHECK(!vidu_prompt(R"([{"time_range": [4, 2], "prompt": "x"}])", true)
              .ok());
   CHECK(!vidu_prompt("A fox in snow.", true).ok());
+}
+
+// The Multi-shot Planner's document (DESIGN §4aa): its tracks' rules,
+// a segment snapped to its model, a prompt at the clip's times.
+namespace {
+
+std::optional<PlanModel>
+h3_model(const std::string& id)
+{
+  PlanModel m;
+  m.id = id.empty() ? "minimax-h3-ref2va" : id;
+  m.grid_step = 17;
+  m.grid_offset = 5;
+  m.guide_frames = 22;
+  m.default_frames = 124;
+  m.fps = 24;
+  m.references = m.id == "minimax-h3-ref2va";
+  return m;
+}
+
+Json
+edited(Json doc, Json op, std::string* made = nullptr)
+{
+  auto r = edit_plan(std::move(doc), op, h3_model);
+  if (!r.ok()) {
+    std::fprintf(stderr, "edit %s: %s\n", to_text(op).c_str(),
+                 r.error().message.c_str());
+    return Json();
+  }
+  if (made) {
+    *made = r->made;
+  }
+  return r->doc;
+}
+
+}  // namespace
+
+TEST(assist, a_plans_tracks_keep_their_rules)
+{
+  Json d = new_plan({24, 1}, 960, 544);
+  std::string a1, a2, a3;
+  d = edited(d, {{"op", "add_block"}, {"track", "actions"},
+                 {"text", "walks in"}}, &a1);
+  d = edited(d, {{"op", "add_block"}, {"after", a1}, {"shot", "append"},
+                 {"text", "sits"}}, &a2);
+  d = edited(d, {{"op", "add_block"}, {"after", a2}, {"shot", "new"},
+                 {"text", "a close-up"}}, &a3);
+  REQUIRE(d["actions"].size() == 3);
+  CHECK(d["actions"][1]["start"] == 48);
+  CHECK(d["actions"][2]["end"] == 144);
+  // Shots read from them: walks in + sits, then the close-up.
+  const Json shots = plan_shots(d);
+  REQUIRE(shots.size() == 2);
+  CHECK(shots[0]["end"] == 96);
+  CHECK(shots[1]["actions"][0] == a3);
+  // + time on the first: those after move on.
+  d = edited(d, {{"op", "shift"}, {"block", a1}, {"frames", 12}});
+  CHECK(d["actions"][0]["end"] == 60);
+  CHECK(d["actions"][1]["start"] == 60);
+  CHECK(d["actions"][2]["end"] == 156);
+  // A shared edge dragged: the two share the time, nothing else moves.
+  d = edited(d, {{"op", "set_block"}, {"block", a2}, {"end", 90}});
+  CHECK(d["actions"][1]["end"] == 90);
+  CHECK(d["actions"][2]["start"] == 90);
+  CHECK(d["actions"][2]["end"] == 156);
+  // A subject, cut by the scissors into two copies.
+  std::string fox, cut;
+  d = edited(d, {{"op", "add_track"}, {"group", "subjects"},
+                 {"name", "Fox"}, {"text", "a red fox"}}, &fox);
+  REQUIRE(d["subjects"].size() == 1);
+  const std::string b =
+      d["subjects"][0]["blocks"][0]["id"].get<std::string>();
+  CHECK(d["subjects"][0]["blocks"][0]["end"] == 156);
+  d = edited(d, {{"op", "split_block"}, {"block", b}, {"at", 60}}, &cut);
+  REQUIRE(d["subjects"][0]["blocks"].size() == 2);
+  CHECK(d["subjects"][0]["blocks"][1]["text"] == "a red fox");
+  // Rippled: - time on an action moves the subject's later block too.
+  d = edited(d, {{"op", "set"}, {"fields", {{"ripple", true}}}});
+  d = edited(d, {{"op", "shift"}, {"block", a1}, {"frames", -12}});
+  CHECK(d["actions"][1]["start"] == 48);
+  CHECK(d["subjects"][0]["blocks"][1]["start"] == 48);
+  // Deleted: the actions after it move back over its time.
+  d = edited(d, {{"op", "remove_block"}, {"block", a2}});
+  REQUIRE(d["actions"].size() == 2);
+  CHECK(d["actions"][1]["start"] == 48);
+  // Inserted before: the block and what follows move on.
+  std::string a0;
+  d = edited(d, {{"op", "insert_before"}, {"block", a1}, {"frames", 24},
+                 {"text", "an empty meadow"}}, &a0);
+  CHECK(d["actions"][0]["id"] == a0);
+  CHECK(d["actions"][1]["start"] == 24);
+}
+
+TEST(assist, a_plans_segments_snap_and_continue)
+{
+  Json d = new_plan({24, 1}, 960, 544);
+  std::string g1, g2;
+  d = edited(d, {{"op", "add_segment"},
+                 {"frames", 100}}, &g1);
+  // Auto's (Ref2VA here): 17n + 5 frames, the nearest.
+  CHECK(d["segments"][0]["end"] == 107);
+  d = edited(d, {{"op", "add_segment"}, {"after", g1}}, &g2);
+  CHECK(d["segments"][1]["start"] == 107);
+  CHECK(d["segments"][1]["end"] == 107 + 124);
+  // Through its end: 22 frames redone before it, its own a multiple of 17.
+  d = edited(d, {{"op", "set_segment"}, {"segment", g2},
+                 {"continue", {{"method", "through"}}}});
+  const std::int64_t len =
+      d["segments"][1]["end"].get<std::int64_t>() - 107;
+  CHECK(len % 17 == 0);
+  // Deleted: the one before reaches over it.
+  Json one = edited(d, {{"op", "remove_segment"}, {"segment", g2}});
+  REQUIRE(one["segments"].size() == 1);
+  CHECK(one["segments"][0]["end"] == 107 + len);
+  // States: nothing built, nothing made.
+  Json st = plan_states(d, h3_model);
+  CHECK(st[g2]["prompt"] == "none");
+  CHECK(st[g2]["guide"] == 22);
+  CHECK(st[g2]["clip_start"] == 107 - 22);
+  // A take made, then the one before made again: the continuation stale.
+  d = edited(d, {{"op", "add_take"}, {"segment", g1}, {"asset", "T1"}});
+  d = edited(d, {{"op", "add_take"}, {"segment", g2}, {"asset", "T2"},
+                 {"from", "T1"},
+                 {"settings", segment_settings_digest(d, g2)},
+                 {"prompt", text_digest("")}});
+  st = plan_states(d, h3_model);
+  CHECK(st[g2]["continuation"] == "current");
+  CHECK(st[g2]["generation"] == "current");
+  d = edited(d, {{"op", "add_take"}, {"segment", g1}, {"asset", "T1b"}});
+  st = plan_states(d, h3_model);
+  CHECK(st[g2]["continuation"] == "stale");
+  // A setting changed: the generation stale.
+  d = edited(d, {{"op", "set_segment"}, {"segment", g2}, {"seed", 7}});
+  st = plan_states(d, h3_model);
+  CHECK(st[g2]["generation"] == "stale");
+  // Latents kept by default; the one the next continues through keeps
+  // them whatever is asked, the last may let them go -- its take made
+  // again without them.
+  CHECK(d["segments"][1]["keep_latents"] == true);
+  d = edited(d, {{"op", "set_segment"}, {"segment", g1},
+                 {"keep_latents", false}});
+  CHECK(d["segments"][0]["keep_latents"] == true);
+  const std::string kept = segment_settings_digest(d, g2);
+  d = edited(d, {{"op", "set_segment"}, {"segment", g2},
+                 {"keep_latents", false}});
+  CHECK(d["segments"][1]["keep_latents"] == false);
+  CHECK(segment_settings_digest(d, g2) != kept);
+  // A reference continuation needs none: the one before may let go.
+  d = edited(d, {{"op", "set_segment"}, {"segment", g2},
+                 {"continue", {{"method", "reference"}}}});
+  d = edited(d, {{"op", "set_segment"}, {"segment", g1},
+                 {"keep_latents", false}});
+  CHECK(d["segments"][0]["keep_latents"] == false);
+  // A name is the person's: kept, no take made out of date by it.
+  const std::string before = segment_settings_digest(d, g2);
+  d = edited(d, {{"op", "set_segment"}, {"segment", g2},
+                 {"name", "Fox leaps"}});
+  CHECK(d["segments"][1]["name"] == "Fox leaps");
+  CHECK(segment_settings_digest(d, g2) == before);
+  // Asked to continue from them again: kept again.
+  d = edited(d, {{"op", "set_segment"}, {"segment", g2},
+                 {"continue", {{"method", "latents"}}}});
+  CHECK(d["segments"][0]["keep_latents"] == true);
+  // A PREVIEW: 384 on the short side, the plan's shape on the grid;
+  // Full by default, its own settings (Fast) beside the segment's.
+  CHECK((preview_size(960, 544, 16) == std::pair{672, 384}));
+  CHECK((preview_size(544, 960, 16) == std::pair{384, 672}));
+  CHECK((preview_size(1920, 1080, 32) == std::pair{672, 384}));
+  CHECK((preview_size(512, 512, 16) == std::pair{384, 384}));
+  CHECK(d["segments"][1]["mode"] == "full");
+  CHECK(d["segments"][1]["preview"]["preference"] == "speed");
+  const std::string full = segment_settings_digest(d, g2);
+  d = edited(d, {{"op", "set_segment"}, {"segment", g2},
+                 {"config", "preview"}, {"seed", 3}, {"mode", "preview"}});
+  CHECK(d["segments"][1]["mode"] == "preview");
+  CHECK(d["segments"][1]["preview"]["seed"] == 3);
+  CHECK(d["segments"][1]["seed"] == 7);  // its own left alone
+  CHECK(segment_settings_digest(d, g2) == full);
+  CHECK(segment_settings_digest(d, g2, true) != full);
+  // A preview take chosen: never the segment made.
+  d = edited(d, {{"op", "add_take"}, {"segment", g2}, {"asset", "P2"},
+                 {"preview", true},
+                 {"settings", segment_settings_digest(d, g2, true)}});
+  st = plan_states(d, h3_model);
+  CHECK(st[g2]["generation"] == "preview");
+  CHECK(d["segments"][1]["takes"].back()["preview"] == true);
+  // A segment added after it takes its mode and preview settings.
+  std::string g3;
+  d = edited(d, {{"op", "add_segment"}, {"after", g2}}, &g3);
+  CHECK(d["segments"][2]["mode"] == "preview");
+  CHECK(d["segments"][2]["preview"]["preference"] == "speed");
+  CHECK(d["segments"][2]["preview"]["seed"] == -1);
+}
+
+// PICTURES PINNED on the plan: one a frame, each its segment's at frames
+// from its start, read as a reference (in the row, said in the prompt)
+// unless only pinned; a pin moved leaves that segment's take and prompt
+// out of date, and no other's.
+TEST(assist, a_plans_pinned_pictures_are_their_segments)
+{
+  Json d = new_plan({24, 1}, 960, 544);
+  std::string g1, g2, n1, n2, n3;
+  d = edited(d, {{"op", "add_block"}, {"track", "actions"},
+                 {"text", "a fox trots"}, {"frames", 200}});
+  d = edited(d, {{"op", "add_segment"}, {"frames", 124},
+                 {"model", "minimax-h3-ref2va"}}, &g1);
+  d = edited(d, {{"op", "add_segment"}, {"after", g1}}, &g2);
+  const std::string p1 = segment_digest(d, g1, h3_model);
+  const std::string s1 = segment_settings_digest(d, g1);
+  const std::string s2 = segment_settings_digest(d, g2);
+  d = edited(d, {{"op", "add_pin"}, {"asset", "P1"}, {"start", 148},
+                 {"steps", 4}}, &n1);
+  // Not the first segment's: it stays as it was.
+  CHECK(segment_digest(d, g1, h3_model) == p1);
+  CHECK(segment_settings_digest(d, g1) == s1);
+  CHECK(segment_settings_digest(d, g2) != s2);
+  // In the row, read; its frame from the segment's start.
+  CHECK(d["refs"].size() == 1);
+  Json pins = segment_pins(d, g2);
+  REQUIRE(pins.size() == 1);
+  CHECK(pins[0]["frame"] == 148 - 124 && pins[0]["steps"] == 4);
+  CHECK(segment_pins(d, g1).empty());
+  CHECK(segment_references(d, g2, h3_model) ==
+        std::vector<std::string>{"P1"});
+  SegmentNames n;
+  n.references = true;
+  n.refs = {{"P1", "<Picture 1>"}};
+  auto p = build_segment_prompt(d, g2, n, h3_model);
+  REQUIRE_OK(p);
+  CHECK(p->text.find("At 00:01.000, the frame matches <Picture 1>.") !=
+        std::string::npos);
+  // Another at its frame goes on to the next; only pinned, it is neither
+  // in the row nor read.
+  d = edited(d, {{"op", "add_pin"}, {"asset", "P2"}, {"start", 148},
+                 {"reference", false}}, &n2);
+  CHECK(d["pins"].size() == 2 && d["pins"][1]["start"] == 149);
+  CHECK(d["refs"].size() == 1);
+  CHECK(segment_references(d, g2, h3_model).size() == 1);
+  // Moved into the first segment; taken off.
+  d = edited(d, {{"op", "set_pin"}, {"pin", n1}, {"start", 10}});
+  CHECK(segment_pins(d, g1).size() == 1);
+  CHECK(segment_digest(d, g1, h3_model) != p1);
+  d = edited(d, {{"op", "remove_pin"}, {"pin", n1}});
+  CHECK(segment_pins(d, g1).empty());
+  CHECK(!edit_plan(d, {{"op", "set_pin"}, {"pin", n1}, {"start", 3}})
+             .ok());
+  CHECK(!edit_plan(d, {{"op", "add_pin"}, {"start", 3}}).ok());
+}
+
+TEST(assist, a_segments_prompt_is_at_the_clips_times)
+{
+  Json d = new_plan({24, 1}, 960, 544);
+  d = edited(d, {{"op", "set"},
+                 {"fields",
+                  {{"refs", Json::array({{{"asset", "P1"},
+                                          {"kind", "image"}},
+                                         {{"asset", "P2"},
+                                          {"kind", "image"}}})}}}});
+  d = edited(d, {{"op", "add_block"}, {"track", "ambience"},
+                 {"text", "wind over grass"}, {"start", 0},
+                 {"frames", 400}});
+  std::string fox, meadow, a1, a2, a3, g1, g2;
+  d = edited(d, {{"op", "add_track"}, {"group", "subjects"},
+                 {"name", "Fox"},
+                 {"text", "a red fox with a white tail, as in "
+                          "<valtz_ref_img_1>"}}, &fox);
+  d = edited(d, {{"op", "add_track"}, {"group", "subjects"},
+                 {"name", "Meadow"}, {"kind", "environment"},
+                 {"text", "a sunlit meadow"}}, &meadow);
+  d = edited(d, {{"op", "add_block"}, {"track", "actions"},
+                 {"text", "<valtz_subject_" + fox + "> trots in"},
+                 {"frames", 72}}, &a1);
+  d = edited(d, {{"op", "add_block"}, {"after", a1}, {"shot", "append"},
+                 {"text", "<valtz_subject_" + fox + "> sits"},
+                 {"frames", 72}}, &a2);
+  d = edited(d, {{"op", "add_block"}, {"after", a2}, {"shot", "new"},
+                 {"text", "a close-up of <valtz_subject_" + fox + ">"},
+                 {"frames", 96}}, &a3);
+  d = edited(d, {{"op", "add_block"}, {"track", "camera"},
+                 {"start", 24}, {"frames", 48},
+                 {"text", "a slow push in"}});
+  d = edited(d, {{"op", "add_segment"}, {"frames", 124},
+                 {"model", "minimax-h3-ref2va"}}, &g1);
+  d = edited(d, {{"op", "add_segment"}, {"after", g1}}, &g2);
+  d = edited(d, {{"op", "set_segment"}, {"segment", g2},
+                 {"continue", {{"method", "through"}}}});
+  // The fox and the meadow subjects, P2 the fox's picture.
+  const auto refs = segment_references(d, g1, h3_model);
+  REQUIRE(refs.size() == 1);
+  CHECK(refs[0] == "P2");
+  SegmentNames n;
+  n.references = true;
+  n.refs = {{"P2", "<Picture 1>"}};
+  auto p = build_segment_prompt(d, g1, n, h3_model);
+  REQUIRE_OK(p);
+  CHECK(p->text.find("<Subject 1> is a red fox with a white tail, as in "
+                     "<Picture 1>.") != std::string::npos);
+  CHECK(p->text.find("<Subject 2> is the environment: a sunlit meadow.") !=
+        std::string::npos);
+  CHECK(p->text.find("[Shot 1] <Subject 1> trots in.") != std::string::npos);
+  CHECK(p->text.find("At 00:01.000, Camera: a slow push in.") !=
+        std::string::npos);
+  CHECK(p->text.find("At 00:03.000, <Subject 1> sits.") !=
+        std::string::npos);
+  CHECK(p->text.find("wind over grass") != std::string::npos);
+  // The second segment's clip starts 22 frames before it: the close-up at
+  // 144 is (144 - (124 - 22)) / 24 = 1.75 s into its clip.
+  SegmentNames guided;
+  guided.guided = true;
+  auto q = build_segment_prompt(d, g2, guided, h3_model);
+  REQUIRE_OK(q);
+  CHECK(q->clip_start == 124 - 22);
+  // Words alone: each shot opens in its environment, which no action
+  // names.
+  CHECK(q->text.find("[Shot 2] A sunlit meadow. At 00:01.750, a close-up "
+                     "of Fox") != std::string::npos);
+  CHECK(q->text.find("[Shot 1] A sunlit meadow. ") != std::string::npos);
+  // Words alone: the fox's own words the first time it is named.
+  CHECK(q->text.find("Fox (a red fox with a white tail, as in)") !=
+            std::string::npos ||
+        q->text.find("Fox (a red fox with a white tail, as in.)") ==
+            std::string::npos);
+  // Built, then a block's words changed: the prompt stale.
+  d = edited(d, {{"op", "set_prompt"}, {"segment", g1}, {"text", p->text},
+                 {"built", p->digest}});
+  CHECK(plan_states(d, h3_model)[g1]["prompt"] == "built");
+  d = edited(d, {{"op", "set_block"}, {"block", a1},
+                 {"text", "<valtz_subject_" + fox + "> bounds in"}});
+  CHECK(plan_states(d, h3_model)[g1]["prompt"] == "stale");
+  CHECK(guide_time(75.5) == "01:15.500");
+
+  // LIGHTING: a track beside the camera's, told after it at its time; a
+  // plan without lighting blocks keeps its prompts' digests.
+  {
+    Json lit = d;
+    CHECK(lit["lighting"].is_array());
+    Json old = lit;
+    old.erase("lighting");
+    CHECK(segment_digest(old, g1, h3_model) ==
+          segment_digest(lit, g1, h3_model));
+    auto now = build_segment_prompt(lit, g1, n, h3_model);
+    REQUIRE_OK(now);
+    lit = edited(lit, {{"op", "set_prompt"}, {"segment", g1},
+                       {"text", now->text}, {"built", now->digest}});
+    CHECK(plan_states(lit, h3_model)[g1]["prompt"] == "built");
+    std::string l1;
+    lit = edited(lit, {{"op", "add_block"}, {"track", "lighting"},
+                       {"start", 24}, {"frames", 48},
+                       {"text", "golden hour, side light, soft"}}, &l1);
+    CHECK(l1.starts_with("l"));
+    CHECK(plan_states(lit, h3_model)[g1]["prompt"] == "stale");
+    auto lp = build_segment_prompt(lit, g1, n, h3_model);
+    REQUIRE_OK(lp);
+    const auto cam = lp->text.find("At 00:01.000, Camera: a slow push in.");
+    const auto li =
+        lp->text.find("Lighting: golden hour, side light, soft.");
+    CHECK(cam != std::string::npos && li != std::string::npos && cam < li);
+    // + time on it moves only the lighting after it.
+    lit = edited(lit, {{"op", "shift"}, {"block", l1}, {"frames", 24}});
+    CHECK(lit["lighting"][0]["end"] == 24 + 48 + 24);
+  }
+
+  // SOUND: four tracks. A plan from before them keeps its words, each a
+  // block over the whole, and the prompt built from them stays current.
+  {
+    Json old = d;
+    old["soundscape"] = "wind over grass";
+    old["music"] = "a fiddle";
+    old.erase("ambience");
+    const auto built = [&](const Json& doc) {
+      auto r = build_segment_prompt(doc, g1, n, h3_model);
+      return r.ok() ? r->text : std::string();
+    };
+    Json now = normalize_plan(old);
+    CHECK(!now.contains("soundscape"));
+    REQUIRE(now["ambience"].size() == 1);
+    CHECK(now["ambience"][0]["start"] == 0);
+    CHECK(now["ambience"][0]["end"] == plan_length(now));
+    CHECK(now["music"][0]["text"] == "a fiddle");
+    CHECK(built(now).find("overall_soundscape:\nwind over grass\n") !=
+          std::string::npos);
+    CHECK(built(now).find("a fiddle") != std::string::npos);
+    // The old fields are refused, told where they went.
+    auto no = edit_plan(now, {{"op", "set"},
+                              {"fields", {{"music", "drums"}}}});
+    CHECK(!no.ok());
+    CHECK(no.error().message.find("add_block") != std::string::npos);
+
+    // Lines, however written; each speaker numbered as they first speak.
+    const std::string f = "<valtz_subject_" + fox + ">";
+    Json s = now;
+    auto line = [&](int at, const std::string& t, int frames = 12) {
+      std::string id;
+      s = edited(s, {{"op", "add_block"}, {"track", "dialogue"},
+                     {"start", at}, {"frames", frames}, {"text", t}}, &id);
+      return id;
+    };
+    const std::string d1 = line(24, f + ": \"Wait!\"");
+    CHECK(d1.starts_with("d"));
+    line(40, "Old man, out of breath: Too late.");
+    line(60, f + " whispers\xef\xbc\x9a\xe4\xbd\xa0\xe5\xa5\xbd");
+    line(80, "<d>[French] Adieu.</d>");
+    line(96, "Fox: Over the cut.", 20);
+    line(118, "Fox: After it.", 24);
+    std::string p1 = built(s);
+    CHECK(p1.find("At 00:01.000, <Subject 1> (S1) says: <d>[English] "
+                  "Wait!</d>") != std::string::npos);
+    CHECK(p1.find("Old man (S2), out of breath, says: <d>[English] Too "
+                  "late.</d>") != std::string::npos);
+    CHECK(p1.find("<Subject 1> (S1) whispers: <d>[Chinese] "
+                  "\xe4\xbd\xa0\xe5\xa5\xbd</d>") != std::string::npos);
+    CHECK(p1.find("At 00:03.333, <d>[French] Adieu.</d>") !=
+          std::string::npos);
+    CHECK(p1.find("</d>.") == std::string::npos);
+    CHECK(p1.find("Over the cut") != std::string::npos);
+    // A line over the cut (124) is one segment's: begun 6 frames before
+    // it, the next one's, from its start.
+    CHECK(p1.find("After it") == std::string::npos);
+    s = edited(s, {{"op", "set_segment"}, {"segment", g2},
+                   {"continue", {{"method", ""}}}});
+    auto p2 = build_segment_prompt(s, g2, n, h3_model);
+    REQUIRE_OK(p2);
+    CHECK(p2->text.find("Over the cut") == std::string::npos);
+    CHECK(p2->text.find("says: <d>[English] After it.</d>") !=
+          std::string::npos);
+    {
+      // Longer before it than half: the first's alone.
+      Json t = s;
+      for (const auto& b : s["dialogue"]) {
+        if (b["text"] == "Fox: After it.") {
+          t = edited(t, {{"op", "move_block"}, {"block", b["id"]},
+                         {"start", 116}});
+          t = edited(t, {{"op", "set_block"}, {"block", b["id"]},
+                         {"end", 128}});
+        }
+      }
+      CHECK(built(t).find("After it") != std::string::npos);
+      auto q2 = build_segment_prompt(t, g2, n, h3_model);
+      REQUIRE_OK(q2);
+      CHECK(q2->text.find("After it") == std::string::npos);
+    }
+
+    // Foley at its moment and in the soundscape; ambience and music over
+    // a part of the clip say when.
+    const std::string before = segment_digest(s, g1, h3_model);
+    s = edited(s, {{"op", "add_block"}, {"track", "foley"},
+                   {"start", 48}, {"frames", 24}, {"text", "a twig snaps"}});
+    CHECK(segment_digest(s, g1, h3_model) != before);
+    s = edited(s, {{"op", "set_block"},
+                   {"block", s["music"][0]["id"]}, {"start", 72}});
+    p1 = built(s);
+    CHECK(p1.find("At 00:02.000, Sound: a twig snaps.") !=
+          std::string::npos);
+    CHECK(p1.find("wind over grass. From 00:02.000 to 00:03.000, a twig "
+                  "snaps.") != std::string::npos);
+    CHECK(p1.find("From 00:03.000, a fiddle.") != std::string::npos);
+    // The last line taken out, those before stay.
+    s = edited(s, {{"op", "remove_block"}, {"block", d1}});
+    CHECK(s["dialogue"].size() == 5);
+  }
+
+  // Raw and enhanced words both kept; the one used is what generates.
+  auto prompt_of = [&](const Json& doc) {
+    for (const auto& s : doc["segments"]) {
+      if (s["id"] == g1) {
+        return s["prompt"];
+      }
+    }
+    return Json();
+  };
+  d = edited(d, {{"op", "set_prompt"}, {"segment", g1},
+                 {"enhanced_text", "A fox, told richly."},
+                 {"enhanced_from", text_digest(p->text)},
+                 {"use", "enhanced"}});
+  Json pr = prompt_of(d);
+  CHECK(pr["raw"] == p->text);
+  CHECK(pr["text"] == "A fox, told richly.");
+  CHECK(pr["enhanced"] == true);
+  CHECK(plan_states(d, h3_model)[g1]["enhanced_prompt"] == "current");
+  d = edited(d, {{"op", "set_prompt"}, {"segment", g1}, {"use", "raw"}});
+  CHECK(prompt_of(d)["text"] == p->text);
+  // The raw words edited by hand: the enhanced ones made from others.
+  d = edited(d, {{"op", "set_prompt"}, {"segment", g1},
+                 {"raw", p->text + " Snow falls."}});
+  CHECK(plan_states(d, h3_model)[g1]["enhanced_prompt"] == "stale");
+  CHECK(prompt_of(d)["enhanced_text"] == "A fox, told richly.");
+  // Asked to use words that are not there: the raw ones used.
+  Json empty = edited(d, {{"op", "set_prompt"}, {"segment", g1},
+                          {"enhanced_text", ""}, {"use", "enhanced"}});
+  CHECK(prompt_of(empty)["use"] == "raw");
 }

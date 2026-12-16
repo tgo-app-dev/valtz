@@ -51,7 +51,7 @@ private struct TrainerFilePanel: View {
         VStack(alignment: .leading, spacing: 10) {
             TextField("Name", text: $trainer.name,
                       prompt: Text("its file's name"))
-                .textFieldStyle(.roundedBorder)
+                .capsuleTextField()
                 .font(.body.weight(.semibold))
                 .disabled(trainer.training)
             Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 8,

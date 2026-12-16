@@ -1187,6 +1187,16 @@ TEST(composition, a_scratch_result_is_accepted_with_its_chain)
   REQUIRE_OK(ctl.save_project(b.pid));
   CHECK(saved_ids().contains(copy->str()) && saved_ids().contains(pic->str()));
   CHECK(in_package(*pic) && !in_package(*other));
+  // Still drawn from the working copy after a second save.
+  CHECK(b.p().media_path(*other).ok() &&
+        fs::exists(*b.p().media_path(*other)));
+  // One made after the save, and saved again: still there.
+  auto later = b.png("later.png", 16, 16, {0x20, 0x20, 0x80, 0xff});
+  REQUIRE(later);
+  REQUIRE_OK(ctl.mark_scratch(b.pid, *later, true));
+  REQUIRE_OK(ctl.save_project(b.pid));
+  CHECK(b.p().media_path(*later).ok() &&
+        fs::exists(*b.p().media_path(*later)));
   // Saved out of the tray: the tray is the session's.
   {
     auto doc = project::read_project_file(pkg / "project.cbor");
@@ -1200,7 +1210,7 @@ TEST(composition, a_scratch_result_is_accepted_with_its_chain)
   // Cleared: the one never accepted gone, the accepted kept, out of it.
   auto gone = ctl.clear_scratch_tray(b.pid);
   REQUIRE_OK(gone);
-  CHECK(*gone == 1);
+  CHECK(*gone == 2);
   CHECK(!b.p().asset(*other).ok());
   CHECK(b.p().asset(*copy).ok() && !has(*copy, "tray"));
 }
@@ -1420,6 +1430,19 @@ public:
   // vpipe's minimax-h3-keyframes-with-references/1.
   bool kf_with_refs = false;
   bool keyframes_with_references() const override { return kf_with_refs; }
+  // vpipe's minimax-h3-control-beside-conditions/1.
+  bool ctl_beside = false;
+  bool control_beside_conditions() const override { return ctl_beside; }
+  bool ctl_several = false;
+  bool several_controls() const override { return ctl_several; }
+  // vpipe's minimax-h3-pins/1.
+  bool pins = false;
+  bool pins_pictures() const override { return pins; }
+  // vpipe's minimax-h3-pixel-upscale/1.
+  bool pixel_drafts = false;
+  bool pixel_upscaled_drafts() const override { return pixel_drafts; }
+  bool second_passes() const override { return second_pass; }
+  bool second_pass = false;
   bool
   supports(std::string_view op) const override
   {
@@ -1548,6 +1571,21 @@ public:
     engine::JobEvent ev;
     ev.job = id;
     ev.kind = engine::JobEventKind::Started;
+    it->sink(ev);
+  }
+
+  // A live preview: planar frames, as the TAE's come.
+  void
+  preview(JobId id, engine::TensorPtr t, Json data)
+  {
+    auto it = find(id);
+    engine::JobEvent ev;
+    ev.job = id;
+    ev.kind = engine::JobEventKind::Preview;
+    ev.tensor = std::move(t);
+    ev.data = std::move(data);
+    ev.step = jget(ev.data, "step", 0);
+    ev.steps = jget(ev.data, "steps", 0);
     it->sink(ev);
   }
 
@@ -2125,6 +2163,81 @@ TEST(controller, a_task_refused_once_listed_fails_not_lingers)
   CHECK(engine->held() == 0);
 }
 
+// A running task's live preview, kept until it ends: its state, a frame
+// as a PNG, a clip as a movie -- what an agent or an MCP client fetches.
+TEST(controller, a_running_tasks_preview_is_fetched)
+{
+  auto root = test::temp_dir("ctl-preview");
+  const fs::path krea = root / "models" / "krea" / "Krea-2-Turbo";
+  fs::create_directories(krea);
+  std::ofstream(krea / "model.safetensors") << "w";
+  ControllerConfig cfg;
+  cfg.support_root = root / "support";
+  cfg.model_roots = {root / "models"};
+  cfg.with_engine = false;
+  cfg.extensions = false;
+  HeldEngine* engine = nullptr;
+  cfg.engine_factory = [&engine] {
+    auto e = std::make_unique<HeldEngine>();
+    engine = e.get();
+    return std::unique_ptr<engine::Engine>(std::move(e));
+  };
+  auto made = Controller::create(cfg);
+  REQUIRE_OK(made);
+  Controller& ctl = **made;
+  auto pid = ctl.create_project(root / "P.valtz", "preview");
+  REQUIRE_OK(pid);
+  GenerateImageRequest req;
+  req.project = *pid;
+  req.prompt = "a red fox";
+  req.model = "krea2-turbo";
+  req.width = 64;
+  req.height = 64;
+  auto job = ctl.generate_image(req);
+  REQUIRE_OK(job);
+  // Queued: none yet, said why.
+  auto st = ctl.task_preview(*job);
+  REQUIRE_OK(st);
+  CHECK(jget(*st, "previews", -1) == 0);
+  CHECK(!jget<std::string>(*st, "note", "").empty());
+  CHECK(jget(*st, "asked", false));
+  engine->start(*job);
+  // A clip's frames: [F,C,H,W] u8, 6 frames of 33 x 20 (odd: cut to
+  // even for the movie).
+  const std::int64_t F = 6, C = 3, H = 20, W = 33;
+  std::vector<std::uint8_t> px(static_cast<std::size_t>(F * C * H * W));
+  for (std::size_t i = 0; i < px.size(); ++i) {
+    px[i] = static_cast<std::uint8_t>(i * 7);
+  }
+  engine->preview(*job,
+                  engine::make_owned_tensor(engine::Tensor::DType::U8,
+                                            {F, C, H, W}, px,
+                                            Json::object()),
+                  {{"step", 2}, {"steps", 8}, {"frames", F}, {"fps", 24}});
+  st = ctl.task_preview(*job);
+  REQUIRE_OK(st);
+  CHECK(jget(*st, "previews", 0) == 1);
+  CHECK(jget<std::string>(*st, "kind", "") == "clip");
+  CHECK(jget(*st, "frames", 0) == F);
+  CHECK(jget(*st, "width", 0) == W && jget(*st, "height", 0) == H);
+  CHECK(jget(*st, "step", 0) == 2 && jget(*st, "steps", 0) == 8);
+  // A frame as a PNG, the clip as a movie.
+  auto png = ctl.task_preview(*job, root / "out" / "f.png", 0);
+  REQUIRE_OK(png);
+  CHECK(fs::file_size(root / "out" / "f.png") > 0);
+  auto mov = ctl.task_preview(*job, root / "out" / "c.mp4");
+  REQUIRE_OK(mov);
+  const auto info = media::probe_file(root / "out" / "c.mp4");
+  REQUIRE_OK(info);
+  CHECK(info->frame.width == W - 1 && info->frame.height == H);
+  CHECK(info->frame_count == F);
+  // Ended: none kept.
+  engine->finish(*job, root / "out" / "f.png");
+  st = ctl.task_preview(*job);
+  REQUIRE_OK(st);
+  CHECK(jget(*st, "previews", -1) == 0);
+}
+
 TEST(controller, tasks_queue_and_are_withdrawn_by_undo)
 {
   auto root = test::temp_dir("ctl-tasks");
@@ -2252,6 +2365,69 @@ TEST(controller, tasks_queue_and_are_withdrawn_by_undo)
 // running, takes its never-made asset with it: nothing left in the
 // tray or on the stage to remove by hand. One made in Edit keeps its
 // asset (Assets says it failed); a scratch one made stays.
+// The TRAY through a Save As of an anonymous session, then an accept: what
+// was not accepted stays, drawn from the working copy, until the close.
+TEST(controller, a_scratch_tray_lives_through_save_as)
+{
+  auto root = test::temp_dir("ctl-scratch-saveas");
+  const fs::path krea = root / "models" / "krea" / "Krea-2-Turbo";
+  fs::create_directories(krea);
+  std::ofstream(krea / "model.safetensors") << "w";
+  ControllerConfig cfg;
+  cfg.support_root = root / "support";
+  cfg.model_roots = {root / "models"};
+  cfg.with_engine = false;
+  cfg.extensions = false;
+  HeldEngine* engine = nullptr;
+  cfg.engine_factory = [&engine] {
+    auto e = std::make_unique<HeldEngine>();
+    engine = e.get();
+    return std::unique_ptr<engine::Engine>(std::move(e));
+  };
+  auto made = Controller::create(cfg);
+  REQUIRE_OK(made);
+  Controller& ctl = **made;
+  auto pid = ctl.create_untitled(root / "Anon", "anon");
+  REQUIRE_OK(pid);
+  REQUIRE_OK(ctl.set_ephemeral(*pid, true));
+  auto px = root / "px.png";
+  REQUIRE(write_png(px, 64, 64, {0x20, 0x80, 0xff, 0xff}));
+  auto make = [&](const char* words) -> AssetId {
+    GenerateImageRequest req;
+    req.project = *pid;
+    req.prompt = words;
+    req.model = "krea2-turbo";
+    req.width = 64;
+    req.height = 64;
+    req.scratch = true;
+    auto j = ctl.generate_image(req);
+    if (!j.ok()) {
+      return AssetId{};
+    }
+    engine->start(*j);
+    engine->finish(*j, px);
+    return ctl.jobs().get(*j)->asset;
+  };
+  const AssetId a = make("a red fox");
+  const AssetId b = make("a blue boat");
+  auto has = [&](AssetId id, const char* t) {
+    auto x = ctl.project(*pid)->asset(id);
+    return x.ok() && std::ranges::find(x->tags, t) != x->tags.end();
+  };
+  auto media = [&](AssetId id) {
+    auto m = ctl.project(*pid)->media_path(id);
+    return m.ok() && fs::exists(*m);
+  };
+  REQUIRE_OK(ctl.save_project_as(*pid, root / "Named.valtz"));
+  CHECK(has(a, "scratch") && has(b, "scratch"));
+  CHECK(media(a) && media(b));
+  REQUIRE_OK(ctl.accept_scratch(*pid, a));
+  CHECK(has(a, "tray") && !has(a, "scratch"));
+  CHECK(has(b, "scratch") && has(b, "tray") && media(b));
+  REQUIRE_OK(ctl.save_project(*pid));
+  CHECK(has(b, "scratch") && media(b));
+}
+
 TEST(controller, a_scratch_generation_stopped_or_failed_leaves_nothing)
 {
   auto root = test::temp_dir("ctl-scratch-end");
@@ -2331,6 +2507,18 @@ TEST(controller, a_scratch_generation_stopped_or_failed_leaves_nothing)
   engine->start(*ok);
   engine->finish(*ok, px);
   CHECK(there(asset_of(*ok)));
+  // Saved: not in the file, its media still drawn from the working copy.
+  auto media = [&](AssetId a) {
+    auto m = ctl.project(*pid)->media_path(a);
+    return m.ok() && fs::exists(*m);
+  };
+  CHECK(media(asset_of(*ok)));
+  REQUIRE_OK(ctl.save_project(*pid));
+  CHECK(there(asset_of(*ok)) && media(asset_of(*ok)));
+  REQUIRE_OK(ctl.save_project(*pid));
+  CHECK(there(asset_of(*ok)) && media(asset_of(*ok)));
+  REQUIRE_OK(ctl.save_project_as(*pid, root / "T2.valtz"));
+  CHECK(there(asset_of(*ok)) && media(asset_of(*ok)));
 }
 
 // Downloads run BESIDE the work (DESIGN §3a): while one downloads, a
@@ -4897,6 +5085,84 @@ TEST(controller, a_whole_h3_partition_is_its_parts)
 // download's mark keeps it partial until it finishes; and a folder whose
 // catalog files, or a safetensors index's shards, are not all there is
 // partial whoever fetched it.
+// A download over a model already whole -- asked again, from a source
+// without the repo -- that fails leaves it whole; and an earlier layout
+// (catalog `was`) reads whole under a mark left by such a download
+// (2026-12-14, reported: Qwen4's uncensored GGUF Partial for good).
+TEST(controller, a_failed_download_over_whole_files_leaves_them_whole)
+{
+  auto root = test::temp_dir("ctl-download-stale-mark");
+  const fs::path models = root / "models";
+  auto write = [&](const fs::path& rel) {
+    fs::create_directories((models / rel).parent_path());
+    std::ofstream(models / rel) << "w";
+  };
+  ControllerConfig cfg;
+  cfg.support_root = root / "support";
+  cfg.model_roots = {models};
+  cfg.with_engine = false;
+  cfg.extensions = false;
+  HeldEngine* engine = nullptr;
+  cfg.engine_factory = [&engine] {
+    auto e = std::make_unique<HeldEngine>();
+    engine = e.get();
+    return std::unique_ptr<engine::Engine>(std::move(e));
+  };
+  auto made = Controller::create(cfg);
+  REQUIRE_OK(made);
+  Controller& ctl = **made;
+  const auto& cat = ctl.catalog();
+  auto state = [&](const char* id) {
+    ctl.rescan_models();
+    return ctl.model_store().info(*cat.find(id)).state;
+  };
+  const char* q = "qwen4-35b-a3b-uncensored-gguf";
+  const auto* qe = cat.find(q);
+  REQUIRE(qe != nullptr);
+  REQUIRE(!qe->was.empty());
+  const fs::path dir = qe->hf_path;
+  const fs::path mark = models::ModelStore::download_mark(models, *qe);
+
+  // The earlier single file and its projector: whole.
+  write(dir / qe->was[0].file);
+  for (const auto& b : qe->was[0].beside) {
+    write(dir / b);
+  }
+  CHECK(state(q) == models::InstallState::Installed);
+  // A mark an older Valtz left as its download failed: whole still.
+  std::ofstream(models / mark) << "{}";
+  CHECK(state(q) == models::InstallState::Installed);
+  // ...until the current layout's files come down over it.
+  fs::path second = models / dir / qe->beside[0];
+  second += ".part";
+  std::ofstream(second) << "w";
+  CHECK(state(q) == models::InstallState::Partial);
+  fs::remove(second);
+  fs::remove(models / mark);
+
+  // The current layout whole: a download asked again that fails gives
+  // its mark back; whole all along.
+  write(dir / qe->file);
+  for (const auto& b : qe->beside) {
+    write(dir / b);
+  }
+  CHECK(state(q) == models::InstallState::Installed);
+  auto dl = ctl.download_model(q);
+  REQUIRE_OK(dl);
+  engine->start(*dl);
+  CHECK(fs::exists(models / mark));
+  engine->fail(*dl, "not on ModelScope");
+  CHECK(!fs::exists(models / mark));
+  CHECK(state(q) == models::InstallState::Installed);
+  // A mark left anyway: the named files there -- each renamed from its
+  // `.part` once whole -- installed.
+  std::ofstream(models / mark) << "{}";
+  CHECK(state(q) == models::InstallState::Installed);
+  // One of them not there yet: partial.
+  fs::remove(models / dir / qe->beside[0]);
+  CHECK(state(q) == models::InstallState::Partial);
+}
+
 TEST(controller, a_download_paused_between_shards_stays_partial)
 {
   auto root = test::temp_dir("ctl-download-shards");
@@ -14268,6 +14534,70 @@ TEST(controller, kandinsky_restores_pictures_where_vpipe_has_it)
   CHECK(jget(spec->params, "width", 0) == 96);
 }
 
+// 4x-UltraSharp (vpipe's esrgan-upscale): a picture upscaler where vpipe
+// has its stage, never ahead of another, no arithmetic to set.
+TEST(controller, ultrasharp_restores_pictures_where_vpipe_has_it)
+{
+  auto root = test::temp_dir("ctl-ultrasharp");
+  const fs::path models = root / "models";
+  auto put = [&](const std::string& file) {
+    const fs::path f = models / file;
+    fs::create_directories(f.parent_path());
+    std::ofstream(f) << "w";
+  };
+  put("Kim2091/UltraSharp/4x-UltraSharp.safetensors");
+  ControllerConfig cfg;
+  cfg.support_root = root / "support";
+  cfg.model_roots = {models};
+  cfg.with_engine = false;
+  cfg.extensions = false;
+  HeldEngine* engine = nullptr;
+  cfg.engine_factory = [&engine] {
+    auto e = std::make_unique<HeldEngine>();
+    engine = e.get();
+    return std::unique_ptr<engine::Engine>(std::move(e));
+  };
+  auto made = Controller::create(cfg);
+  REQUIRE_OK(made);
+  REQUIRE(engine != nullptr);
+  Controller& ctl = **made;
+  auto runs = [&] {
+    const Json all = ctl.upscale_settings();
+    for (const auto& k : all["kinds"]) {
+      if (k["kind"] == "image") {
+        return jget<std::string>(k, "runs", "?");
+      }
+    }
+    return std::string("?");
+  };
+  CHECK(runs() == "ultrasharp-4x");
+  {
+    const Json all = ctl.upscale_settings();
+    for (const auto& u : all["upscalers"]) {
+      if (u["id"] == "ultrasharp-4x") {
+        CHECK(u["family"] == "esrgan");
+        for (const auto& o : u["tuning"]["options"]) {
+          CHECK(!jget(o, "available", true));
+        }
+      }
+    }
+  }
+  engine->lacks.insert(std::string(engine::kOpUpscaleEsrgan));
+  CHECK(runs() == "");
+  engine->lacks.clear();
+  // Another here: Auto's, this one when picked.
+  for (const char* f : {"transformer/config.json",
+                        "transformer/diffusion_pytorch_model.safetensors",
+                        "vae/config.json",
+                        "vae/diffusion_pytorch_model.safetensors"}) {
+    put("kandinskylab/Kandinsky-ImageSR-2.0/" + std::string(f));
+  }
+  ctl.rescan_models();
+  CHECK(runs() == "kandinsky-image-sr");
+  REQUIRE_OK(ctl.use_upscaler("image", "ultrasharp-4x"));
+  CHECK(runs() == "ultrasharp-4x");
+}
+
 TEST(controller, a_video_upscaler_is_auto_or_picked)
 {
   auto root = test::temp_dir("ctl-upscaler-pick");
@@ -14566,6 +14896,20 @@ TEST(controller, a_layers_clip_is_interpolated_to_its_timelines_rate)
   st = ctl.interpolate_settings();
   CHECK(st["chosen"] == "rife-4.25");
   CHECK(st["runs"] == "rife-4.26");  // 4.25 not downloaded: Auto's
+
+  // The row of a model whose license asks for its makers' link has it
+  // (ACE Music's), said whose; the others' theirs.
+  int ace = 0;
+  const Json tree = ctl.capability_tree();
+  for (const auto& f : tree["families"]) {
+    for (const auto& m : f["members"]) {
+      const bool is = f["id"] == "ace-music";
+      ace += is;
+      CHECK((jget<std::string>(m, "url", "") == "https://acemusic.ai") == is);
+      CHECK(jget<std::string>(m, "site", "") == (is ? "ACE Music" : ""));
+    }
+  }
+  CHECK(ace == 1);
 
   // A RIFE's download: its makers' URL, checked, into its folder.
   REQUIRE_OK(ctl.download_model("rife-4.25"));
@@ -14914,7 +15258,9 @@ TEST(controller, a_clip_follows_a_control_clip)
                       in.info.type == media::MediaType::Video);
   }
   CHECK(drawn);
-  // Words alone: no picture to open on, no reference beside it.
+  CHECK(!jget(s->params, "control_beside", false));
+  // An engine that runs it from words alone: no picture to open on, no
+  // reference beside it.
   GenerateVideoRequest opens = req;
   opens.first = *pic;
   auto o = ctl.generate_video(opens);
@@ -14922,16 +15268,276 @@ TEST(controller, a_clip_follows_a_control_clip)
   GenerateVideoRequest refs = req;
   refs.references = {*pic};
   CHECK(!ctl.generate_video(refs).ok());
+  // One that lays it beside them (vpipe's
+  // minimax-h3-control-beside-conditions/1): opening on the picture, the
+  // control too, recorded as beside.
+  engine->ctl_beside = true;
+  REQUIRE_OK(ctl.generate_video(opens));
+  REQUIRE(eventually([&] {
+    return engine->held_of(engine::kOpGenerateVideo).size() == 2;
+  }, 10));
+  const auto* b =
+      engine->spec(engine->held_of(engine::kOpGenerateVideo).back());
+  REQUIRE(b != nullptr);
+  CHECK(jget(b->params, "control_beside", false));
+  bool both_in = false, opened = false;
+  for (const auto& in : b->inputs) {
+    both_in = both_in || in.role == "control";
+    opened = opened || in.role == "first";
+  }
+  CHECK(both_in && opened);
+  engine->ctl_beside = false;
+  // INPAINTED: a mask drawn over the clip (a timeline of it, a markup
+  // over its length) names the clip it masks; the two go in, the mask
+  // drawn as a movie.
+  auto mask = ctl.make_inpaint_mask(*pid, *pose);
+  REQUIRE_OK(mask);
+  {
+    auto ma = ctl.project(*pid)->asset(mask->first);
+    REQUIRE_OK(ma);
+    CHECK(ma->layers.size() == 2);
+    CHECK(ma->layers[0].source == *pose);
+  }
+  // White over its left half: made again there.
+  REQUIRE_OK(ctl.set_markup_objects(
+      *pid, mask->first, mask->second,
+      Json::array({{{"kind", "rect"}, {"x0", 0}, {"y0", 0}, {"x1", 16},
+                    {"y1", 32}, {"width", 1.0},
+                    {"stroke", {1.0, 1.0, 1.0, 1.0}},
+                    {"fill", {1.0, 1.0, 1.0, 1.0}}}})));
+  GenerateVideoRequest paint;
+  paint.project = *pid;
+  paint.prompt = "A woman dances on a sunlit beach in a red dress.";
+  paint.width = 640;
+  paint.height = 352;
+  paint.frames = 48;
+  paint.inpaint_mask = mask->first;
+  REQUIRE_OK(ctl.generate_video(paint));
+  REQUIRE(eventually([&] {
+    return engine->held_of(engine::kOpGenerateVideo).size() == 3;
+  }, 10));
+  const auto* ip =
+      engine->spec(engine->held_of(engine::kOpGenerateVideo).back());
+  REQUIRE(ip != nullptr);
+  CHECK(ip->model.id == "minimax-h3-fl2va");
+  CHECK(jget<std::string>(ip->params, "controlnet", "") ==
+        "minimax-h3-controlnet-union-2");
+  bool kept = false, masked = false, followed = false;
+  for (const auto& in : ip->inputs) {
+    kept = kept || in.role == "inpaint";
+    masked = masked || (in.role == "mask" &&
+                        in.info.type == media::MediaType::Video);
+    followed = followed || in.role == "control";
+  }
+  CHECK(kept && masked && !followed);
+  // The mask as drawn for the model: its markup alone, white on black --
+  // the pose under it left out.
+  for (const auto& in : ip->inputs) {
+    if (in.role != "mask") {
+      continue;
+    }
+    const fs::path f = root / "mask-frame.png";
+    REQUIRE_OK(media::write_movie_frame(in.path, 0.5, f));
+    CHECK(pixel_at(f, 4, 16)[0] > 240);
+    CHECK(pixel_at(f, 28, 16)[0] < 16);
+  }
+  // A clip named without a mask; a picture mask naming no clip; a 2K
+  // refine asked for: each refused by name.
+  GenerateVideoRequest bare_clip = paint;
+  bare_clip.inpaint_mask.reset();
+  bare_clip.inpaint = *pose;
+  auto bc = ctl.generate_video(bare_clip);
+  CHECK(!bc.ok() && bc.error().key == msg::kInpaintNeedsMask.key);
+  GenerateVideoRequest lone = paint;
+  lone.inpaint_mask = *pic;
+  auto lo = ctl.generate_video(lone);
+  CHECK(!lo.ok() && lo.error().key == msg::kInpaintNeedsClip.key);
+  GenerateVideoRequest twice = paint;
+  twice.regenerate = true;
+  auto tw = ctl.generate_video(twice);
+  CHECK(!tw.ok() && tw.error().key == msg::kInpaintOnePass.key);
   // A picture is no control.
   GenerateVideoRequest still = req;
   still.control = *pic;
   auto st = ctl.generate_video(still);
   CHECK(!st.ok() && st.error().key == msg::kControlNeedsClip.key);
-  // Ref2VA has none.
+  // REF2VA follows one too, beside its references (as ComfyUI's
+  // workflows run it), and SEVERAL controls -- a depth and a pose --
+  // where vpipe runs them together (minimax-h3-several-controls/1): a
+  // strength each, else Custom's shared between them.
+  engine->ctl_beside = true;
   GenerateVideoRequest r2 = req;
   r2.model = "minimax-h3-ref2va";
-  auto r = ctl.generate_video(r2);
-  CHECK(!r.ok() && r.error().key == msg::kControlNotForModel.key);
+  r2.preference = "quality";
+  r2.references = {*pic};
+  r2.more_controls = {*pose};
+  auto one = ctl.generate_video(r2);
+  CHECK(!one.ok() && one.error().key == msg::kSeveralControls.key);
+  engine->ctl_several = true;
+  r2.control_strengths = {0.3};
+  auto count = ctl.generate_video(r2);
+  CHECK(!count.ok() && count.error().key == msg::kControlStrengths.key);
+  r2.control_strengths.clear();
+  GenerateVideoRequest only_more = r2;
+  only_more.control.reset();
+  CHECK(!ctl.generate_video(only_more).ok());
+  REQUIRE_OK(ctl.generate_video(r2));
+  REQUIRE(eventually([&] {
+    return engine->held_of(engine::kOpGenerateVideo).size() == 4;
+  }, 10));
+  const auto* rs =
+      engine->spec(engine->held_of(engine::kOpGenerateVideo).back());
+  REQUIRE(rs != nullptr);
+  CHECK(rs->model.id == "minimax-h3-ref2va");
+  CHECK(rs->model.controlnet == cn);
+  CHECK(jget(rs->params, "control_beside", false));
+  int controls = 0;
+  bool referenced = false;
+  for (const auto& in : rs->inputs) {
+    controls += in.role == "control";
+    referenced = referenced || in.role == "reference";
+  }
+  CHECK(controls == 2 && referenced);
+  const Json shared = jget(rs->params, "controlnet_scales", Json());
+  CHECK(shared.size() == 2 && std::abs(shared[0].get<double>() - 0.5) <
+                                  1e-9);
+  r2.control_strengths = {0.3, 0.7};
+  REQUIRE_OK(ctl.generate_video(r2));
+  REQUIRE(eventually([&] {
+    return engine->held_of(engine::kOpGenerateVideo).size() == 5;
+  }, 10));
+  const auto* rt =
+      engine->spec(engine->held_of(engine::kOpGenerateVideo).back());
+  REQUIRE(rt != nullptr);
+  const Json given = jget(rt->params, "controlnet_scales", Json());
+  CHECK(given.size() == 2 && std::abs(given[1].get<double>() - 0.7) < 1e-9);
+  engine->ctl_beside = false;
+  engine->ctl_several = false;
+}
+
+// PICTURES PINNED at frames (GenerateVideoRequest::pins) on Ref2VA and
+// FL2VA: each an input "pin" beside the references, its frame in the clip
+// as made and its steps the recipe's; refused by name where the engine or
+// the model does not, outside the clip, twice at a frame, for no picture.
+// A sound is HELD as the soundtrack on either, where the engine does.
+TEST(controller, a_clip_is_held_to_pictures_at_its_frames)
+{
+  auto root = test::temp_dir("pins");
+  for (const char* f : {H3_WHOLE_FILES("FL2VA"), H3_WHOLE_FILES("Ref2VA")}) {
+    const fs::path file = root / "models" / f;
+    fs::create_directories(file.parent_path());
+    std::ofstream(file) << "w";
+  }
+  ControllerConfig cfg;
+  cfg.support_root = root / "support";
+  cfg.model_roots = {root / "models"};
+  cfg.with_engine = false;
+  cfg.extensions = false;
+  HeldEngine* engine = nullptr;
+  cfg.engine_factory = [&engine] {
+    auto e = std::make_unique<HeldEngine>();
+    engine = e.get();
+    return std::unique_ptr<engine::Engine>(std::move(e));
+  };
+  auto made = Controller::create(cfg);
+  REQUIRE_OK(made);
+  REQUIRE(engine != nullptr);
+  Controller& ctl = **made;
+  auto pid = ctl.create_project(root / "P.valtz", "pins");
+  REQUIRE_OK(pid);
+  REQUIRE(write_png(root / "a.png", 32, 32, {0xff, 0, 0, 0xff}));
+  REQUIRE(write_png(root / "b.png", 32, 32, {0, 0xff, 0, 0xff}));
+  auto a = import_and_wait(ctl, *pid, root / "a.png");
+  auto b = import_and_wait(ctl, *pid, root / "b.png");
+  REQUIRE(a && b);
+  std::size_t asked = 0;
+  auto latest = [&]() -> const engine::JobSpec* {
+    ++asked;
+    if (!eventually([&] {
+          return engine->held_of(engine::kOpGenerateVideo).size() == asked;
+        }, 10)) {
+      return nullptr;
+    }
+    return engine->spec(engine->held_of(engine::kOpGenerateVideo).back());
+  };
+  auto said = [&](const GenerateVideoRequest& r) {
+    auto j = ctl.generate_video(r);
+    return j.ok() ? std::string() : std::string(j.error().key);
+  };
+
+  GenerateVideoRequest req;
+  req.project = *pid;
+  req.prompt = "<Picture 1> dances on a beach.";
+  req.model = "minimax-h3-ref2va";
+  req.preference = "quality";
+  req.references = {*a};
+  req.width = 640;
+  req.height = 352;
+  req.frames = 73;
+  req.pins = {{*a, 12, 4}, {*b, -1, 0}};
+  // An engine that pins none.
+  CHECK(said(req) == msg::kPinsNeedEngine.key);
+  engine->pins = true;
+  REQUIRE_OK(ctl.generate_video(req));
+  const auto* s = latest();
+  REQUIRE(s != nullptr);
+  CHECK(s->model.id == "minimax-h3-ref2va");
+  const Json pins = jget(s->params, "pins", Json::array());
+  REQUIRE(pins.size() == 2);
+  CHECK(jget(pins[0], "frame", 0) == 12 && jget(pins[0], "steps", 0) == 4);
+  CHECK(jget(pins[1], "frame", 0) == 72 && jget(pins[1], "steps", 9) == 0);
+  std::vector<fs::path> held;
+  bool read_too = false;
+  for (const auto& in : s->inputs) {
+    if (in.role == "pin") {
+      held.push_back(in.path);
+    }
+  }
+  REQUIRE(held.size() == 2);
+  CHECK(held[0] != held[1]);
+  for (const auto& in : s->inputs) {
+    read_too = read_too || (in.role != "pin" && in.path == held[0]);
+  }
+  CHECK(read_too);
+  // FL2VA, from words alone.
+  GenerateVideoRequest fl = req;
+  fl.model = "minimax-h3-fl2va";
+  fl.prompt = "A dancer on a beach.";
+  fl.references.clear();
+  REQUIRE_OK(ctl.generate_video(fl));
+  s = latest();
+  REQUIRE(s != nullptr);
+  CHECK(s->model.id == "minimax-h3-fl2va");
+  CHECK(jget(s->params, "pins", Json::array()).size() == 2);
+  // Refused by name.
+  GenerateVideoRequest bad = req;
+  bad.pins = {{*a, 73, 0}};
+  CHECK(said(bad) == msg::kPinOutside.key);
+  bad.pins = {{*a, 72, 0}, {*b, -1, 0}};
+  CHECK(said(bad) == msg::kPinTwice.key);
+  bad.pins.clear();
+  for (int i = 0; i < 9; ++i) {
+    bad.pins.push_back({*a, i * 8, 0});
+  }
+  CHECK(said(bad) == msg::kPinsTooMany.key);
+  auto words = ctl.new_prompt(*pid);
+  REQUIRE_OK(words);
+  bad.pins = {{*words, 3, 0}};
+  CHECK(said(bad) == msg::kPinNeedsPicture.key);
+  // A sound held as its soundtrack, beside Ref2VA's references: its own
+  // rows, so no "beside" asked of vpipe. An engine without it refuses.
+  REQUIRE(write_tone(root / "song.wav", 4, 440, 0.5));
+  auto song = import_and_wait(ctl, *pid, root / "song.wav");
+  REQUIRE(song);
+  GenerateVideoRequest sung = req;
+  sung.pins.clear();
+  sung.audio_guide = *song;
+  REQUIRE_OK(ctl.generate_video(sung));
+  s = latest();
+  REQUIRE(s != nullptr);
+  CHECK(jget(s->params, "audio_held", false));
+  engine->pins = false;
+  CHECK(said(sung) == msg::kPinsNeedEngine.key);
 }
 
 TEST(controller, a_clip_opens_and_ends_on_pictures)
@@ -15417,6 +16023,10 @@ struct RegenBench {
       // Pika H3 Flex's FL2VA adapter, its manifest beside it.
       install("Pika-Labs/Pika-H3-Flex/fl2va/adapter.safetensors");
       install("Pika-Labs/Pika-H3-Flex/fl2va/manifest.json");
+      // ...and AnyFlow 2.0's FL2VA adapter, its inference.yml beside it.
+      install("dc-ai/AnyFlow2-LoRA-Collections/H3-T2VA-33B/"
+              "AnyFlow2-H3-T2VA-33B-4step.pt");
+      install("dc-ai/AnyFlow2-LoRA-Collections/H3-T2VA-33B/inference.yml");
     }
     if (edit) {
       // Qwen-Image 2.1 and its Fast's Turbo LoRA: what cleans a guide.
@@ -15851,6 +16461,101 @@ TEST(controller, a_clip_runs_pika_h3_flex)
   CHECK(jget(s->params, "steps", 0) == 8);
 }
 
+// AnyFlow 2.0: offered once its adapter is here; on, the adapter in the
+// first slot at 1.0, its four steps at 12 / 3 -- vpipe reads its grid and
+// folds its curvature heads beside the file.
+TEST(controller, a_clip_runs_anyflow2)
+{
+  RegenBench b("anyflow2", false, true);
+  REQUIRE(b.ctl && b.engine);
+  auto opts = b.ctl->tuning("minimax-h3-fl2va", "balanced", false,
+                            Json::object());
+  REQUIRE_OK(opts);
+  bool offered = false;
+  for (const auto& o : (*opts)["options"]) {
+    if (o["key"] == "anyflow2") {
+      offered = jget(o, "available", false);
+    }
+  }
+  CHECK(offered);
+  // Ref2VA's is not here: offered off.
+  opts = b.ctl->tuning("minimax-h3-ref2va", "balanced", false,
+                       Json::object());
+  REQUIRE_OK(opts);
+  for (const auto& o : (*opts)["options"]) {
+    if (o["key"] == "anyflow2") {
+      CHECK(!jget(o, "available", true));
+    }
+  }
+  GenerateVideoRequest req;
+  req.project = b.pid;
+  req.model = "minimax-h3-fl2va";
+  req.prompt = "A fox trotting through snow at dawn.";
+  req.width = 832;
+  req.height = 480;
+  req.frames = 39;
+  req.tuning = {{"anyflow2", true}};
+  REQUIRE_OK(b.ctl->generate_video(req));
+  const engine::JobSpec* s = b.job(engine::kOpGenerateVideo, 1);
+  REQUIRE(s != nullptr);
+  CHECK(jget<std::string>(s->params, "lora", "") == "minimax-h3-anyflow2");
+  CHECK(jget(s->params, "lora_scale", 0.0) == 1.0);
+  CHECK(jget(s->params, "steps", 0) == 4);
+  CHECK(jget(s->params["tuning"], "anyflow2", false));
+  CHECK(jget(s->params["tuning"], "video_shift", 0) == 12);
+  CHECK(!jget(s->params["tuning"], "motion_cache", false));
+  CHECK(s->model.lora.filename() == "AnyFlow2-H3-T2VA-33B-4step.pt");
+  CHECK(!s->params.contains("lora2_file"));
+}
+
+// The Tune panel's badge: each few-step method lists what it runs on --
+// AnyFlow 2.0 its adapter (here for FL2VA, not for Ref2VA), pi-H3 its
+// pruned DiTs (one of them) and an adapter a mode, DWD UltraFrame its
+// adapter, DiTs and upscaler -- each with its download state.
+TEST(controller, a_methods_parts_are_listed_with_their_state)
+{
+  RegenBench b("anyflow2", false, true);
+  REQUIRE(b.ctl);
+  auto parts = [&](const char* model, const char* key) -> Json {
+    auto opts = b.ctl->tuning(model, "balanced", false, Json::object());
+    if (!opts) {
+      return Json::array();
+    }
+    for (const auto& o : (*opts)["options"]) {
+      if (o["key"] == key) {
+        return jget(o, "parts", Json::array());
+      }
+    }
+    return Json::array();
+  };
+  const Json af = parts("minimax-h3-fl2va", "anyflow2");
+  REQUIRE(af.size() == 1);
+  CHECK(af[0]["id"] == "minimax-h3-anyflow2");
+  CHECK(af[0]["state"] == "here");
+  CHECK(af[0]["role"] == "needs");
+  const Json ar = parts("minimax-h3-ref2va", "anyflow2");
+  REQUIRE(ar.size() == 1);
+  CHECK(ar[0]["state"] == "to_download");
+  const Json pi = parts("minimax-h3-fl2va", "pi_h3");
+  int one_of = 0;
+  std::set<std::string> modes;
+  for (const auto& p : pi) {
+    one_of += p["role"] == "one_of";
+    if (p["role"] == "mode") {
+      modes.insert(jget<std::string>(p, "mode", ""));
+    }
+    CHECK(p["state"] == "to_download");
+  }
+  CHECK(one_of == 2);
+  const std::set<std::string> want{"2", "2-dwd", "4", "4-dwd"};
+  CHECK(modes == want);
+  const Json uf = parts("minimax-h3-ref2va", "ultraframe");
+  CHECK(uf.size() == 4);
+  CHECK(parts("minimax-h3-fl2va", "hyperflow_flash").size() == 1);
+  CHECK(parts("minimax-h3-fl2va", "taomate").size() == 1);
+  CHECK(parts("minimax-h3-fl2va", "sol_attn").empty());
+}
+
 // DWD UltraFrame (Ref2VA's, vpipe 483e1b2a): offered once its adapter,
 // the pruned Ref2VA DiT and its upscaler are here; on, the adapter in the
 // first slot at 1.0 over the pruned DiT, the mode's steps, its upscaler
@@ -15909,13 +16614,104 @@ TEST(controller, a_clip_runs_ultraframe_in_two_stages)
   CHECK(!s->params.contains("draft"));
   CHECK(!jget(s->params, "keep_latents", false));
   CHECK(jget(s->params, "width", 0) == 1920);
+  CHECK(jget<std::string>(s->params, "ultraframe_upscaler", "") ==
+        "minimax-h3-lms-upscaler");
+  CHECK(!s->params.contains("ultraframe_upscale_tuning"));
+  // Its draft enlarged by a PIXEL upscaler: refused on an engine without
+  // it, then while it is not here -- never quietly the latent's.
+  req.tuning["ultraframe_upscaler"] = "relayvsr";
+  CHECK(!b.ctl->generate_video(req).ok());
+  b.engine->pixel_drafts = true;
+  CHECK(!b.ctl->generate_video(req).ok());
+  for (const char* f : {"kopper/RelayVSR/wan.safetensors",
+                        "kopper/RelayVSR/flash.safetensors"}) {
+    const fs::path file = b.root / "models" / f;
+    fs::create_directories(file.parent_path());
+    std::ofstream(file) << "w";
+  }
+  b.ctl->rescan_models();
+  // RelayVSR's arithmetic is Settings › Upscaling's.
+  REQUIRE_OK(b.ctl->set_upscale_tuning("relayvsr", {{"window", 12}}));
+  REQUIRE_OK(b.ctl->generate_video(req));
+  s = b.job(engine::kOpGenerateVideo, 2);
+  REQUIRE(s != nullptr);
+  CHECK(jget<std::string>(s->params, "ultraframe_upscaler", "") ==
+        "relayvsr");
+  CHECK(s->model.latent_upscaler.filename() == "RelayVSR");
+  CHECK(jget(s->params["tuning"], "ultraframe_noise", 0.0) == 0.727);
+  CHECK(jget(jget(s->params, "ultraframe_upscale_tuning", Json::object()),
+             "window", 0) == 12);
   // Off, the same clip past 768P is drafted and regenerated as any.
   req.tuning = Json::object();
   req.keep_latents = false;
   REQUIRE_OK(b.ctl->generate_video(req));
-  s = b.job(engine::kOpGenerateVideo, 2);
+  s = b.job(engine::kOpGenerateVideo, 3);
   REQUIRE(s != nullptr);
   CHECK(!jget<std::string>(s->params, "regenerate", "").empty());
+}
+
+// TWO PASSES on the model's own DiT (Custom's `two_pass`): offered on an
+// engine that carries one, with something here to enlarge the draft; its
+// upscaler recorded and resolved, each LoRA's pass its slot's, no refiner
+// after it; not for a clip continued or following a control clip.
+TEST(controller, a_clip_is_made_in_two_passes)
+{
+  RegenBench b("two-pass", true, false, true);
+  REQUIRE(b.ctl && b.engine);
+  const auto why = [&](const char* model) {
+    auto opts = b.ctl->tuning(model, "balanced", false, Json::object());
+    for (const auto& o : (*opts)["options"]) {
+      if (o["key"] == "two_pass") return jget<std::string>(o, "why", "");
+    }
+    return std::string("-");
+  };
+  CHECK(why("minimax-h3-fl2va") == "needs-engine");
+  const fs::path lora = b.root / "film.safetensors";
+  const fs::path turbo = b.root / "turbo.safetensors";
+  std::ofstream(lora) << "w";
+  std::ofstream(turbo) << "w";
+  GenerateVideoRequest req;
+  req.project = b.pid;
+  req.model = "minimax-h3-ref2va";
+  req.prompt = "A boy reads on a rooftop.";
+  req.width = 1920;
+  req.height = 1088;
+  req.frames = 39;
+  req.keep_latents = true;
+  req.tuning = {{"two_pass", true}, {"two_pass_upscaler", "latent"},
+                {"two_pass_sigmas", "0.636, 0.498, 0.1579, 0"},
+                {"turbo", false},
+                {"loras", Json::array({{{"path", lora.string()},
+                                        {"scale", 0.6}, {"on", true}},
+                                       {{"path", turbo.string()},
+                                        {"scale", 0.5}, {"on", true},
+                                        {"pass", 2}}})}};
+  CHECK(!b.ctl->generate_video(req).ok());  // an older engine
+  b.engine->second_pass = true;
+  CHECK(why("minimax-h3-fl2va").empty());
+  REQUIRE_OK(b.ctl->generate_video(req));
+  const engine::JobSpec* s = b.job(engine::kOpGenerateVideo, 1);
+  REQUIRE(s != nullptr);
+  CHECK(jget<std::string>(s->params, "two_pass_upscaler", "") ==
+        "open-h3-latent-upscaler");
+  CHECK(!s->model.latent_upscaler.empty());
+  CHECK(!s->params.contains("lora_pass"));
+  CHECK(jget(s->params, "lora2_pass", 0) == 2);
+  CHECK(jget(s->params["tuning"], "two_pass_steps", 0) == 3);
+  CHECK(jget<std::string>(s->params["tuning"], "two_pass_sigmas", "") ==
+        "0.636,0.498,0.1579,0");
+  // A refine of its own: no refiner past 768P, and no latents there.
+  CHECK(jget<std::string>(s->params, "regenerate", "").empty());
+  CHECK(!jget(s->params, "keep_latents", false));
+  req.width = 1344;
+  req.height = 768;
+  REQUIRE_OK(b.ctl->generate_video(req));
+  s = b.job(engine::kOpGenerateVideo, 2);
+  REQUIRE(s != nullptr);
+  CHECK(jget(s->params, "keep_latents", false));
+  // An upscaler not here is refused, never another in its place.
+  req.tuning["two_pass_upscaler"] = "ultrasharp";
+  CHECK(!b.ctl->generate_video(req).ok());
 }
 
 // pi-H3 (vpipe 7b863a88): Custom's switch puts the adapter chosen -- 4
@@ -16637,6 +17433,62 @@ TEST(controller, a_clips_latents_are_kept_and_carried)
   auto nothing = b.ctl->generate_video(cont);
   REQUIRE(!nothing.ok());
   CHECK(nothing.error().key == "core.continue_through_not_for_model");
+
+  // An Atlas GENERATE NODE (DESIGN §10a Atlas) asks the same: its row's
+  // clip continued through its end from its kept latents, its own kept,
+  // one pass -- set as the node's; the clip read once, as continued.
+  auto words = b.ctl->capture_prompt(b.pid, "The red field goes on.", {},
+                                     {}, std::nullopt, "");
+  REQUIRE_OK(words);
+  auto op = [&](Json q) { return b.ctl->generate_node_op(b.pid, q); };
+  auto added = op({{"action", "add"}, {"target", "video"},
+                   {"assets", {words->str(), clip.str()}}});
+  REQUIRE_OK(added);
+  const std::string nid = (*added)["node"]["id"].get<std::string>();
+  CHECK(!op({{"action", "set"}, {"node", nid},
+             {"settings", {{"extra", {{"colour", true}}}}}}).ok());
+  auto picture = op({{"action", "set"}, {"node", nid},
+                     {"settings", {{"extra", {{"continue_from",
+                                               red->str()}}}}}});
+  REQUIRE(!picture.ok());
+  CHECK(picture.error().key == msg::kContinueNeedsClip.key);
+  auto set = op({{"action", "set"}, {"node", nid},
+                 {"settings", {{"model", "minimax-h3-fl2va"},
+                               {"width", 64}, {"height", 32},
+                               {"seconds", 1.0},
+                               {"extra", {{"continue_from", clip.str()},
+                                          {"continue_latents", true},
+                                          {"keep_latents", true},
+                                          {"regenerate", false},
+                                          {"tail_seconds", 0}}}}}});
+  REQUIRE_OK(set);
+  const Json nx = (*set)["node"]["extra"];
+  CHECK(nx["continue_from"] == clip.str());
+  CHECK(nx["regenerate"] == false);
+  CHECK(!nx.contains("tail_seconds"));
+  auto ran = op({{"action", "start"}, {"node", nid}});
+  REQUIRE_OK(ran);
+  const auto nj = JobId::parse((*ran)["job"].get<std::string>());
+  REQUIRE(nj);
+  s = b.engine->spec(*nj);
+  REQUIRE(s != nullptr);
+  CHECK(s->model.id == "minimax-h3-fl2va");
+  CHECK(jget(s->params, "keep_latents", false));
+  CHECK(s->params["continue_guide"] ==
+        Json({{"frames", 22}, {"latents", 7}}));
+  CHECK(role(s, "continue_latent") == 1);
+  CHECK(role(s, "reference") == 0);
+  // Duplicated and let go of: not continued, not kept.
+  auto dup = op({{"action", "duplicate"}, {"node", nid}});
+  REQUIRE_OK(dup);
+  const std::string did = (*dup)["node"]["id"].get<std::string>();
+  auto off = op({{"action", "set"}, {"node", did},
+                 {"settings", {{"extra", {{"continue_from", ""},
+                                          {"continue_latents", false},
+                                          {"keep_latents", false},
+                                          {"regenerate", nullptr}}}}}});
+  REQUIRE_OK(off);
+  CHECK((*off)["node"]["extra"] == Json::object());
 }
 
 // A continuation through a clip's end with its GUIDE CLEANED (DESIGN
@@ -17931,7 +18783,9 @@ TEST(agent, a_long_conversation_is_compacted_and_goes_on)
   auto pid = ctl.create_project(root / "C.valtz", "compact");
   REQUIRE_OK(pid);
 
-  const std::string long_words(6000, 'w');
+  // Together well past a tenth of the context, whose size is the guide's
+  // and the tools': less is not worth compacting.
+  const std::string long_words(12000, 'w');
   auto text = [&](int page, const std::string& t) {
     return call("add_text", {{"page", page}, {"text", t}, {"x", 10},
                              {"y", 10}, {"width", 300}, {"height", 160},
@@ -20038,6 +20892,93 @@ TEST(agent, the_enhancer_writes_and_the_agent_reads_it)
 // apply_enhancement as the helper's is, back in the tool's fields; each
 // model's skill a resource and prompt_skill's; Valtz Server set to the
 // helper, the helper writes it.
+// A CLIP the enhancer reads is shown as Summarize Video reads one: the
+// part the video model reads (the clip's length, or all of it kept
+// whole; a continued clip's tail), sampled at the Video Summary's rate,
+// each frame told by its time -- one frame of it was not enough.
+TEST(controller, an_enhancer_watches_a_clip_reference_sampled)
+{
+  auto root = test::temp_dir("enhance-clip");
+  ControllerConfig cfg;
+  cfg.support_root = root / "support";
+  cfg.model_roots = {root / "models"};
+  cfg.with_engine = false;
+  cfg.extensions = false;
+  auto made = Controller::create(cfg);
+  REQUIRE_OK(made);
+  Controller& ctl = **made;
+  auto pid = ctl.create_project(root / "E.valtz", "enhance");
+  REQUIRE_OK(pid);
+  REQUIRE(write_png(root / "red.png", 64, 36, {0xff, 0, 0, 0xff}));
+  auto red = import_and_wait(ctl, *pid, root / "red.png");
+  REQUIRE(red);
+  // A ten-second clip, imported as a movie.
+  auto shot = ctl.create_composition(*pid, project::AssetClass::Composition,
+                                     {64, 36}, {24, 1}, "shot");
+  REQUIRE_OK(shot);
+  auto in_shot = ctl.instantiate(*pid, *red, *shot);
+  REQUIRE_OK(in_shot);
+  project::LayerTime ten;
+  ten.duration = 240;
+  REQUIRE_OK(ctl.set_layer_time(*pid, *shot, in_shot->second, ten));
+  auto movie = ctl.rendered(*pid, *shot);
+  REQUIRE_OK(movie);
+  fs::copy_file(*movie, root / "shot.mov");
+  auto clip = import_and_wait(ctl, *pid, root / "shot.mov");
+  REQUIRE(clip);
+
+  EnhancePromptRequest req;
+  req.prompt = "<Video 1> again";
+  req.target = "video";
+  req.model = "minimax-h3-ref2va";
+  req.project = *pid;
+  req.references = {*clip};
+  req.frames = 124;
+  req.fps = 24;
+  auto line_of = [](const std::string& task) {
+    const auto at = task.find("<Video 1>: a clip");
+    return at == std::string::npos
+               ? std::string()
+               : task.substr(at, task.find('\n', at) - at);
+  };
+  // Cut to the clip's length (124 / 24 s): its first 5.17 s, a frame
+  // every 0.125 s (Auto, a clip that short) -- 42 of them.
+  auto cut = ctl.enhance_brief(req);
+  REQUIRE_OK(cut);
+  const std::string l1 = line_of(cut->task);
+  CHECK(l1.find("its first 5.17 s") != std::string::npos);
+  CHECK(l1.find("images 1-42 shown above") != std::string::npos);
+  CHECK(l1.find("one every 0.125 s, from 0.00 s (image 1) to 5.12 s "
+                "(image 42)") != std::string::npos);
+  CHECK(cut->pictures.size() == 42);
+  for (const auto& f : cut->pictures) {
+    CHECK(fs::exists(f));
+    CHECK(f.extension() == ".jpg");
+  }
+  // Kept whole: all ten seconds, its rate thinned within the helper's
+  // context where Auto's would not fit, the last frame near its end.
+  req.whole = {*clip};
+  auto whole = ctl.enhance_brief(req);
+  REQUIRE_OK(whole);
+  const std::string l2 = line_of(whole->task);
+  CHECK(l2.find("all of it") != std::string::npos);
+  CHECK(whole->pictures.size() >= 8);
+  CHECK(whole->pictures.size() <= 80);
+  CHECK(l2.find(std::format("(image {})", whole->pictures.size())) !=
+        std::string::npos);
+  // Continued: the tail read, sampled, then its last frame.
+  req.whole.clear();
+  req.continue_from = *clip;
+  auto cont = ctl.enhance_brief(req);
+  REQUIRE_OK(cont);
+  const std::string l3 = line_of(cont->task);
+  CHECK(l3.find("the part read: images 1-") != std::string::npos);
+  CHECK(l3.find(std::format("its LAST frame, where the target video "
+                            "begins: image {}",
+                            cont->pictures.size())) != std::string::npos);
+  CHECK(cont->pictures.size() > 2);
+}
+
 TEST(agent, a_client_writes_the_prompt_by_the_models_skill)
 {
   auto root = test::temp_dir("agent-brief");
@@ -20437,6 +21378,7 @@ TEST(agent, a_guide_is_extracted_for_a_shot_to_follow)
       {call("generate_video", {{"description", "A robot dances"},
                                {"seconds", 1},
                                {"control", clip->str()}})},
+      {call("make_inpaint_mask", {{"clip", clip->str()}})},
       {call("wait_for_generations", Json::object())}};
   AgentRequest req;
   req.project = *pid;
@@ -20447,9 +21389,19 @@ TEST(agent, a_guide_is_extracted_for_a_shot_to_follow)
   Json st = agent_wait(ctl, *id, "waiting");
   REQUIRE(jget<std::string>(st, "state", "") == "waiting");
   Json steps = jget(st, "steps", Json::array());
-  REQUIRE(steps.size() == 7);
+  REQUIRE(steps.size() == 8);
   auto result = [&](int i) { return jget(steps[i], "result", Json()); };
   CHECK(jget(result(0), "can_extract_poses", false));
+  CHECK(!jget(result(0), "can_inpaint", true));
+  // A mask to draw over the clip: a timeline of it, a markup layer.
+  {
+    const auto mk = AssetId::parse(jget<std::string>(result(6), "mask", ""));
+    REQUIRE(mk);
+    auto ma = ctl.project(*pid)->asset(*mk);
+    REQUIRE_OK(ma);
+    CHECK(ma->layers.size() == 2 && ma->layers[0].source == *clip);
+    CHECK(jget<std::string>(result(6), "layer", "") == ma->layers[1].id);
+  }
   CHECK(jget(result(0), "can_extract_edges", false));  // no model
   CHECK(!jget(result(0), "can_extract_depth", true));
   CHECK(!jget(result(0), "can_follow_control_clips", true));
@@ -20612,7 +21564,7 @@ TEST(agent, a_model_is_listed_and_chosen_by_name)
   CHECK(error(6).find("the task is one of") != std::string::npos);
   // Every task at once.
   const Json every = jget(result(7), "tasks", Json::array());
-  CHECK(every.size() == 12);
+  CHECK(every.size() == 13);
   // The chosen model failing: told with its name, so it is said (once
   // nothing else is out).
   engine->fail(images[0], "tokenizer load failed");
@@ -22028,6 +22980,122 @@ TEST(agent, the_tools_cut_a_timeline)
   REQUIRE_OK(ctl.agent_stop(*id));
 }
 
+// A SOUND EFFECT for the agent (generate_sound_effect, DESIGN §4d, §9b):
+// MOSS-SoundEffect here -- get_project says so, list_models' task
+// sound_effect lists it (and music does not) -- its description the
+// prompt, exactly `seconds` long, landing at `start` on the timeline,
+// not cut to the clips; a song model named for it refused, an empty
+// description refused; enhance_prompt for a sound effect hands back a
+// `description`.
+TEST(agent, a_sound_effect_lands_where_it_is_heard)
+{
+  auto root = test::temp_dir("agent-sfx");
+  const fs::path models = root / "models";
+  const fs::path sfx = models / "OpenMOSS-Team/MOSS-SoundEffect-v2.0";
+  fs::create_directories(sfx / "transformer");
+  fs::create_directories(sfx / "vae");
+  std::ofstream(sfx / "model_index.json")
+      << R"({"_class_name": "MossSoundEffectPipeline"})";
+  std::ofstream(sfx / "transformer/diffusion_pytorch_model.safetensors")
+      << "w";
+  std::ofstream(sfx / "vae/vae_128d_48k.pth") << "w";
+  for (const char* repo : {"m-a-p/YuE2-3B", "m-a-p/YuE2-Vae"}) {
+    fs::create_directories(models / repo);
+    std::ofstream(models / repo / "model.safetensors") << "w";
+  }
+  auto script = std::make_shared<ScriptedBackend::Shared>();
+  ControllerConfig cfg;
+  cfg.support_root = root / "support";
+  cfg.model_roots = {models};
+  cfg.with_engine = false;
+  cfg.extensions = false;
+  HeldEngine* engine = nullptr;
+  cfg.engine_factory = [&engine] {
+    auto e = std::make_unique<HeldEngine>();
+    engine = e.get();
+    return std::unique_ptr<engine::Engine>(std::move(e));
+  };
+  cfg.agent_backend = [script] {
+    return std::unique_ptr<agent::Backend>(
+        std::make_unique<ScriptedBackend>(script));
+  };
+  auto made = Controller::create(cfg);
+  REQUIRE_OK(made);
+  REQUIRE(engine != nullptr);
+  Controller& ctl = **made;
+  auto pid = ctl.create_project(root / "S.valtz", "sfx");
+  REQUIRE_OK(pid);
+  script->replies = {
+      {call("create_composition",
+            {{"name", "Hall"}, {"kind", "timeline"}, {"width", 64},
+             {"height", 36}, {"fps", 24}})},
+      {call("get_project", Json::object())},
+      {call("list_models", {{"task", "sound_effect"}})},
+      {call("list_models", {{"task", "music"}})},
+      {call("generate_sound_effect",
+            {{"description", "a heavy wooden door slams shut in a tiled "
+                             "hallway, then the latch clicks"},
+             {"seconds", 4}, {"start", 1}, {"volume", 0.6}})},
+      {call("generate_sound_effect", {{"description", " "}})},
+      {call("generate_sound_effect",
+            {{"description", "rain on a roof"}, {"model", "yue2"}})}};
+  AgentRequest req;
+  req.project = *pid;
+  req.prompt = "A door slam one second in";
+  req.review = false;
+  auto id = ctl.agent_start(req);
+  REQUIRE_OK(id);
+  Json st = agent_wait(ctl, *id, "waiting");
+  REQUIRE(jget<std::string>(st, "state", "") == "waiting");
+  const Json steps = jget(st, "steps", Json::array());
+  REQUIRE(steps.size() == 7);
+  auto result = [&](int i) { return jget(steps[i], "result", Json()); };
+  auto error = [&](int i) {
+    return jget<std::string>(steps[i], "error", "");
+  };
+  CHECK(jget(result(1), "can_make_sound_effects", false));
+  auto ids_of = [](const Json& r) {
+    std::vector<std::string> out;
+    for (const auto& m : jget(r, "models", Json::array())) {
+      out.push_back(jget<std::string>(m, "id", ""));
+    }
+    return out;
+  };
+  CHECK(jget<std::string>(result(2), "tool", "") ==
+        "generate_sound_effect");
+  CHECK(ids_of(result(2)) ==
+        std::vector<std::string>{"moss-soundeffect-v2"});
+  const auto songs = ids_of(result(3));
+  CHECK(std::ranges::find(songs, "moss-soundeffect-v2") == songs.end());
+  CHECK(error(4).empty());
+  CHECK(jget<std::string>(result(4), "model", "") ==
+        "MOSS-SoundEffect v2.0");
+  CHECK(error(5).find("description is empty") != std::string::npos);
+  CHECK(error(6).find("does not make sound effects") != std::string::npos);
+  const auto held = engine->held_of(engine::kOpGenerateAudio);
+  REQUIRE(held.size() == 1);
+  const engine::JobSpec* spec = engine->spec(held[0]);
+  REQUIRE(spec);
+  CHECK(spec->model.id == "moss-soundeffect-v2");
+  CHECK(jget<std::string>(spec->params, "style", "").starts_with(
+      "a heavy wooden door"));
+  CHECK(jget(spec->params, "max_seconds", 0.0) == 4.0);
+  REQUIRE(write_tone(root / "slam.wav", 4, 180, 0.5));
+  engine->start(held[0]);
+  engine->finish(held[0], root / "slam.wav");
+  st = agent_wait(ctl, *id, "done");
+  REQUIRE(jget<std::string>(st, "state", "") == "done");
+  const AssetId tl =
+      *AssetId::parse(jget<std::string>(st, "composition", ""));
+  auto plan = ctl.sound_plan(*pid, tl);
+  REQUIRE_OK(plan);
+  REQUIRE(plan->layers.size() == 1);
+  const auto near = [](double x, double y) { return std::abs(x - y) < 0.03; };
+  CHECK(near(plan->layers[0].timing.start, 1.0));
+  CHECK(near(plan->layers[0].timing.length, 4.0));
+  REQUIRE_OK(ctl.agent_stop(*id));
+}
+
 // A LONG SCENE, shot after shot (DESIGN §9b): the model splits it into
 // shots and asks for each with generate_video -- the first from its words
 // (FL2VA), each next one CARRYING ON from the end of the one before it
@@ -22876,6 +23944,150 @@ TEST(agent, a_shot_is_made_at_its_timelines_own_size)
   CHECK(result(5)["size"] == Json::array({64, 32}));
   CHECK(jget<std::string>(result(5), "fills", "")
             .find("the clip it carries on from") != std::string::npos);
+  REQUIRE_OK(ctl.agent_stop(*id));
+}
+
+// ONE PASS asked for, with the refiner here: a 1080p shot made at 1920 x
+// 1088 directly, not drafted and regenerated as high_res is; the shot
+// carrying it on, nothing said, made the same way -- the latents it kept
+// are that size's, not a draft's.
+TEST(agent, a_shot_past_768p_is_made_in_one_pass)
+{
+  auto root = test::temp_dir("agent-one-pass");
+  for (const char* f :
+       {H3_WHOLE_FILES("FL2VA"),
+        H3_WHOLE_FILES("Ref2VA"),
+        "lightx2v/Minimax-h3-Turbo/"
+        "minimax_h3_fl2v_turbo_8step_v1.0_768p_bf16.safetensors",
+        "Efficient-Large-Model/Open-H3-Regenerate-2K/lora/"
+        "open_h3_regenerate_2k_lora.safetensors",
+        "Efficient-Large-Model/Open-H3-Regenerate-2K/latent_upsampler/"
+        "minimax_h3_latent_upscaler_3d_conv_v1_bf16.safetensors",
+        "lightx2v/Minimax-h3-Turbo/"
+        "minimax_h3_ref2v_turbo_8step_v1.0_768p_bf16.safetensors"}) {
+    const fs::path file = root / "models" / f;
+    fs::create_directories(file.parent_path());
+    std::ofstream(file) << "w";
+  }
+  auto script = std::make_shared<ScriptedBackend::Shared>();
+  ControllerConfig cfg;
+  cfg.support_root = root / "support";
+  cfg.model_roots = {root / "models"};
+  cfg.with_engine = false;
+  cfg.extensions = false;
+  HeldEngine* engine = nullptr;
+  cfg.engine_factory = [&engine] {
+    auto e = std::make_unique<HeldEngine>();
+    engine = e.get();
+    return std::unique_ptr<engine::Engine>(std::move(e));
+  };
+  cfg.agent_backend = [script] {
+    return std::unique_ptr<agent::Backend>(
+        std::make_unique<ScriptedBackend>(script));
+  };
+  auto made = Controller::create(cfg);
+  REQUIRE_OK(made);
+  REQUIRE(engine != nullptr);
+  Controller& ctl = **made;
+  auto pid = ctl.create_project(root / "O.valtz", "one pass");
+  REQUIRE_OK(pid);
+  REQUIRE(write_png(root / "still.png", 1920, 1088, {0x30, 0x60, 0x90, 0xff}));
+  auto still = import_and_wait(ctl, *pid, root / "still.png");
+  REQUIRE(still);
+  fs::path shot_file;
+  {
+    auto c = ctl.create_composition(*pid, project::AssetClass::Composition,
+                                    {1920, 1088}, {24, 1}, "made");
+    REQUIRE_OK(c);
+    auto in = ctl.instantiate(*pid, *still, *c);
+    REQUIRE_OK(in);
+    project::LayerTime t;
+    t.duration = 56;
+    REQUIRE_OK(ctl.set_layer_time(*pid, *c, in->second, t));
+    auto file = ctl.rendered(*pid, *c);
+    REQUIRE_OK(file);
+    shot_file = root / "shot.mov";
+    fs::copy_file(*file, shot_file);
+  }
+  const fs::path lat = root / "latent.vpt";
+  write_tensor(lat, {24, 17, 68, 120});
+  Json shot = {{"description", "[Shot 1] A harbour at dawn."},
+               {"one_pass", true}, {"seconds", 2}};
+  Json next = {{"description", "[Shot 1] The boats leave."},
+               {"continues", true}, {"seconds", 2}};
+  script->replies = {
+      {call("create_composition", {{"name", "Wide"},
+                                   {"kind", "timeline"},
+                                   {"width", 1920},
+                                   {"height", 1080},
+                                   {"fps", 24}}),
+       call("generate_video", shot)},
+      {call("generate_video", next)},
+      {call("wait_for_generations", Json::object())}};
+  AgentRequest req;
+  req.project = *pid;
+  req.prompt = "A harbour in 1080p, in a single pass";
+  req.review = false;
+  auto id = ctl.agent_start(req);
+  REQUIRE_OK(id);
+  auto held = [&](std::size_t n, const JobId& but) {
+    std::vector<JobId> out;
+    for (int i = 0; i < 300 && out.size() < n; ++i) {
+      out.clear();
+      for (const auto& j : engine->held_of(engine::kOpGenerateVideo)) {
+        if (j != but) {
+          out.push_back(j);
+        }
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    return out;
+  };
+  const auto first = held(1, JobId{});
+  REQUIRE(first.size() == 1);
+  const engine::JobSpec* one = engine->spec(first[0]);
+  REQUIRE(one != nullptr);
+  CHECK(jget(one->params, "width", 0) == 1920);
+  CHECK(jget(one->params, "height", 0) == 1088);
+  CHECK(!one->params.contains("draft"));
+  Json st = ctl.agent_state(*id);
+  const Json said = jget(jget(st, "steps", Json())[1], "result", Json());
+  CHECK(said["size"] == Json::array({1920, 1088}));
+  CHECK(said.contains("one_pass"));
+  CHECK(!said.contains("high_res"));
+  CHECK(!said.contains("fills"));
+  // Asked for while the first is made: said at that one's size.
+  Json waits;
+  for (int i = 0; i < 300 && !waits.contains("after_step"); ++i) {
+    const Json steps = jget(ctl.agent_state(*id), "steps", Json::array());
+    if (steps.size() > 2) {
+      waits = jget(steps[2], "result", Json::object());
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  }
+  CHECK(waits.contains("after_step"));
+  CHECK(waits["size"] == Json::array({1920, 1088}));
+  CHECK(!waits.contains("fills"));
+  engine->start(first[0]);
+  engine->finish(first[0], shot_file,
+                 {{"latents", {{"video", lat.string()}}}});
+  const auto second = held(1, first[0]);
+  REQUIRE(second.size() == 1);
+  const engine::JobSpec* on = engine->spec(second[0]);
+  REQUIRE(on != nullptr);
+  CHECK(jget(on->params, "width", 0) == 1920);
+  CHECK(jget(on->params, "height", 0) == 1088);
+  CHECK(!on->params.contains("draft"));
+  for (int i = 0; i < 100; ++i) {
+    st = ctl.agent_state(*id);
+    if (to_text(st).find("redone from the latents it kept") !=
+        std::string::npos) {
+      break;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  }
+  CHECK(to_text(st).find("redone from the latents it kept") !=
+        std::string::npos);
   REQUIRE_OK(ctl.agent_stop(*id));
 }
 
@@ -25002,6 +26214,165 @@ TEST(controller, minimax_music3_sings_a_description_to_lyrics)
                   "here");
 }
 
+// ACE MUSIC V1 FLASH (DESIGN §4d): a song from a description -- none,
+// refused by name -- and lyrics or none; a melody-only plan written as
+// its whole score (it tells only a score from none); Chinese lyrics told
+// as such (it sings English unless told); decoded by its own folder.
+// Enhance writes it with Valtz's ACE Music guide.
+TEST(controller, ace_music_writes_a_song_from_a_description)
+{
+  auto root = test::temp_dir("ctl-ace-music");
+  auto install = [&](const char* dir, const char* config) {
+    fs::create_directories(root / "models" / dir);
+    std::ofstream(root / "models" / dir / "config.json") << config;
+    std::ofstream(root / "models" / dir / "model.safetensors") << "w";
+  };
+  install("ACE-Music/ACE-Music-V1-Flash",
+          R"({"model": "ace-music-v1-flash"})");
+  for (const char* f : {"dit", "decoder"}) {
+    fs::create_directories(root / "models/ACE-Music/ACE-Music-V1-Flash" /
+                           f);
+    std::ofstream(root / "models/ACE-Music/ACE-Music-V1-Flash" / f /
+                  "weights.safetensors") << "w";
+  }
+  install("mlx-community/Qwen3.5-9B-OptiQ-4bit", "{}");
+  ControllerConfig cfg;
+  cfg.support_root = root / "support";
+  cfg.model_roots = {root / "models"};
+  cfg.with_engine = false;
+  cfg.extensions = false;
+  HeldEngine* engine = nullptr;
+  cfg.engine_factory = [&engine] {
+    auto e = std::make_unique<HeldEngine>();
+    engine = e.get();
+    return std::unique_ptr<engine::Engine>(std::move(e));
+  };
+  auto made = Controller::create(cfg);
+  REQUIRE_OK(made);
+  REQUIRE(engine != nullptr);
+  Controller& ctl = **made;
+  auto pid = ctl.create_project(root / "A.valtz", "ace");
+  REQUIRE_OK(pid);
+
+  GenerateAudioRequest req;
+  req.project = *pid;
+  req.model = "ace-music-v1-flash";
+  req.prompt = "[Verse]\n晨光洒在松林间";
+  auto none = ctl.generate_audio(req);
+  REQUIRE(!none.ok());
+  CHECK(none.error().key == msg::kSongNeedsStyle.key);
+  req.prompt = "Warm acoustic pop, a soft female vocal.\n\n" + req.prompt;
+  req.plan = "melody";
+  auto job = ctl.generate_audio(req);
+  REQUIRE_OK(job);
+  auto held = engine->held_of(engine::kOpGenerateAudio);
+  REQUIRE(held.size() == 1);
+  const engine::JobSpec* spec = engine->spec(held[0]);
+  REQUIRE(spec);
+  CHECK(jget<std::string>(spec->params, "style", "") ==
+        "Warm acoustic pop, a soft female vocal.");
+  CHECK(jget<std::string>(spec->params, "cot", "") == "full");
+  CHECK(jget<std::string>(spec->params, "lyrics_language", "") == "zh");
+  CHECK(jget<std::string>(spec->params, "decoder", "") ==
+        "ace-music-v1-flash");
+  CHECK(spec->model.vae == spec->model.dir);
+  // An instrumental: the description alone, no language to tell.
+  req.prompt = "Lo-fi hip hop, mellow piano, instrumental.";
+  req.plan = "off";
+  auto inst = ctl.generate_audio(req);
+  REQUIRE_OK(inst);
+  const engine::JobSpec* is = engine->spec(*inst);
+  REQUIRE(is);
+  CHECK(jget<std::string>(is->params, "lyrics", "x").empty());
+  CHECK(jget<std::string>(is->params, "cot", "") == "off");
+  CHECK(!is->params.contains("lyrics_language"));
+
+  // Its own song writer.
+  EnhancePromptRequest er;
+  er.target = "audio";
+  er.model = "ace-music-v1-flash";
+  er.prompt = "a song about the last train home";
+  auto ej = ctl.enhance_prompt(er);
+  REQUIRE_OK(ej);
+  CHECK(jget<std::string>(engine->spec(*ej)->params, "text", "")
+            .find("ACE Music") != std::string::npos);
+}
+
+// MOSS-SOUNDEFFECT (DESIGN §4d): a sound effect -- the whole prompt its
+// caption, brackets and all (no lyrics read off it), refused empty; as
+// long as asked, else its own 10 s, never past 30; no score. Enhance is
+// its own sound designer's, told a sound's length.
+TEST(controller, moss_soundeffect_makes_a_sound_of_a_length)
+{
+  auto root = test::temp_dir("ctl-moss-sfx");
+  const fs::path dir = root / "models/OpenMOSS-Team/MOSS-SoundEffect-v2.0";
+  fs::create_directories(dir / "transformer");
+  fs::create_directories(dir / "vae");
+  std::ofstream(dir / "model_index.json")
+      << R"({"_class_name": "MossSoundEffectPipeline"})";
+  std::ofstream(dir / "transformer/diffusion_pytorch_model.safetensors")
+      << "w";
+  std::ofstream(dir / "vae/vae_128d_48k.pth") << "w";
+  fs::create_directories(root / "models/mlx-community/Qwen3.5-9B-OptiQ-4bit");
+  std::ofstream(root / "models/mlx-community/Qwen3.5-9B-OptiQ-4bit/"
+                       "config.json") << "{}";
+  std::ofstream(root / "models/mlx-community/Qwen3.5-9B-OptiQ-4bit/"
+                       "model.safetensors") << "w";
+  ControllerConfig cfg;
+  cfg.support_root = root / "support";
+  cfg.model_roots = {root / "models"};
+  cfg.with_engine = false;
+  cfg.extensions = false;
+  HeldEngine* engine = nullptr;
+  cfg.engine_factory = [&engine] {
+    auto e = std::make_unique<HeldEngine>();
+    engine = e.get();
+    return std::unique_ptr<engine::Engine>(std::move(e));
+  };
+  auto made = Controller::create(cfg);
+  REQUIRE_OK(made);
+  REQUIRE(engine != nullptr);
+  Controller& ctl = **made;
+  auto pid = ctl.create_project(root / "S.valtz", "sfx");
+  REQUIRE_OK(pid);
+
+  GenerateAudioRequest req;
+  req.project = *pid;
+  req.model = "moss-soundeffect-v2";
+  req.prompt = "A door slams shut.\n\n[Verse]\nthe latch clicks";
+  auto job = ctl.generate_audio(req);
+  REQUIRE_OK(job);
+  const engine::JobSpec* spec = engine->spec(*job);
+  REQUIRE(spec);
+  CHECK(jget<std::string>(spec->params, "style", "") ==
+        "A door slams shut. [Verse] the latch clicks");
+  CHECK(jget<std::string>(spec->params, "lyrics", "x").empty());
+  CHECK(!spec->params.contains("cot"));
+  CHECK(jget(spec->params, "max_seconds", 0.0) == 10.0);
+  CHECK(jget<std::string>(spec->params, "decoder", "") ==
+        "moss-soundeffect-v2");
+  req.max_seconds = 4;
+  auto four = ctl.generate_audio(req);
+  REQUIRE_OK(four);
+  CHECK(jget(engine->spec(*four)->params, "max_seconds", 0.0) == 4.0);
+  req.max_seconds = 120;
+  auto most = ctl.generate_audio(req);
+  REQUIRE_OK(most);
+  CHECK(jget(engine->spec(*most)->params, "max_seconds", 0.0) == 30.0);
+
+  EnhancePromptRequest er;
+  er.target = "audio";
+  er.model = "moss-soundeffect-v2";
+  er.prompt = "a door in a haunted house";
+  er.seconds = 6;
+  auto ej = ctl.enhance_prompt(er);
+  REQUIRE_OK(ej);
+  const std::string sent =
+      jget<std::string>(engine->spec(*ej)->params, "text", "");
+  CHECK(sent.find("MOSS-SoundEffect") != std::string::npos);
+  CHECK(sent.find("Sound length: 6 seconds.") != std::string::npos);
+}
+
 // TERNARY-BONSAI 2 as the helper (chosen by name): its chat at f16 --
 // its scales' own -- with no drafter, whatever Settings' Drafter says.
 // A GGUF's EYES (catalog `eyes`): DeepSeek V4.1's GGUF carries no vision
@@ -25056,8 +26427,19 @@ TEST(controller, qwen4s_gguf_quantizations_are_a_helpers_versions)
       CHECK(e->role == "assistant");
       const Json vp = jget(e->engine, "vpipe", Json::object());
       CHECK(jget(vp, "mtp", false));
+      // The repo's GGUF of RadixArk's drafter; the safetensors where it
+      // is here and that is not.
       CHECK(jget<std::string>(vp, "dflash_drafter", "") ==
+            "qwen4-35b-a3b-dflash2-gguf");
+      CHECK(jget<std::string>(vp, "dflash_drafter_was", "") ==
             "qwen4-35b-a3b-dflash2");
+      // AtomicChat's files carry Qwen's first MTP head: the updated one
+      // comes with them; unsloth's carry it.
+      CHECK(jget<std::string>(vp, "mtp_drafter", "") ==
+            (std::string_view(line).find("uncensored") !=
+                     std::string_view::npos
+                 ? "qwen4-35b-a3b-mtp-gguf"
+                 : ""));
       CHECK(e->has(models::Capability::Caption));
       // The projector a download brings, beside the model.
       CHECK(std::ranges::any_of(e->beside, [](const std::string& b) {
@@ -25134,6 +26516,167 @@ TEST(controller, qwen4s_gguf_quantizations_are_a_helpers_versions)
   REQUIRE_OK(ctl.choose_assistant("qwen4-35b-a3b-gguf-ud-q4ks"));
   CHECK(jget<std::string>(chat_params(), "reasoning_effort", "") ==
         "xhigh");
+}
+
+// AtomicChat's uncensored Qwen4 line as republished (2026-12-08 / -11):
+// AD-Q4_K_M two files now, its n-gram table split off -- a single-file
+// download from before still the model, installed and run from that file
+// (catalog `was`); the updated MTP head (unsloth's MTP Q8_0) named to the
+// chat once it is here; Drafter's DFlash the repo's GGUF of RadixArk's, or
+// the safetensors where only it is here.
+TEST(controller, qwen4s_republished_files_and_heads_are_found)
+{
+  auto root = test::temp_dir("ctl-qwen4-heads");
+  const fs::path models = root / "models";
+  const fs::path a = models / "AtomicChat" / "Qwen4-35B-A3B-Uncensored-GGUF";
+  fs::create_directories(a);
+  std::ofstream(a / "Qwen4-35B-A3B-Uncensored-AD-Q4_K_M.gguf") << "GGUF";
+  std::ofstream(a / "mmproj-Qwen4-35B-A3B-BF16.gguf") << "GGUF";
+  ControllerConfig cfg;
+  cfg.support_root = root / "support";
+  cfg.model_roots = {models};
+  cfg.with_engine = false;
+  cfg.extensions = false;
+  HeldEngine* engine = nullptr;
+  cfg.engine_factory = [&engine] {
+    auto e = std::make_unique<HeldEngine>();
+    engine = e.get();
+    return std::unique_ptr<engine::Engine>(std::move(e));
+  };
+  auto made = Controller::create(cfg);
+  REQUIRE_OK(made);
+  REQUIRE(engine != nullptr);
+  Controller& ctl = **made;
+  const auto& cat = ctl.catalog();
+  const auto* line = cat.find("qwen4-35b-a3b-uncensored-gguf");
+  REQUIRE(line != nullptr);
+  // The single file of before: installed, run from it.
+  auto info = ctl.model_store().info(*line);
+  CHECK(info.state == models::InstallState::Installed);
+  CHECK(info.path().filename() == "Qwen4-35B-A3B-Uncensored-AD-Q4_K_M.gguf");
+  // A version of the line: AD-Q5_K_M, two files.
+  const auto* q5 = cat.find("qwen4-35b-a3b-uncensored-gguf-ad-q5km");
+  REQUIRE(q5 != nullptr);
+  CHECK(q5->version_of == line->id);
+  CHECK(q5->file.ends_with("-00001-of-00002.gguf"));
+  REQUIRE_OK(ctl.choose_assistant(line->id));
+  REQUIRE_OK(ctl.set_assistant_drafter("dflash", 8));
+  fs::path dir;
+  auto chat_params = [&] {
+    EnhancePromptRequest req;
+    req.prompt = "a fox in snow";
+    auto j = ctl.enhance_prompt(req);
+    if (!j.ok()) { return Json(); }
+    const engine::JobSpec* spec = engine->spec(*j);
+    if (spec != nullptr) { dir = spec->model.dir; }
+    return spec ? spec->params : Json();
+  };
+  // Neither head nor drafter here: the file's own head, no drafter.
+  Json p = chat_params();
+  CHECK(dir.filename() == "Qwen4-35B-A3B-Uncensored-AD-Q4_K_M.gguf");
+  CHECK(!p.contains("mtp_model"));
+  CHECK(!p.contains("draft_model"));
+  // The updated head and the safetensors drafter here: both named.
+  const fs::path u = models / "unsloth" / "Qwen4-35B-A3B-GGUF" / "MTP";
+  fs::create_directories(u);
+  std::ofstream(u / "mtp-Qwen4-35B-A3B-Q8_0.gguf") << "GGUF";
+  const fs::path r = models / "RadixArk" / "Qwen4-35B-A3B-Dflash2";
+  fs::create_directories(r);
+  std::ofstream(r / "config.json")
+      << R"({"architectures": ["DFlash2DraftModel"], "hidden_size": 2048})";
+  std::ofstream(r / "model.safetensors") << "x";
+  ctl.rescan_models();
+  p = chat_params();
+  CHECK(jget<std::string>(p, "mtp_model", "").ends_with(
+      "MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf"));
+  CHECK(jget<std::string>(p, "draft_model", "").ends_with(
+      "Qwen4-35B-A3B-Dflash2"));
+  // The GGUF drafter here too: it is the one.
+  std::ofstream(u / "dflash-Qwen4-35B-A3B-Q8_0.gguf") << "GGUF";
+  ctl.rescan_models();
+  p = chat_params();
+  CHECK(jget<std::string>(p, "draft_model", "").ends_with(
+      "MTP/dflash-Qwen4-35B-A3B-Q8_0.gguf"));
+  // The new layout downloaded: that one, the old file aside.
+  std::ofstream(a / "Qwen4-35B-A3B-Uncensored-AD-Q4_K_M-00001-of-00002.gguf")
+      << "GGUF";
+  std::ofstream(a / "Qwen4-35B-A3B-Uncensored-AD-Q4_K_M-00002-of-00002.gguf")
+      << "GGUF";
+  ctl.rescan_models();
+  CHECK(ctl.model_store().info(*line).path().filename() ==
+        "Qwen4-35B-A3B-Uncensored-AD-Q4_K_M-00001-of-00002.gguf");
+}
+
+// DeepSeek V4.1 Flash's 1214 UPDATE, a version above 1017 (DESIGN §8): the
+// 4-bit and the 2-bit rows are lines of both. 1017 here goes on running --
+// the line chosen, no setting touched -- until 1214 is, which then runs;
+// 1017 chosen by name stays. With neither, a download brings 1214. The
+// 3-bit and 2.5-bit packs are rows of their own, the latter's experts
+// counted as vpipe caches them: at 3 bits.
+TEST(controller, deepseeks_1214_update_is_a_version_above_1017)
+{
+  auto root = test::temp_dir("ctl-dsv41-1214");
+  const fs::path mlx = root / "models" / "mlx-community";
+  const auto put = [&](const std::string& name) {
+    fs::create_directories(mlx / name);
+    std::ofstream(mlx / name / "model.safetensors") << "w";
+    std::ofstream(mlx / name / "config.json")
+        << R"({"model_type": "deepseek_v41"})";
+  };
+  ControllerConfig cfg;
+  cfg.support_root = root / "support";
+  cfg.model_roots = {root / "models"};
+  cfg.with_engine = false;
+  cfg.extensions = false;
+  cfg.engine_factory = [] {
+    return std::unique_ptr<engine::Engine>(std::make_unique<HeldEngine>());
+  };
+  auto made = Controller::create(cfg);
+  REQUIRE_OK(made);
+  Controller& ctl = **made;
+  const auto& cat = ctl.catalog();
+  const auto in_use = [&](const char* id) {
+    return jget<std::string>(ctl.model_versions(id), "in_use", "");
+  };
+  // Neither here: the newest is what a download brings.
+  CHECK(in_use("deepseek-v4.1-flash") == "deepseek-v4.1-flash-1214");
+  CHECK(in_use("deepseek-v4.1-flash-2bit") ==
+        "deepseek-v4.1-flash-2bit-1214");
+  // 1017 here, chosen as before: it runs.
+  put("DeepSeek-V4.1-Flash-1017-oQ4e-mtp");
+  ctl.rescan_models();
+  REQUIRE_OK(ctl.choose_assistant("deepseek-v4.1-flash"));
+  REQUIRE(ctl.assistant_model() != nullptr);
+  CHECK(ctl.assistant_model()->id == "deepseek-v4.1-flash");
+  // 1214 beside it: it runs, the choice the same.
+  put("DeepSeek-V4.1-Flash-1214-oQ4e-mtp");
+  ctl.rescan_models();
+  CHECK(ctl.assistant_model()->id == "deepseek-v4.1-flash-1214");
+  CHECK(in_use("deepseek-v4.1-flash-2bit") ==
+        "deepseek-v4.1-flash-2bit-1214");
+  // 1017 asked for by name.
+  REQUIRE_OK(ctl.set_model_version("deepseek-v4.1-flash",
+                                "deepseek-v4.1-flash"));
+  CHECK(ctl.assistant_model()->id == "deepseek-v4.1-flash");
+  // An update's pack holds what its twin does.
+  for (const char* line : {"deepseek-v4.1-flash",
+                           "deepseek-v4.1-flash-2bit"}) {
+    const auto* l = cat.find(line);
+    REQUIRE(l != nullptr);
+    CHECK(l->version == "1017" && l->versions.back() == l->id);
+    for (const auto& v : l->versions) {
+      const auto* e = cat.find(v);
+      REQUIRE(e != nullptr);
+      CHECK(e->experts_gb == l->experts_gb);
+      CHECK(e->resident_gb == l->resident_gb);
+      CHECK(e->by_name);
+    }
+  }
+  const auto* b3 = cat.find("deepseek-v4.1-flash-3bit");
+  const auto* b25 = cat.find("deepseek-v4.1-flash-2.5bit");
+  REQUIRE(b3 && b25);
+  CHECK(b25->experts_gb == b3->experts_gb);
+  CHECK(b25->disk_gb < b3->disk_gb);
 }
 
 // A SMALL MoE ON A SMALL MAC (DESIGN §9b): Qwen4-35B-A3B on 24 GB. Auto's
@@ -27501,4 +29044,830 @@ TEST(controller, an_enhance_cut_off_is_asked_again_or_says_where)
   auto refused = ctl.enhance_prompt(req);
   REQUIRE(!refused.ok());
   CHECK(refused.error().key == "core.helper_prompt_too_long");
+}
+
+// A picture pinned on a plan goes into its segment's generation at its
+// frame from the segment's start; a medium that is no picture is refused.
+TEST(controller, a_plans_pinned_picture_goes_into_its_segment)
+{
+  RegenBench b("planpin", false, false, true);
+  REQUIRE(b.ctl && b.engine);
+  b.engine->pins = true;
+  Controller& ctl = *b.ctl;
+  REQUIRE(write_png(b.root / "fox.png", 64, 32, {0xd0, 0x60, 0x20, 0xff}));
+  auto fox = import_and_wait(ctl, b.pid, b.root / "fox.png");
+  REQUIRE(fox);
+  auto made = ctl.plan_op(b.pid, {{"action", "create"}, {"name", "Pins"},
+                                  {"width", 64}, {"height", 32}});
+  REQUIRE_OK(made);
+  const std::string plan = jget<std::string>(*made, "plan", "");
+  CHECK(jget(*made, "pins_pictures", false));
+  auto edit = [&](Json ops) {
+    return ctl.plan_op(b.pid, {{"action", "edit"}, {"plan", plan},
+                               {"ops", std::move(ops)}});
+  };
+  auto ed = edit(Json::array(
+      {{{"op", "add_segment"}, {"frames", 39},
+        {"model", "minimax-h3-ref2va"}},
+       {{"op", "add_block"}, {"track", "actions"}, {"frames", 39},
+        {"text", "a fox trots through snow"}},
+       {{"op", "add_pin"}, {"asset", fox->str()}, {"start", 12},
+        {"steps", 4}}}));
+  REQUIRE_OK(ed);
+  const std::string g1 = (*ed)["made"][0].get<std::string>();
+  REQUIRE_OK(ctl.plan_op(b.pid, {{"action", "generate"}, {"plan", plan},
+                                 {"segment", g1}}));
+  const engine::JobSpec* s = b.job(engine::kOpGenerateVideo, 1);
+  REQUIRE(s != nullptr);
+  const Json pins = jget(s->params, "pins", Json::array());
+  REQUIRE(pins.size() == 1);
+  CHECK(pins[0]["frame"] == 12 && pins[0]["steps"] == 4);
+  int pinned = 0, read = 0;
+  for (const auto& in : s->inputs) {
+    (in.role == "pin" ? pinned : read) += in.role != "prompt";
+  }
+  CHECK(pinned == 1 && read == 1);
+  auto bad = edit(Json::array({{{"op", "add_pin"}, {"asset", plan},
+                                {"start", 3}}}));
+  CHECK(!bad.ok() && bad.error().key == msg::kPinNeedsPicture.key);
+}
+
+// THE MULTI-SHOT PLANNER (DESIGN §4aa): a plan kept as a text asset, its
+// segments' prompts built, each made as a take continued from the one
+// before (held until it lands), the takes put together on a timeline.
+TEST(controller, a_multishot_plan_is_made_segment_by_segment)
+{
+  RegenBench b("plan", false, false, true);
+  REQUIRE(b.ctl && b.engine);
+  b.engine->kf_with_refs = true;
+  Controller& ctl = *b.ctl;
+  REQUIRE(write_png(b.root / "fox.png", 64, 32, {0xd0, 0x60, 0x20, 0xff}));
+  auto fox = import_and_wait(ctl, b.pid, b.root / "fox.png");
+  REQUIRE(fox);
+  auto made = ctl.plan_op(b.pid, {{"action", "create"},
+                                  {"name", "Fox story"},
+                                  {"width", 64},
+                                  {"height", 32},
+                                  {"refs", Json::array({fox->str()})}});
+  REQUIRE_OK(made);
+  const std::string plan = jget<std::string>(*made, "plan", "");
+  CHECK(jget<std::string>(*made, "name", "") == "Fox story");
+  CHECK((*made)["doc"]["refs"][0]["kind"] == "image");
+  // The models that make its rate: H3's two partitions, not Vidu's.
+  bool fl = false, vidu = false;
+  for (const auto& m : (*made)["models"]) {
+    fl = fl || m["id"] == "minimax-h3-fl2va";
+    vidu = vidu || jget<std::string>(m, "id", "").starts_with("vidu");
+  }
+  CHECK(fl && !vidu);
+  auto ed = ctl.plan_op(
+      b.pid,
+      {{"action", "edit"},
+       {"plan", plan},
+       {"ops",
+        Json::array(
+            {{{"op", "add_track"}, {"group", "subjects"}, {"name", "Fox"},
+              {"text", "a red fox, <valtz_ref_img_0>"}},
+             {{"op", "add_segment"}, {"frames", 39},
+              {"model", "minimax-h3-ref2va"}},
+             {{"op", "add_segment"}, {"frames", 34}}})}});
+  REQUIRE_OK(ed);
+  const std::string fox_track = (*ed)["made"][0].get<std::string>();
+  const std::string g1 = (*ed)["made"][1].get<std::string>();
+  const std::string g2 = (*ed)["made"][2].get<std::string>();
+  auto ed2 = ctl.plan_op(
+      b.pid,
+      {{"action", "edit"},
+       {"plan", plan},
+       {"ops",
+        Json::array({{{"op", "add_block"}, {"track", "actions"},
+                      {"frames", 40},
+                      {"text", "<valtz_subject_" + fox_track +
+                                   "> trots through snow"}},
+                     {{"op", "add_block"}, {"track", "actions"},
+                      {"frames", 40}, {"shot", "new"},
+                      {"text", "<valtz_subject_" + fox_track +
+                                   "> leaps a log"}},
+                     {{"op", "set_segment"}, {"segment", g2},
+                      {"continue", {{"method", "through"}}}}})}});
+  REQUIRE_OK(ed2);
+  // Continued through its end: 22 redone before it, its own on the grid.
+  CHECK((*ed2)["states"][g2]["guide"] == 22);
+  CHECK((*ed2)["doc"]["segments"][1]["start"] == 39);
+  // The first's prompt: the fox its picture, as Ref2VA names it.
+  auto built = ctl.plan_op(b.pid, {{"action", "build_prompt"},
+                                   {"plan", plan},
+                                   {"segment", g1}});
+  REQUIRE_OK(built);
+  const std::string text =
+      jget<std::string>((*built)["prompt"], "text", "");
+  CHECK(text.find("<Subject 1> is a red fox, <Picture 1>.") !=
+        std::string::npos);
+  CHECK(text.find("trots through snow") != std::string::npos);
+  CHECK((*built)["states"][g1]["prompt"] == "built");
+  // Made: Ref2VA, the picture its reference, latents kept.
+  auto t1 = ctl.plan_op(b.pid, {{"action", "generate"},
+                                {"plan", plan},
+                                {"segment", g1}});
+  REQUIRE_OK(t1);
+  const engine::JobSpec* s1 = b.job(engine::kOpGenerateVideo, 1);
+  REQUIRE(s1 != nullptr);
+  CHECK(s1->model.id == "minimax-h3-ref2va");
+  CHECK(jget(s1->params, "keep_latents", false));
+  CHECK(jget(s1->params, "frames", 0) == 39);
+  // The second, continued through the first while it is being made:
+  // held until it lands, then guided through its end.
+  auto t2 = ctl.plan_op(b.pid, {{"action", "generate"},
+                                {"plan", plan},
+                                {"segment", g2}});
+  REQUIRE_OK(t2);
+  CHECK(jget(*t2, "held", false));
+  auto read = ctl.plan_op(b.pid, {{"action", "read"}, {"plan", plan}});
+  REQUIRE_OK(read);
+  CHECK((*read)["held"] == Json::array({g2}));
+  CHECK((*read)["takes"][jget<std::string>(*t1, "asset", "")]["state"] ==
+        "making");
+  // Its clip and latents, as the engine hands them back.
+  auto shot = ctl.create_composition(b.pid, project::AssetClass::Composition,
+                                     {64, 32}, {24, 1}, "shot");
+  REQUIRE_OK(shot);
+  auto in_shot = ctl.instantiate(b.pid, *fox, *shot);
+  REQUIRE_OK(in_shot);
+  project::LayerTime t39;
+  t39.duration = 39;
+  REQUIRE_OK(ctl.set_layer_time(b.pid, *shot, in_shot->second, t39));
+  auto movie = ctl.rendered(b.pid, *shot);
+  REQUIRE_OK(movie);
+  const fs::path clip_file = b.root / "clip.mov";
+  fs::copy_file(*movie, clip_file);
+  const fs::path lat = b.root / "lat.vpt";
+  write_tensor(lat, {24, 12, 2, 4});
+  b.engine->finish(*JobId::parse(jget<std::string>(*t1, "job", "")),
+                   clip_file, {{"latents", {{"video", lat.string()}}}});
+  // (The engine lets go of a job it finished: the held one is its first.)
+  const engine::JobSpec* s2 = b.job(engine::kOpGenerateVideo, 1);
+  REQUIRE(s2 != nullptr);
+  auto after = ctl.plan_op(b.pid, {{"action", "read"}, {"plan", plan}});
+  REQUIRE_OK(after);
+  CHECK((*after)["states"][g2]["continuation"] == "current");
+  const std::string take2 =
+      jget<std::string>((*after)["doc"]["segments"][1], "take", "");
+  const auto job2 = JobId::parse(jget<std::string>(
+      (*after)["takes"][take2], "job", ""));
+  REQUIRE(job2.has_value());
+  bool continued = false;
+  for (const auto& in : s2->inputs) {
+    continued = continued || in.role == "continue";
+  }
+  CHECK(continued);
+  // Not put together until every segment has a take made.
+  auto early = ctl.plan_op(b.pid, {{"action", "assemble"}, {"plan", plan}});
+  CHECK(!early.ok() && early.error().key == msg::kPlanNoTake.key);
+  write_tensor(lat, {24, 12, 2, 4});
+  b.engine->finish(*job2, clip_file,
+                   {{"latents", {{"video", lat.string()}}}});
+  REQUIRE(eventually([&] {
+    auto r = ctl.plan_op(b.pid, {{"action", "read"}, {"plan", plan}});
+    return r.ok() && (*r)["takes"][take2]["state"] == "made";
+  }, 10));
+  // Start: every take current, put together at once.
+  auto start = ctl.plan_op(b.pid, {{"action", "start"},
+                                   {"plan", plan},
+                                   {"landing", "library"}});
+  REQUIRE_OK(start);
+  const auto comp =
+      AssetId::parse(jget<std::string>(*start, "composition", ""));
+  REQUIRE(comp.has_value());
+  auto ca = ctl.project(b.pid)->asset(*comp);
+  REQUIRE_OK(ca);
+  REQUIRE(ca->layers.size() == 2);
+  CHECK(jget<std::string>(ca->extra, "plan", "") == plan);
+  // The second from its segment's start, its redone 22 frames cut.
+  const auto& l2 = ca->layers[1];
+  CHECK(l2.time.offset == 39);
+  CHECK(l2.time.in == 22);
+  CHECK(ca->timeline_frames == 39 + 34);
+  // The second made again (another seed): Start remakes it alone, then
+  // puts the takes together as it lands.
+  REQUIRE_OK(ctl.plan_op(b.pid, {{"action", "edit"},
+                                 {"plan", plan},
+                                 {"op", {{"op", "set_segment"},
+                                         {"segment", g2},
+                                         {"seed", 5}}}}));
+  auto again = ctl.plan_op(b.pid, {{"action", "start"},
+                                   {"plan", plan},
+                                   {"landing", "library"}});
+  REQUIRE_OK(again);
+  REQUIRE((*again)["jobs"].size() == 1);
+  const engine::JobSpec* s3 = b.job(engine::kOpGenerateVideo, 1);
+  REQUIRE(s3 != nullptr);
+  CHECK(jget(s3->params, "seed", 0) == 5);
+  write_tensor(lat, {24, 12, 2, 4});
+  b.engine->finish(*JobId::parse((*again)["jobs"][0].get<std::string>()),
+                   clip_file, {{"latents", {{"video", lat.string()}}}});
+  REQUIRE(eventually([&] {
+    auto all = ctl.project(b.pid)->assets();
+    int n = 0;
+    for (const auto& x : *all) {
+      n += jget<std::string>(x.extra, "plan", "") == plan;
+    }
+    return n == 2;
+  }, 10));
+  // The Atlas: the plan into each take, and a note into its timeline.
+  {
+    auto at = ctl.atlas(b.pid);
+    REQUIRE_OK(at);
+    int into_takes = 0;
+    int notes = 0;
+    for (const auto& e : (*at)["edges"]) {
+      const bool from = jget<std::string>(e, "from", "") == "a:" + plan;
+      into_takes += from && jget<std::string>(e, "role", "") == "segment";
+      notes += from && jget<std::string>(e, "kind", "") == "note";
+    }
+    CHECK(into_takes == 3);
+    CHECK(notes == 2);
+  }
+  // An edit undone: the plan as it was.
+  REQUIRE_OK(ctl.plan_op(b.pid, {{"action", "edit"},
+                                 {"plan", plan},
+                                 {"op", {{"op", "add_block"},
+                                         {"track", "music"},
+                                         {"text", "a fiddle"}}}}));
+  REQUIRE_OK(ctl.undo(b.pid));
+  auto back = ctl.plan_op(b.pid, {{"action", "read"}, {"plan", plan}});
+  REQUIRE_OK(back);
+  CHECK((*back)["doc"]["music"].empty());
+  auto list = ctl.plan_op(b.pid, {{"action", "list"}});
+  REQUIRE_OK(list);
+  CHECK((*list)["plans"].size() == 1);
+  // A PREVIEW (DESIGN §4aa Preview): Make at 384 on the short side with
+  // its own Favor and seed, one pass, where Make's menu sends it; the
+  // take marked, never read as the segment made.
+  REQUIRE_OK(ctl.plan_op(b.pid, {{"action", "edit"},
+                                 {"plan", plan},
+                                 {"op", {{"op", "set_segment"},
+                                         {"segment", g1},
+                                         {"mode", "preview"},
+                                         {"config", "preview"},
+                                         {"preference", "balanced"},
+                                         {"seed", 11}}}}));
+  auto pr = ctl.plan_op(b.pid, {{"action", "read"}, {"plan", plan}});
+  REQUIRE_OK(pr);
+  CHECK((*pr)["previews"][g1]["width"] == 768);
+  CHECK((*pr)["previews"][g1]["height"] == 384);
+  auto pv = ctl.plan_op(b.pid, {{"action", "generate"},
+                                {"plan", plan},
+                                {"segment", g1},
+                                {"run_on", "here"}});
+  REQUIRE_OK(pv);
+  const engine::JobSpec* sp = b.job(engine::kOpGenerateVideo, 1);
+  REQUIRE(sp != nullptr);
+  CHECK(jget(sp->params, "width", 0) == 768);
+  CHECK(jget(sp->params, "height", 0) == 384);
+  CHECK(jget(sp->params, "seed", 0) == 11);
+  auto pr2 = ctl.plan_op(b.pid, {{"action", "read"}, {"plan", plan}});
+  REQUIRE_OK(pr2);
+  const std::string ptake = jget<std::string>(*pv, "asset", "");
+  CHECK((*pr2)["states"][g1]["generation"] == "preview");
+  CHECK(jget((*pr2)["takes"][ptake], "preview", false));
+  // Full given: the segment's own size and seed.
+  auto full = ctl.plan_op(b.pid, {{"action", "generate"},
+                                  {"plan", plan},
+                                  {"segment", g1},
+                                  {"mode", "full"}});
+  REQUIRE_OK(full);
+  const engine::JobSpec* sf = b.job(engine::kOpGenerateVideo, 2);
+  REQUIRE(sf != nullptr);
+  CHECK(jget(sf->params, "width", 0) == 64);
+  CHECK(jget(sf->params, "seed", 0) != 11);
+}
+
+// A THUMBNAIL asked for by several views at once (a take just made: the
+// tray's tile and the planner's) is every one's.
+TEST(controller, a_thumbnail_asked_for_at_once_is_everyones)
+{
+  Bench b("thumbs-at-once");
+  REQUIRE(b.ok());
+  for (int i = 0; i < 12; ++i) {
+    auto pic = b.png(std::format("p{}.png", i).c_str(), 640, 480,
+                     {static_cast<std::uint8_t>(i * 20), 0x40, 0x80, 0xff});
+    REQUIRE(pic);
+    std::atomic<int> got{0};
+    std::vector<std::thread> views;
+    for (int k = 0; k < 6; ++k) {
+      views.emplace_back([&] {
+        auto t = b.ctl->thumbnail(b.pid, *pic, 512);
+        got += t.ok() && fs::exists(*t);
+      });
+    }
+    for (auto& v : views) {
+      v.join();
+    }
+    CHECK(got == 6);
+  }
+}
+
+// WHERE A PLAN'S WORK GOES (DESIGN §4aa, §10a Gen): on Gen (`scratch`)
+// every take and the timeline put together are the scratch tray's, though
+// the plan be the library's -- the takes held for one before them too --
+// until accepted: the timeline with its takes, their prompts and the plan;
+// the plan alone with its media, not its takes. Elsewhere it is all the
+// project's, a plan begun on Gen with it.
+TEST(controller, a_plans_takes_go_where_they_are_made)
+{
+  RegenBench b("plan-tray", false, false, true);
+  REQUIRE(b.ctl && b.engine);
+  b.engine->kf_with_refs = true;
+  Controller& ctl = *b.ctl;
+  REQUIRE(write_png(b.root / "fox.png", 64, 32, {0xd0, 0x60, 0x20, 0xff}));
+  auto fox = import_and_wait(ctl, b.pid, b.root / "fox.png");
+  REQUIRE(fox);
+  auto has = [&](const AssetId& id, const char* t) {
+    auto a = ctl.project(b.pid)->asset(id);
+    return a.ok() && std::ranges::find(a->tags, t) != a->tags.end();
+  };
+  auto plan_of = [&](bool scratch, bool refs) {
+    Json req = {{"action", "create"}, {"name", "Fox"}, {"width", 64},
+                {"height", 32}, {"scratch", scratch}};
+    if (refs) {
+      req["refs"] = Json::array({fox->str()});
+    }
+    auto made = ctl.plan_op(b.pid, req);
+    return made.ok() ? jget<std::string>(*made, "plan", "") : std::string();
+  };
+  // A clip the engine can hand back.
+  auto shot = ctl.create_composition(b.pid, project::AssetClass::Composition,
+                                     {64, 32}, {24, 1}, "shot");
+  REQUIRE_OK(shot);
+  auto in_shot = ctl.instantiate(b.pid, *fox, *shot);
+  REQUIRE_OK(in_shot);
+  project::LayerTime t39;
+  t39.duration = 39;
+  REQUIRE_OK(ctl.set_layer_time(b.pid, *shot, in_shot->second, t39));
+  auto movie = ctl.rendered(b.pid, *shot);
+  REQUIRE_OK(movie);
+  const fs::path clip_file = b.root / "clip.mov";
+  fs::copy_file(*movie, clip_file);
+  const fs::path lat = b.root / "lat.vpt";
+  auto land = [&](const std::string& job) {
+    write_tensor(lat, {24, 12, 2, 4});
+    b.engine->finish(*JobId::parse(job), clip_file,
+                     {{"latents", {{"video", lat.string()}}}});
+  };
+  auto read = [&](const std::string& plan) {
+    auto r = ctl.plan_op(b.pid, {{"action", "read"}, {"plan", plan}});
+    return r.ok() ? *r : Json();
+  };
+  auto summary = [&](const std::string& plan) {
+    return ctl.plan_summary(*ctl.project(b.pid), *AssetId::parse(plan));
+  };
+  // The library's plan, two segments, the second held for the first.
+  const std::string lib = plan_of(false, true);
+  REQUIRE(!lib.empty());
+  CHECK(jget(summary(lib), "empty", false));
+  auto ed = ctl.plan_op(
+      b.pid, {{"action", "edit"}, {"plan", lib}, {"scratch", true},
+              {"ops", Json::array(
+                          {{{"op", "add_block"}, {"track", "actions"},
+                            {"frames", 73}, {"text", "A fox trots"}},
+                           {{"op", "add_segment"}, {"frames", 39}},
+                           {{"op", "add_segment"}, {"frames", 34}}})}});
+  REQUIRE_OK(ed);
+  const std::string g2 = (*ed)["made"][2].get<std::string>();
+  REQUIRE_OK(ctl.plan_op(
+      b.pid, {{"action", "edit"}, {"plan", lib}, {"scratch", true},
+              {"op", {{"op", "set_segment"}, {"segment", g2},
+                      {"continue", {{"method", "through"}}}}}}));
+  const AssetId lib_id = *AssetId::parse(lib);
+  CHECK(!has(lib_id, "scratch"));
+  CHECK(!jget(summary(lib), "empty", true));
+  CHECK(jget(summary(lib), "segments", 0) == 2);
+  CHECK(jget(summary(lib), "frames", 0) == 73);
+  auto start = ctl.plan_op(b.pid, {{"action", "start"}, {"plan", lib},
+                                   {"scratch", true}, {"landing", "tray"}});
+  REQUIRE_OK(start);
+  REQUIRE((*start)["jobs"].size() == 1);
+  REQUIRE(b.job(engine::kOpGenerateVideo, 1) != nullptr);
+  land((*start)["jobs"][0].get<std::string>());
+  REQUIRE(b.job(engine::kOpGenerateVideo, 1) != nullptr);
+  Json now = read(lib);
+  const std::string take1 =
+      jget<std::string>(now["doc"]["segments"][0], "take", "");
+  const std::string take2 =
+      jget<std::string>(now["doc"]["segments"][1], "take", "");
+  const AssetId t1 = *AssetId::parse(take1);
+  const AssetId t2 = *AssetId::parse(take2);
+  CHECK(has(t1, "scratch") && has(t1, "tray"));
+  CHECK(has(t2, "scratch") && has(t2, "tray"));
+  CHECK(jget<std::string>(summary(lib), "take", "") == take1);
+  land(jget<std::string>(now["takes"][take2], "job", ""));
+  std::optional<AssetId> comp;
+  REQUIRE(eventually([&] {
+    auto all = ctl.project(b.pid)->assets();
+    for (const auto& x : *all) {
+      if (jget<std::string>(x.extra, "plan", "") == lib && has(x.id, "tray")) {
+        comp = x.id;
+      }
+    }
+    return comp.has_value();
+  }, 10));
+  CHECK(has(*comp, "scratch"));
+  // One take accepted: it alone. Then the timeline: its takes with it.
+  REQUIRE_OK(ctl.accept_scratch(b.pid, t1));
+  CHECK(!has(t1, "scratch") && has(t2, "scratch") && has(*comp, "scratch"));
+  REQUIRE_OK(ctl.accept_scratch(b.pid, *comp));
+  CHECK(!has(*comp, "scratch") && !has(t2, "scratch"));
+
+  // The tray's plan, a scratch picture in its row: kept with it, filed in
+  // Plans -- its take not.
+  REQUIRE(write_png(b.root / "hen.png", 64, 32, {0x20, 0x60, 0xd0, 0xff}));
+  auto hen = import_and_wait(ctl, b.pid, b.root / "hen.png");
+  REQUIRE(hen);
+  REQUIRE_OK(ctl.mark_scratch(b.pid, *hen, true));
+  const std::string tray = plan_of(true, false);
+  const AssetId tray_id = *AssetId::parse(tray);
+  auto ed2 = ctl.plan_op(
+      b.pid,
+      {{"action", "edit"}, {"plan", tray}, {"scratch", true},
+       {"ops", Json::array({{{"op", "set"},
+                             {"fields", {{"refs", Json::array({hen->str()})}}}},
+                            {{"op", "add_segment"}, {"frames", 39}},
+                            {{"op", "add_block"}, {"track", "actions"},
+                             {"frames", 39}, {"text", "A hen pecks"}}})}});
+  REQUIRE_OK(ed2);
+  CHECK(has(tray_id, "scratch") && has(tray_id, "tray"));
+  CHECK(has(*hen, "scratch"));
+  const std::string h1 = (*ed2)["made"][1].get<std::string>();
+  auto mk = ctl.plan_op(b.pid, {{"action", "generate"}, {"plan", tray},
+                                {"segment", h1}, {"scratch", true}});
+  REQUIRE_OK(mk);
+  const AssetId ht = *AssetId::parse(jget<std::string>(*mk, "asset", ""));
+  REQUIRE(b.job(engine::kOpGenerateVideo, 1) != nullptr);
+  land(jget<std::string>(*mk, "job", ""));
+  REQUIRE_OK(ctl.accept_scratch(b.pid, tray_id));
+  CHECK(!has(tray_id, "scratch") && has(tray_id, "tray"));
+  CHECK(!has(*hen, "scratch"));
+  CHECK(has(ht, "scratch"));
+  CHECK(!ctl.project(b.pid)->asset(tray_id)->folder.empty());
+  // Put together outside Gen: the project's, the take made on Gen too.
+  auto out = ctl.plan_op(b.pid, {{"action", "start"}, {"plan", tray},
+                                 {"scratch", false},
+                                 {"landing", "library"}});
+  REQUIRE_OK(out);
+  const auto oc = AssetId::parse(jget<std::string>(*out, "composition", ""));
+  REQUIRE(oc.has_value());
+  CHECK(!has(*oc, "scratch") && !has(*oc, "tray"));
+  CHECK(!has(ht, "scratch"));
+  // A tray's plan changed in Edit: the project's from then on. Saying
+  // nothing (valtzctl, an agent): where the plan is.
+  const std::string moved = plan_of(true, false);
+  REQUIRE_OK(ctl.plan_op(b.pid, {{"action", "edit"}, {"plan", moved},
+                                 {"ops", Json::array(
+                                     {{{"op", "add_segment"}, {"frames", 39}},
+                                      {{"op", "add_block"},
+                                       {"track", "actions"}, {"frames", 39},
+                                       {"text", "A hen runs"}}})}}));
+  CHECK(has(*AssetId::parse(moved), "scratch"));
+  auto quiet = ctl.plan_op(
+      b.pid, {{"action", "generate"}, {"plan", moved},
+              {"segment", read(moved)["doc"]["segments"][0]["id"]}});
+  REQUIRE_OK(quiet);
+  CHECK(has(*AssetId::parse(jget<std::string>(*quiet, "asset", "")),
+            "scratch"));
+  REQUIRE_OK(ctl.plan_op(b.pid, {{"action", "edit"}, {"plan", moved},
+                                 {"scratch", false},
+                                 {"op", {{"op", "add_segment"},
+                                         {"frames", 39}}}}));
+  CHECK(!has(*AssetId::parse(moved), "scratch"));
+  REQUIRE_OK(ctl.undo(b.pid));
+  REQUIRE_OK(ctl.undo(b.pid));
+  CHECK(has(*AssetId::parse(moved), "scratch"));
+}
+
+// A segment whose model is here as its configuration alone (FL2VA's
+// frame) and for which no DiT was chosen runs on the one the segment
+// before ran on, said -- it was refused, its first take made; and one
+// continued THROUGH the end of a take that kept no latents is made, the
+// tail encoded, where asking for them refused it (pi-H3's DWD takes keep
+// none, 2026-12-15).
+TEST(controller, a_plans_second_segment_is_made_after_its_first)
+{
+  RegenBench b("plan-second", false, false, false, false, {}, true);
+  REQUIRE(b.ctl && b.engine);
+  Controller& ctl = *b.ctl;
+  // FL2VA's own weights gone, its encoder beside it: its configuration
+  // is laid, and alone.
+  {
+    const fs::path repo = b.root / "models" / "MiniMaxAI" / "MiniMax-H3";
+    std::error_code ec;
+    fs::remove_all(repo / "FL2VA", ec);
+    for (const char* f :
+         {"text_encoder/model-00001-of-00014.safetensors",
+          "text_encoder/config.json", "text_encoder/chat_template.json",
+          "text_encoder/merges.txt",
+          "text_encoder/preprocessor_config.json",
+          "text_encoder/tokenizer_config.json", "text_encoder/tokenizer.json",
+          "text_encoder/video_preprocessor_config.json",
+          "text_encoder/vocab.json",
+          "FL2VA/video_vae/source/model.safetensors",
+          "FL2VA/audio_vae/model.safetensors"}) {
+      fs::create_directories((repo / f).parent_path());
+      std::ofstream(repo / f) << "w";
+    }
+  }
+  ctl.rescan_models();
+  CHECK(ctl.model_store().info(*ctl.catalog().find("minimax-h3-fl2va"))
+            .frame);
+  auto made = ctl.plan_op(b.pid, {{"action", "create"},
+                                  {"name", "Two"},
+                                  {"width", 64},
+                                  {"height", 32}});
+  REQUIRE_OK(made);
+  const std::string plan = jget<std::string>(*made, "plan", "");
+  auto ed = ctl.plan_op(
+      b.pid,
+      {{"action", "edit"},
+       {"plan", plan},
+       {"ops",
+        Json::array({{{"op", "add_block"}, {"track", "actions"},
+                      {"frames", 80}, {"text", "A fox trots on"}},
+                     {{"op", "add_segment"}, {"frames", 39}},
+                     {{"op", "add_segment"}, {"frames", 34}}})}});
+  REQUIRE_OK(ed);
+  const std::string g1 = (*ed)["made"][1].get<std::string>();
+  const std::string g2 = (*ed)["made"][2].get<std::string>();
+  REQUIRE_OK(ctl.plan_op(
+      b.pid,
+      {{"action", "edit"},
+       {"plan", plan},
+       {"ops",
+        Json::array({{{"op", "set_segment"}, {"segment", g1},
+                      {"custom", true}, {"tuning", {{"pi_h3", true}}}},
+                     {{"op", "set_segment"}, {"segment", g2},
+                      {"continue", {{"method", "through"}}}}})}}));
+  const auto make = [&](const std::string& seg) {
+    return ctl.plan_op(b.pid, {{"action", "generate"},
+                               {"plan", plan},
+                               {"segment", seg}});
+  };
+  auto t1 = make(g1);
+  REQUIRE_OK(t1);
+  CHECK(!t1->contains("runs_on_dit"));
+  REQUIRE(b.job(engine::kOpGenerateVideo, 1) != nullptr);
+  // Its clip handed back, no latents with it.
+  REQUIRE(write_png(b.root / "fox.png", 64, 32, {0xd0, 0x60, 0x20, 0xff}));
+  auto fox = import_and_wait(ctl, b.pid, b.root / "fox.png");
+  REQUIRE(fox);
+  auto shot = ctl.create_composition(b.pid, project::AssetClass::Composition,
+                                     {64, 32}, {24, 1}, "shot");
+  REQUIRE_OK(shot);
+  auto in_shot = ctl.instantiate(b.pid, *fox, *shot);
+  REQUIRE_OK(in_shot);
+  project::LayerTime t39;
+  t39.duration = 39;
+  REQUIRE_OK(ctl.set_layer_time(b.pid, *shot, in_shot->second, t39));
+  auto movie = ctl.rendered(b.pid, *shot);
+  REQUIRE_OK(movie);
+  const fs::path clip_file = b.root / "clip.mov";
+  fs::copy_file(*movie, clip_file);
+  b.engine->finish(*JobId::parse(jget<std::string>(*t1, "job", "")),
+                   clip_file, Json::object());
+  // The second: pi-H3 as the first (Flash, first of those here, not), its
+  // guide encoded.
+  auto t2 = make(g2);
+  REQUIRE_OK(t2);
+  CHECK(jget<std::string>(jget(*t2, "runs_on_dit", Json::object()), "dit",
+                          "").find("pi-H3") != std::string::npos);
+  const auto job = JobId::parse(jget<std::string>(*t2, "job", ""));
+  REQUIRE(job);
+  REQUIRE(eventually([&] { return b.engine->spec(*job) != nullptr; }, 10));
+  const engine::JobSpec* s2 = b.engine->spec(*job);
+  REQUIRE(s2 != nullptr);
+  CHECK(jget<std::string>(s2->params, "dit_model", "")
+            .starts_with("minimax-h3-fl2va-pruned"));
+  CHECK(jget(s2->params, "continue_guide", Json()).is_object());
+  CHECK(!s2->params.contains("continue_latent"));
+  auto after = ctl.plan_op(b.pid, {{"action", "read"}, {"plan", plan}});
+  REQUIRE_OK(after);
+  CHECK((*after)["states"][g2]["continuation"] == "current");
+}
+
+// TO MULTI-SHOT PLAN (DESIGN §4aa): a video prompt set up as a plan by
+// the agent with the PLANNER's tools ("plan") -- the plan's tools that
+// make, read and edit it, a segment's prompt built, the looking ones;
+// nothing that makes a clip. Its guide and the Video card's settings in
+// its system message, the plan it made in its state; a three-track block
+// named as a group read as its track; a key left out said by name.
+TEST(agent, a_video_prompt_is_set_up_as_a_plan)
+{
+  auto root = test::temp_dir("agent-plan");
+  auto script = std::make_shared<ScriptedBackend::Shared>();
+  ControllerConfig cfg;
+  cfg.support_root = root / "support";
+  cfg.model_roots = {root / "models"};
+  cfg.with_engine = false;
+  cfg.extensions = false;
+  cfg.agent_backend = [script] {
+    return std::unique_ptr<agent::Backend>(
+        std::make_unique<ScriptedBackend>(script));
+  };
+  auto made = Controller::create(cfg);
+  REQUIRE_OK(made);
+  Controller& ctl = **made;
+  auto pid = ctl.create_project(root / "P.valtz", "plan");
+  REQUIRE_OK(pid);
+
+  script->replies = {
+      {call("create_plan", {{"name", "Paper Boat"}, {"width", 832},
+                            {"height", 480}, {"fps", 24}})},
+      {call("edit_plan",
+            {{"plan", "$plan"},
+             {"ops",
+              Json::array(
+                  {{{"op", "add_track"}, {"group", "subjects"},
+                    {"name", "Girl"}, {"kind", "subject"},
+                    {"text", "a girl in a yellow raincoat"}},
+                   {{"op", "add_track"}, {"group", "subjects"},
+                    {"name", "Street"}, {"kind", "environment"},
+                    {"text", "an old city street at night, rain"}},
+                   // As a planner wrote it: the track named as a group.
+                   {{"op", "add_block"}, {"group", "actions"},
+                    {"start", 0}, {"end", 120}, {"shot", "new"},
+                    {"text", "a paper boat drifts down the gutter"}},
+                   {{"op", "add_block"}, {"track", "actions"},
+                    {"start", 120}, {"end", 240}, {"shot", "new"},
+                    {"text", "the girl runs alongside, laughing"}},
+                   {{"op", "add_block"}, {"track", "camera"},
+                    {"start", 0}, {"end", 240},
+                    {"text", "low angle, tracking"}},
+                   {{"op", "add_segment"}, {"frames", 124}},
+                   {{"op", "add_segment"}, {"frames", 124}}})}})},
+      // A key left out: said by name, not "The plan has no .".
+      {call("edit_plan",
+            {{"plan", "$plan"},
+             {"ops", Json::array({{{"op", "remove_block"},
+                                   {"track", "a3"}}})}})},
+      // Not a planner's: refused as no tool.
+      {call("plan_segment", {{"plan", "$plan"}, {"segment", "g1"},
+                             {"do", "make"}})},
+      {call("get_plan", {{"plan", "$plan"}})}};
+
+  AgentRequest req;
+  req.project = *pid;
+  req.prompt = "A paper boat drifts down a gutter; a girl runs after it.";
+  req.review = false;
+  req.skills = "plan";
+  req.render = {{"width", 832}, {"height", 480}, {"fps", 24},
+                {"seconds", 5.0}};
+  auto id = ctl.agent_start(req);
+  REQUIRE_OK(id);
+  const Json st = agent_wait(ctl, *id, "done");
+  CHECK(jget<std::string>(st, "state", "") == "done");
+  CHECK(jget<std::string>(st, "skills", "") == "plan");
+
+  {
+    std::lock_guard lk(script->mu);
+    REQUIRE(!script->offered.empty());
+    const auto& tools = script->offered.front();
+    auto has = [&](const char* t) {
+      return std::ranges::find(tools, t) != tools.end();
+    };
+    CHECK(has("create_plan") && has("edit_plan") && has("get_plan"));
+    CHECK(has("build_segment_prompt") && has("list_models"));
+    CHECK(!has("plan_segment") && !has("start_plan"));
+    CHECK(!has("generate_video") && !has("add_text"));
+    const std::string sys = script->seen.front().front().content;
+    CHECK(sys.find("a video prompt set up as a multi-shot plan") !=
+          std::string::npos);
+    CHECK(sys.find("832 x 480 pixels at 24 fps, one clip 5 s long") !=
+          std::string::npos);
+    CHECK(sys.find("its model Auto") != std::string::npos);
+  }
+
+  // Each step as it went.
+  const Json steps = jget(st, "steps", Json::array());
+  REQUIRE(steps.size() == 5);
+  CHECK(jget<std::string>(steps[0], "state", "") == "done");
+  CHECK(jget<std::string>(steps[1], "state", "") == "done");
+  CHECK(jget<std::string>(steps[2], "state", "") == "failed");
+  CHECK(jget<std::string>(steps[2], "error", "").find("“block”") !=
+        std::string::npos);
+  CHECK(jget<std::string>(steps[3], "state", "") == "failed");
+  CHECK(jget<std::string>(steps[3], "error", "").find("no tool") !=
+        std::string::npos);
+
+  // The plan it made, in its state: the Planner opens it.
+  const std::string plan = jget<std::string>(st, "plan", "");
+  REQUIRE(!plan.empty());
+  auto r = ctl.plan_op(*pid, {{"action", "read"}, {"plan", plan}});
+  REQUIRE_OK(r);
+  const Json doc = jget(*r, "doc", Json::object());
+  CHECK(jget(doc, "width", 0) == 832);
+  CHECK(jget(doc, "subjects", Json::array()).size() == 2);
+  CHECK(jget(doc, "actions", Json::array()).size() == 2);
+  CHECK(jget(doc, "camera", Json::array()).size() == 1);
+  CHECK(jget(doc, "segments", Json::array()).size() == 2);
+  // Nothing made.
+  CHECK(ctl.tasks().empty());
+  REQUIRE_OK(ctl.agent_stop(*id));
+}
+
+// THE TASK QUEUE FOR THE AGENT (and MCP's clients, the same tools):
+// list_tasks tells this project's tasks -- state, position, the asset
+// each makes, whether the session asked for it -- and cancel_task stops
+// one by its job; a job that is no task, or another project's, refused.
+TEST(agent, tasks_are_listed_and_cancelled)
+{
+  auto root = test::temp_dir("agent-tasks");
+  const fs::path krea = root / "models" / "krea" / "Krea-2-Turbo";
+  fs::create_directories(krea);
+  std::ofstream(krea / "model.safetensors") << "w";
+  auto script = std::make_shared<ScriptedBackend::Shared>();
+  ControllerConfig cfg;
+  cfg.support_root = root / "support";
+  cfg.model_roots = {root / "models"};
+  cfg.with_engine = false;
+  cfg.extensions = false;
+  HeldEngine* engine = nullptr;
+  cfg.engine_factory = [&engine] {
+    auto e = std::make_unique<HeldEngine>();
+    engine = e.get();
+    return std::unique_ptr<engine::Engine>(std::move(e));
+  };
+  cfg.agent_backend = [script] {
+    return std::unique_ptr<agent::Backend>(
+        std::make_unique<ScriptedBackend>(script));
+  };
+  auto made = Controller::create(cfg);
+  REQUIRE_OK(made);
+  REQUIRE(engine != nullptr);
+  Controller& ctl = **made;
+  auto pid = ctl.create_project(root / "T.valtz", "tasks");
+  REQUIRE_OK(pid);
+  auto other = ctl.create_project(root / "O.valtz", "other");
+  REQUIRE_OK(other);
+  auto ask = [&](ProjectId p, const char* words) {
+    GenerateImageRequest req;
+    req.project = p;
+    req.prompt = words;
+    req.model = "krea2-turbo";
+    req.width = 64;
+    req.height = 64;
+    return ctl.generate_image(req);
+  };
+  auto j1 = ask(*pid, "a red fox");
+  REQUIRE_OK(j1);
+  auto j2 = ask(*pid, "a blue boat");
+  REQUIRE_OK(j2);
+  auto j3 = ask(*other, "a green kite");
+  REQUIRE_OK(j3);
+  engine->start(*j1);
+
+  script->replies = {
+      {call("list_tasks", Json::object())},
+      {call("cancel_task", {{"job", j2->str()}})},
+      {call("cancel_task", {{"job", j3->str()}})},
+      {call("cancel_task", {{"job", "not-a-job"}})},
+      {call("list_tasks", Json::object())}};
+  AgentRequest req;
+  req.project = *pid;
+  req.prompt = "What is running? Cancel the boat.";
+  req.review = false;
+  auto id = ctl.agent_start(req);
+  REQUIRE_OK(id);
+  const Json st = agent_wait(ctl, *id, "done");
+  const Json steps = jget(st, "steps", Json::array());
+  REQUIRE(steps.size() == 5);
+
+  // The list: this project's two, in order; the other project's counted.
+  const Json listed = jget(steps[0], "result", Json::object());
+  const Json ts = jget(listed, "tasks", Json::array());
+  REQUIRE(ts.size() == 2);
+  CHECK(jget<std::string>(ts[0], "job", "") == j1->str());
+  CHECK(jget<std::string>(ts[0], "state", "") == "running");
+  CHECK(jget<std::string>(ts[1], "state", "") == "queued");
+  CHECK(jget<std::string>(ts[1], "runs_on", "") == "this Mac");
+  CHECK(!jget(ts[0], "yours", true));
+  CHECK(jget(listed, "other_projects", 0) == 1);
+  // The boat cancelled; the other project's and a bad id refused.
+  CHECK(jget<std::string>(steps[1], "state", "") == "done");
+  CHECK(jget<std::string>(jget(steps[1], "result", Json::object()),
+                          "cancelled", "") == j2->str());
+  CHECK(jget<std::string>(steps[2], "state", "") == "failed");
+  CHECK(jget<std::string>(steps[2], "error", "").find("another project")
+        != std::string::npos);
+  CHECK(jget<std::string>(steps[3], "state", "") == "failed");
+  // Then the fox alone is listed.
+  const Json after = jget(jget(steps[4], "result", Json::object()),
+                          "tasks", Json::array());
+  REQUIRE(after.size() == 1);
+  CHECK(jget<std::string>(after[0], "job", "") == j1->str());
+  // The tools as MCP's clients are given them.
+  {
+    std::lock_guard lk(script->mu);
+    const auto& tools = script->offered.front();
+    CHECK(std::ranges::find(tools, "list_tasks") != tools.end());
+    CHECK(std::ranges::find(tools, "cancel_task") != tools.end());
+  }
+  REQUIRE_OK(ctl.agent_stop(*id));
 }

@@ -35,6 +35,9 @@ protocol TuningHost: AnyObject {
     func loadTuning(_ t: Tuning, base: Preference?)
     /// A note to the person (a tune saved).
     func tuningNote(_ text: String)
+    /// The app it is shown in: downloads asked from the panel (a method's
+    /// parts), the jobs they run as.
+    var tuningApp: AppModel? { get }
 }
 
 /// A tune saved in the project: a text asset tagged "tune", naming its
@@ -73,6 +76,31 @@ extension TuningHost {
         // they go back to the preset's.
         settleTuning(t, stepsFollow: o?.fixedSteps != nil
                                      || o?.type == "sigmas")
+    }
+
+    /// Several options changed at once -- one capsule of the panel (pi-H3
+    /// at 2 steps, DWD: its switch, its steps, its decode) -- settled
+    /// together, so no half of it is settled alone.
+    func setTunings(flags: [String: Bool] = [:],
+                    choices: [String: String] = [:],
+                    resets: [String] = []) {
+        guard let info = tuningInfo else { return }
+        var t = info.tuning
+        for (k, v) in flags { t.flags[k] = v }
+        for (k, v) in choices { t.choices[k] = v }
+        for k in resets { t.numbers[k] = nil }
+        let follow = (flags.keys.map { $0 } + choices.keys.map { $0 })
+            .contains { k in
+                info.options.first { $0.key == k }?.fixedSteps != nil
+            }
+        settleTuning(t, stepsFollow: follow)
+    }
+
+    /// The values settled again as they are: what is installed changed
+    /// (a method's part downloaded), and with it what is offered.
+    func resettleTuning() {
+        guard let info = tuningInfo else { return }
+        settleTuning(info.tuning, stepsFollow: false)
     }
 
     // Tunes: Custom's values saved in the project, loaded back.
@@ -259,10 +287,11 @@ extension TuningHost {
     }
 
     /// How many LoRAs run at once: vpipe's slots (eight), less HyperFlow's,
-    /// Pika H3 Flex's or TaoMate's adapter.
+    /// Pika H3 Flex's, AnyFlow 2.0's or TaoMate's adapter.
     func loraSlots(_ t: Tuning, _ info: TuningInfo) -> Int {
         (info.loraOption?.slots ?? 8)
             - (t.flags["hyperflow"] == true || t.flags["pika_flex"] == true
+                || t.flags["anyflow2"] == true
                 || t.flags["pi_h3"] == true
                 || t.flags["ultraframe"] == true
                 || t.flags["taomate"] == true ? 1 : 0)
@@ -272,12 +301,23 @@ extension TuningHost {
     /// full, it takes one of another's -- a LoRA of one's own before the
     /// Turbo LoRA. The Turbo LoRA turned on or off takes the steps its
     /// preset runs with it, or without.
-    func setLoRA(_ path: String, scale: Double? = nil, on: Bool? = nil) {
+    /// `pass`: of two passes, the one it runs in (0 both).
+    func setLoRA(_ path: String, scale: Double? = nil, on: Bool? = nil,
+                 pass: Int? = nil) {
         guard let info = tuningInfo,
               let i = info.tuning.loras.firstIndex(where: { $0.path == path })
         else { return }
         var t = info.tuning
         if let scale { t.loras[i].scale = scale }
+        if let pass {
+            t.loras[i].pass = pass == 0 ? nil : pass
+            // The shifts are the first pass's: the few-step LoRA's own
+            // while it runs there, else the model's.
+            if path == info.turboLoRA {
+                t.numbers["video_shift"] = nil
+                t.numbers["audio_shift"] = nil
+            }
+        }
         if let on {
             // (One whose file is gone takes no slot.)
             let others = t.loras.indices.filter {
@@ -289,7 +329,8 @@ extension TuningHost {
             }
             t.loras[i].on = on
         }
-        settleTuning(t, stepsFollow: on != nil && path == info.turboLoRA)
+        settleTuning(t, stepsFollow: (on != nil || pass != nil)
+                         && path == info.turboLoRA)
     }
 
     /// The ACCELERATION LoRA Custom runs (the panel's quick pick: the
@@ -314,8 +355,9 @@ extension TuningHost {
                 l.on = true
             }
             t.loras.insert(l, at: 0)
-            for k in ["hyperflow", "pika_flex", "pi_h3", "hyperflow_flash",
-                      "ultraframe", "taomate", "taomate_lora"]
+            for k in ["hyperflow", "pika_flex", "anyflow2", "pi_h3",
+                      "hyperflow_flash", "ultraframe", "taomate",
+                      "taomate_lora"]
                 where t.flags[k] == true {
                 t.flags[k] = false
             }

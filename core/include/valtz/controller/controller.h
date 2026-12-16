@@ -39,6 +39,7 @@
 
 #include "valtz/assist/assistant.h"
 #include "valtz/assist/segments.h"
+#include "valtz/assist/shot-plan.h"
 #include "valtz/base/paths.h"
 #include "valtz/base/result.h"
 #include "valtz/cache/cache-store.h"
@@ -75,6 +76,7 @@
 #include <array>
 #include <atomic>
 #include <filesystem>
+#include <condition_variable>
 #include <functional>
 #include <map>
 #include <memory>
@@ -295,11 +297,27 @@ struct GenerateVideoRequest {
   // where vpipe lays them beside references); `first` beside them keeps
   // its subject but not always its scene.
   std::vector<AssetId> references;
-  // A SOUND the clip is MADE TO (catalog `audio_guide`: FL2VA): a sound,
-  // or a clip's sound, pinned over the clip from its first frame -- the
-  // picture follows it, lips with a voice -- and kept as its sound.
+  // A SOUND the clip is MADE TO (catalog `soundtrack`: FL2VA, Ref2VA): a
+  // sound, or a clip's sound, from the clip's first frame -- the picture
+  // follows it, lips with a voice -- and kept as its sound. Held clean in
+  // the soundtrack's own place where vpipe does (minimax-h3-pins/1); an
+  // older one lays it beside as a guide (catalog `audio_guide`: FL2VA).
   // Not with a clip continued through its end (that keeps its own).
   std::optional<AssetId> audio_guide;
+  // PICTURES PINNED at frames of the clip (catalog `pins`: FL2VA and
+  // Ref2VA; vpipe's minimax-h3-pins/1), Viggle-Remake's keyframe lock:
+  // the clip passes through each at its frame -- `frame` of the clip as
+  // asked, a clip continued through its end's counted after the tail it
+  // redoes; -1 its last. Held for the denoise's first `steps` steps, the
+  // rest run without it (0: held to its end): a short hold settles where
+  // things are and leaves the motion free. Beside references -- a picture
+  // may be one of them too, as Viggle's are -- keyframes or neither.
+  struct PinnedPicture {
+    AssetId      picture;
+    std::int32_t frame = 0;
+    std::int32_t steps = 0;
+  };
+  std::vector<PinnedPicture> pins;
   // A CONTROL CLIP the clip FOLLOWS (catalog `controlnet`: FL2VA under
   // alibaba-pai's MiniMax-H3-Fun-Controlnet-Union, vpipe 09df9cab): an
   // edge map, a depth map, a pose skeleton, line segments, a scribble --
@@ -308,6 +326,23 @@ struct GenerateVideoRequest {
   // VAE for the control blocks. From words alone: nothing else in the row
   // is read beside it (the release trained on text to video only).
   std::optional<AssetId> control;
+  // FURTHER CONTROL CLIPS beside `control` -- a depth and a pose, as
+  // ComfyUI chains its ControlNets: each runs the ControlNet in a stream
+  // of its own, their contributions SUMMED (the engine's
+  // several_controls). And a STRENGTH each, `control` first: none, and
+  // Custom's ControlNet strength is SHARED between them (one control, all
+  // of it) -- summed past ~1 the clip washes out.
+  std::vector<AssetId> more_controls;
+  std::vector<double> control_strengths;
+  // INPAINTED (the same ControlNet's inpaint condition, DESIGN §4e): the
+  // clip `inpaint` regenerated where `inpaint_mask` is white, kept
+  // elsewhere -- a mask clip or picture (a matte) as it is, a markup or a
+  // timeline as a SILHOUETTE of its markup (Controller::make_inpaint_mask
+  // makes one over a clip). `inpaint` unset: the clip the timeline was
+  // drawn over. Beside a control (the regions follow it) or alone; made
+  // in one pass (a 2K refine would redraw what is kept).
+  std::optional<AssetId> inpaint;
+  std::optional<AssetId> inpaint_mask;
   // Clips and sounds of `references` kept WHOLE. The others are CUT to
   // the clip's length -- its frames at its rate, by the model's
   // reference encoder (vpipe's `whole_references` says which not), as
@@ -514,6 +549,9 @@ struct EnhancePromptRequest {
   double                 fps = 0;
   std::optional<AssetId> continue_from;
   bool                   reference_sound = false;
+  // The clips and sounds read whole (GenerateVideoRequest::whole): a
+  // clip's frames are shown over all of it, not the clip's length.
+  std::vector<AssetId>   whole;
   // The picture it ENDS on, with `base` the one it opens on (FL2VA) --
   // or alone (L2VA): the guide's mode, its instruction line written by
   // Valtz.
@@ -587,7 +625,10 @@ struct AgentRequest {
   // (pictures made, texts kept), holding nothing; "none" -- no guide, no
   // tool: words, and the pictures attached to them; "procedural" -- the
   // procedural guide and its tools (DESIGN §4t): PROGRAMS written and
-  // drawn, kept as assets, holding nothing.
+  // drawn, kept as assets, holding nothing; "plan" -- the planner's
+  // guide and tools (DESIGN §4aa): the request, a video prompt, SET UP as
+  // a multi-shot plan, nothing generated, holding nothing (its state's
+  // "plan" the plan it made).
   std::string            skills = "full";
   // A procedural session's size and length to draw at unless the person
   // asks for another -- the app's card: {"width", "height", "seconds"
@@ -595,6 +636,8 @@ struct AgentRequest {
   // person set them and sees them: the model's own size, length or rate
   // is taken only where the person's words name it ("a 10 s loop",
   // "1920 x 1080"); without, they are defaults the model may change.
+  // A planner's: the Video card's {"width", "height", "fps", "seconds",
+  // "model" (none: Auto), "model_name"}, the plan set up at it.
   Json                   render = Json::object();
   // SKILLS the person loaded with the request (agent::read_skill: a
   // folder with a SKILL.md, or one): read now, their text given to the
@@ -620,6 +663,15 @@ public:
   const models::ModelStore& model_store() const noexcept { return *_store; }
   std::string version() const;
   std::string engine_description() const;
+  // A control clip may lie beside a first or last frame, references, a
+  // sound or a continuation through a clip's end (the engine's
+  // control_beside_conditions); else a clip following one is made from
+  // words alone. The app keeps the rest of the row only where it may.
+  bool control_beside_conditions() const;
+  // Several control clips at once (the engine's several_controls).
+  bool several_controls() const;
+  // Pictures pinned at frames, a soundtrack held (its pins_pictures).
+  bool pins_pictures() const;
   // Who wrote a file Valtz hands out: "Valtz 0.1.0 build 141 (Vpipe 0.1
   // 29ef2378*0)" (base/version.h). An export stamps its own; a picture
   // flattened to a file, shared or dragged out, is stamped by stamp_file
@@ -1440,6 +1492,36 @@ public:
   // "model"?: refused, kTuneOtherModel, for another model's) ->
   // {"asset", "name", "model", "values", "preference"?}.
   Result<Json> tune_op(ProjectId, const Json& req);
+  // THE MULTI-SHOT PLANNER (DESIGN §4aa, controller/plans.cc): a PLAN is
+  // a text asset tagged "plan" whose words are its document
+  // (assist/shot-plan.h) -- its subjects, actions, camera, guides and its
+  // SEGMENTS, each one generation. `req`'s "action":
+  //   "create"   {"name"?, "fps"?: [n, d], "width"?, "height"?, "refs"?,
+  //               "scratch"?: in the scratch tray (Gen's)} -> as "read"
+  //   "list"     -> {"plans": [{"asset", "name", "segments", "length"}]}
+  //   "read"     {"plan"} -> {"plan", "name", "doc", "states", "shots",
+  //               "length", "models": those that make its rate, "takes":
+  //               {asset: {"state", "name", "job"?}}, "running"}
+  //   "edit"     {"plan", "ops": [op...] | "op": {...}} -- each an
+  //               assist::edit_plan op, all ONE command -> as "read" with
+  //               "made": [the ids the ops made]
+  //   "build_prompt" {"plan", "segment"} -> as "read" with "prompt"
+  //   "enhance_prompt" {"plan", "segment"} -> {"job"}: the reply its
+  //               prompt, enhanced, as it comes
+  //   "generate" {"plan", "segment"} -> {"job", "asset"}: a TAKE, made
+  //               as Start would make the clip, chosen
+  //   "start"    {"plan", "landing": "tray" | "timeline" | "library",
+  //               "onto"?, "offset"?} -> {"jobs", "run"} -- every segment
+  //               without a current take made, in order, then the takes
+  //               PUT TOGETHER (a timeline) and landed so -- or, all made,
+  //               {"composition"} at once
+  //   "assemble" {"plan", "landing"...} -> {"composition"}
+  Result<Json> plan_op(ProjectId, const Json& req);
+  static bool is_plan(const project::Asset&);
+  // A plan told in sum, for its tile: {"segments", "frames", "seconds",
+  // "width", "height", "empty" (nothing laid out), "take" (its first
+  // chosen take that is made, "" none)}; null when it is no plan.
+  Json plan_summary(const project::Project&, AssetId) const;
   // A result placed in the project's composition (DESIGN §6a). None yet:
   // made of it -- a picture makes a still at its size, a clip a timeline
   // at its size and rate, a song a timeline of sound. A result of the
@@ -1713,6 +1795,13 @@ public:
                       bool control = false) const;
   // What decides the options beyond the catalog, for `m`.
   models::TuningContext tuning_context(const models::ModelEntry& m) const;
+  // Each few-step METHOD's parts in `options` (Custom's HyperFlow, Pika
+  // H3 Flex, AnyFlow 2.0, pi-H3, DWD UltraFrame, HyperFlow H3 Flash,
+  // TaoMate, VDN): "parts", the catalog models it runs on -- each
+  // {id, name, disk_gb, state (here | downloading | partial |
+  // to_download), gated, role: "needs" | "one_of" | "mode", mode} --
+  // what the Tune panel's badge lists, to download from there.
+  void tuning_parts_(const models::ModelEntry& m, Json& options) const;
   // THE UPSCALERS' OPTIONS (Settings › Upscaling, DESIGN §4f): what
   // Favor's Custom is to a generation, for jobs that have no card to set
   // them on -- each upscaler's acceleration tiers (int8 GEMM, Sage, Sol
@@ -1815,6 +1904,12 @@ public:
   // the pick would not take it); "" none.
   void set_assistant(std::string id) { _assistant = std::move(id); }
   bool assistant_mtp(const models::ModelEntry& m) const;
+  // A helper's DFlash drafter (catalog engine.vpipe.dflash_drafter) --
+  // or, where that one is not here and the one it replaced is
+  // (dflash_drafter_was: RadixArk's safetensors before unsloth's GGUF of
+  // it), that one. nullptr: none named.
+  const models::ModelEntry* dflash_drafter_of(
+      const models::ModelEntry& m) const;
   // Settings > Agentic Helper: the helper CHOSEN, by catalog id, "" Auto
   // (the tier's pick). Kept in <support>/assistant.json, so the app and
   // valtzctl take the same one. A choice not installed -- removed,
@@ -2476,6 +2571,14 @@ public:
   // frames: the frame a still shows of a clip). One command.
   Result<AssetId> grab_frame(ProjectId, AssetId asset, std::int64_t frame,
                              std::string name = {});
+  // An INPAINT MASK to draw (DESIGN §4e): a timeline of `clip`'s frame,
+  // rate and length -- "<clip> mask" -- the clip on its first layer and a
+  // blank markup over its whole length on the next, for the markup tools:
+  // what is drawn there is made again, the rest kept. As a mask it is
+  // drawn as a silhouette (its markup alone); the clip it masks is the
+  // one under it. One command; the timeline and the markup's layer.
+  Result<std::pair<AssetId, std::string>> make_inpaint_mask(
+      ProjectId, AssetId clip, std::string name = {});
   // `model`'s prompt outline (assist::prompt_outline: its catalog
   // `prompting.outline`), written for a prompt row holding `row`, in
   // `language` ("": the UI's); "" when it has none. What an empty prompt
@@ -2532,7 +2635,9 @@ public:
   };
   Result<std::vector<HistoryState>> history(ProjectId);
 
-  Status cancel(JobId);
+  // `by`: who asked, for the log -- a clip stopped at its last step reads
+  // like one the engine gave up on, unless it says.
+  Status cancel(JobId, std::string_view by = "the person");
   const JobTable& jobs() const noexcept { return _jobs; }
 
   // ---- the TASK QUEUE (DESIGN §3a) -------------------------------------
@@ -2553,6 +2658,21 @@ public:
   // (the names of the models whose downloads it waits for; then it is
   // in no line, its position its runner's next)}].
   Json tasks() const;
+
+  // A task's LIVE PREVIEW -- the TAE's frames as it denoises (a picture,
+  // or a clip whole each step), a 2K clip's decoded draft, a program's
+  // frame -- as the stage shows it: {"job", "state", "op", "model",
+  // "asked" (the request wants one), "tae" (the model's previewer: its
+  // id, name, "installed") , "previews" (how many came so far), and the
+  // latest's "step", "steps", "progress", "phase", "kind" (picture |
+  // clip), "frames", "fps", "width", "height", "age_ms"; "draft" a 2K
+  // clip's draft; "note" why there is none}. With `out` the latest is
+  // written there too -- a .png a frame (`frame`, -1 the last), an .mp4 /
+  // .mov the clip (media::write_frames) -- and named as "file". Only
+  // while it runs: a task ended keeps none.
+  Result<Json> task_preview(JobId job,
+                            const std::filesystem::path& out = {},
+                            std::int64_t frame = -1) const;
 
   // ---- the fleet (fleet/fleet.h, DESIGN §11) -------------------------
   //
@@ -3274,6 +3394,40 @@ private:
   // An enhance node's reply (on_chat_event_): its enhanced prompt made,
   // the node pointed at it -- or, failed, the node a draft again.
   void enhance_node_done_(JobId, const std::string& words);
+  // The Multi-shot Planner's (plans.cc).
+  Result<Json> plan_document_(const project::Project&, AssetId) const;
+  Status plan_write_(project::Project&, ProjectId, AssetId, const Json&);
+  Result<Json> plan_read_(ProjectId, AssetId);
+  std::optional<assist::PlanModel> plan_model_(const std::string& id)
+      const;
+  // A plan's segments with Auto's ("") made the model each would run.
+  Json plan_resolved_(const Json& doc) const;
+  std::string plan_effective_model_(const Json& doc, std::size_t i) const;
+  Result<Json> plan_build_prompt_(ProjectId, AssetId, const std::string&);
+  // A segment made: as itself, or its PREVIEW (`preview`: its preview
+  // settings at assist::preview_size, one pass); `run_on` where it runs
+  // (Make's menu: GenerateVideoRequest::run_on).
+  // `scratch`: its take the scratch tray's (plan_scratch_).
+  Result<Json> plan_generate_(ProjectId, AssetId, const std::string&,
+                              bool scratch, const std::string& run = "",
+                              bool preview = false,
+                              const std::string& run_on = "");
+  Result<AssetId> plan_assemble_(ProjectId, AssetId, const Json& landing,
+                                 std::optional<JobId> job = std::nullopt);
+  Result<std::optional<AssetId>> plan_guide_window_(
+      ProjectId, project::Project&, const Json& guide,
+      std::int64_t clip_start, std::int64_t clip_frames, Rational rate,
+      bool sound, bool scratch);
+  // Whether what a request makes from a plan is the SCRATCH TRAY's: as it
+  // says (`scratch`: the app's, true on Gen), else where the plan is kept
+  // or a "tray" landing.
+  static bool plan_scratch_(const project::Asset& plan, const Json& req);
+  // What a plan reads: its row's media, its guides', its pins' -- the
+  // project's when it is (unscratch_chain_).
+  std::vector<AssetId> plan_media_(const project::Project&, AssetId) const;
+  void file_plan_(project::Project&, AssetId);
+  void plan_job_finished_(JobId, JobState);
+  void plan_enhance_done_(JobId, const std::string& words);
   void enhance_node_failed_(JobId);
   // The prompt bound with `refs` (generate-nodes.cc).
   Result<AssetId> bind_prompt_(project::Project&, ProjectId, AssetId prompt,
@@ -3489,6 +3643,13 @@ private:
                      const std::vector<AssetId>& row,
                      assist::EnhanceRequest&,
                      std::vector<engine::JobInput>& images, ReplyForm&);
+  // A CLIP shown to the enhancer as Summarize Video reads one (DESIGN
+  // §9): its frames over [from, to) seconds -- the part the video model
+  // reads -- one every `every` s at the Video Summary's frame size, kept
+  // in the managed cache; appended to `images`, each one's time returned.
+  Result<std::vector<double>> sampled_frames_(
+      ProjectId, project::Project&, AssetId, double from, double to,
+      double every, std::vector<engine::JobInput>& images);
   // An edit's pictures, as the model is given them: the base (if it is
   // a picture) first, then the references that are pictures.
   std::vector<AssetId> edit_pictures_(project::Project&,
@@ -3673,6 +3834,14 @@ private:
       const std::function<Status(const std::filesystem::path&)>& make);
   Result<std::filesystem::path> rendered_(ProjectId, AssetId,
                                           std::uint32_t version, int depth);
+  // An INPAINT MASK as the model reads it (DESIGN §4e), white where the
+  // clip is regenerated: a markup's coverage, a timeline's markup layers'
+  // (a SILHOUETTE: the clip they were drawn over left out), anything else
+  // as it is drawn -- a matte clip, a picture.
+  Result<std::filesystem::path> mask_rendered_(ProjectId, AssetId);
+  // The clip a mask was drawn over: a timeline's lowest layer showing a
+  // clip; none for anything else.
+  std::optional<AssetId> masked_clip_(project::Project&, AssetId);
   // A clip input as it SHOWS (MediaInfo::turn): a record from before the
   // turn was read has its info probed again where the clip is turned;
   // with `copy`, a turned clip is handed over as an upright copy -- for
@@ -3871,6 +4040,37 @@ private:
     std::string model;
   };
   std::map<JobId, EnhanceNodeJob>    _enhance_nodes;
+  // The Multi-shot Planner's enhances and STARTS under way (plans.cc).
+  struct PlanEnhanceJob {
+    ProjectId   project;
+    AssetId     plan;
+    std::string segment;
+    std::string built;
+    std::map<std::string, std::string> names;  // row tag -> model's name
+    std::string from;  // the raw words' digest it was made from
+  };
+  std::map<JobId, PlanEnhanceJob>    _plan_enhances;
+  struct PlanRun {
+    ProjectId        project;
+    AssetId          plan;
+    std::set<JobId>  jobs;
+    Json             landing;
+    int              waiting = 0;  // segments held for a take before
+  };
+  std::map<std::string, PlanRun>     _plan_runs;
+  // Segments HELD until the take they continue is made, by its job
+  // (generate_video reads a continued clip at once).
+  struct PlanHeld {
+    ProjectId   project;
+    AssetId     plan;
+    std::string segment;
+    bool        scratch = false;  // its take the tray's
+    std::string run;
+    bool        preview = false;
+    std::string run_on;
+  };
+  std::map<JobId, std::vector<PlanHeld>> _plan_held;
+  std::mutex                         _plan_mu;
   mutable std::mutex                 _enhance_nodes_mu;
   // Tasks whose request was undone: cancelled, their results dropped.
   std::set<JobId>                    _withdrawn;
@@ -3879,6 +4079,10 @@ private:
   void withdraw_tasks_(ProjectId, std::uint64_t seq);
   bool withdrawn_(JobId) const;
   std::unique_ptr<cache::CacheStore> _cache;
+  // Thumbnails being made, by key: one of each at a time.
+  std::mutex                         _thumbs_mu;
+  std::condition_variable            _thumbs_cv;
+  std::set<std::string>              _thumbs_making;
   models::HardwareInfo               _hw;
   bool                               _assistant_mtp = true;
   std::string                        _assistant;
@@ -3966,6 +4170,16 @@ private:
   std::mutex                                     _timing_mu;
   std::unordered_map<JobId, JobTiming>           _timing;
   std::unordered_map<std::string, Json>          _priors;
+  // A running task's latest live preview (post_), until it ends
+  // (finish_job_): what task_preview hands a client.
+  struct LivePreview {
+    engine::TensorPtr tensor;
+    Json              data;      // its step, steps, frames, fps, phase...
+    std::int64_t      at = 0;    // ms since the epoch
+    int               count = 0; // previews so far
+  };
+  mutable std::mutex                             _previews_mu;
+  std::unordered_map<JobId, LivePreview>         _previews;
 
   // Renderings made one at a time (cached_); a rendering asks for those
   // it is made of (a movie its mix, a nested composition) on the same

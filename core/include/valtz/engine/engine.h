@@ -114,6 +114,9 @@ inline constexpr std::string_view kOpUpscaleRelay = "upscale-relayvsr";
 // DESIGN §4f): an upscale-image whose model is it, on a vpipe with its
 // stage (kandinsky-image-sr, §15 0zzzzu): supports() says.
 inline constexpr std::string_view kOpUpscaleKandinsky = "upscale-kandinsky";
+// ...by an ESRGAN (the `upscale` block's `kind` "esrgan": 4x-UltraSharp),
+// on a vpipe with its stage (esrgan-upscale, §15 0zzzzzzzzzzzzzzzzzzzz).
+inline constexpr std::string_view kOpUpscaleEsrgan = "upscale-esrgan";
 // ...a VIDU S3 clip (catalog `shape` "vidu-s3", DESIGN §4y): a
 // generate-video whose model is Avatar Pro or Editing Pro, on a vpipe
 // with its stage (vidu-s3-generate, §15 0zzzzzzz): supports() says.
@@ -514,6 +517,31 @@ public:
   // still ends on a picture and continues through a tail. Without it a
   // request with references drops them.
   virtual bool keyframes_with_references() const { return false; }
+  // MiniMax H3's ControlNet BESIDE a request's other conditions (vpipe's
+  // minimax-h3-control-beside-conditions/1): a control clip with a first
+  // or last frame, FL2VA's references, a sound guide or a clip continued
+  // through its end -- the control over the whole clip made, the
+  // conditions' rows given their frames' control. Without it vpipe runs
+  // such a request without the control: refused, from words alone.
+  virtual bool control_beside_conditions() const { return false; }
+  // MiniMax H3's PICTURES PINNED at frames of a clip, each for the whole
+  // denoise or its first steps, and a SOUNDTRACK HELD as the clip's own
+  // (vpipe's minimax-h3-pins/1: generate-video's ports 18 and 19).
+  // Without it neither can be asked for.
+  virtual bool pins_pictures() const { return false; }
+  // SEVERAL control clips at once (vpipe's minimax-h3-several-controls/1:
+  // generate-video's `control_latents` list) -- a depth and a pose, each
+  // its own stream through the ControlNet, their hints summed at their
+  // strengths. Without it one control clip a clip.
+  virtual bool several_controls() const { return false; }
+  // A two-stage draft (DWD UltraFrame's) handed out as FRAMES, enlarged by
+  // a pixel upscaler loaded only when they come (vpipe's
+  // minimax-h3-pixel-upscale/1).
+  virtual bool pixel_upscaled_drafts() const { return false; }
+  // A MiniMax H3 refine on any adapters handed its draft's soundtrack is
+  // a SECOND PASS of the clip (vpipe's minimax-h3-second-pass/1): its
+  // sound denoised again, its keyframes, pins and references kept.
+  virtual bool second_passes() const { return false; }
   // FAR MEMORY MEASURED (valtzctl far-bench; DESIGN §11e): valtz-far
   // opened with `params` -- the lender's links, as a chat's far_memory
   // names them -- `sizes` written, then read back `rounds` times by

@@ -189,7 +189,8 @@ final class Onboarding {
             w.makeKeyAndOrderFront(nil)
             return
         }
-        let host = NSHostingController(rootView: OnboardingView(intro: self))
+        let host = NSHostingController(
+            rootView: OnboardingView(intro: self).capsuleControls())
         let w = NSWindow(contentViewController: host)
         w.styleMask = [.titled, .closable, .fullSizeContentView]
         w.titlebarAppearsTransparent = true

@@ -577,7 +577,8 @@ final class TourOverlay {
             layer = l
 
             let b = TourBubblePanel()
-            let bhost = NSHostingView(rootView: TourBubbleView(state: state))
+            let bhost = NSHostingView(rootView: TourBubbleView(state: state)
+                .capsuleControls())
             // Sized here (placeBubble), never by the view itself: it would
             // move the panel after it is placed.
             bhost.sizingOptions = []

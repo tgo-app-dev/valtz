@@ -543,6 +543,25 @@ tap_wait(vpipe::StageHandle tap, std::uint64_t frames,
                   field_bool(r, ex::kEos)};
 }
 
+std::uint64_t
+TapWatch::read()
+{
+  if (_asked) {
+    const vpipe::CommandState st = _asked.state();
+    if (st == vpipe::CommandState::Pending ||
+        st == vpipe::CommandState::Active) {
+      return _passed;
+    }
+    if (st != vpipe::CommandState::Replied) {
+      return _passed;  // the graph ended: what it last said stands
+    }
+    _passed = std::max(_passed, field_uint(_asked.result(), ex::kPassed));
+    _asked.close();
+  }
+  _asked = _tap.command(ex::kCmdStats, vpipe::FlexData());
+  return _passed;
+}
+
 Status
 SourceWriter::finish()
 {

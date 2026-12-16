@@ -12,8 +12,9 @@
 // and the system prompts of its prompt upsampler (Apache-2.0), which
 // wrote the captions the model was trained on -- MiniMax-H3-Image's, in
 // Valtz's words after the task prompts of MiniMax's prompt expander for
-// it (MiniMax-H3-Image-PE) -- and Fish Audio's guide to directing Drama
-// 3 (3rd-party/fish-audio-drama3, CC BY 4.0).
+// it (MiniMax-H3-Image-PE) -- ACE Music's, in Valtz's words after
+// acemusic.ai's help on a song's style and lyrics -- and Fish Audio's
+// guide to directing Drama 3 (3rd-party/fish-audio-drama3, CC BY 4.0).
 namespace valtz::resources {
 extern const char kQwenImageT2iSkill[];
 extern const char kQwenImageEditSkill[];
@@ -25,11 +26,14 @@ extern const char kMinimaxH3ImageT2iSkill[];
 extern const char kMinimaxH3ImageEditSkill[];
 extern const char kYue2SongSkill[];
 extern const char kMinimaxMusic3Skill[];
+extern const char kAceMusicSkill[];
+extern const char kMossSoundEffectSkill[];
 extern const char kMossTtsSkill[];
 extern const char kDrama3Skill[];
 extern const char kDrama3Guide[];
 extern const char kValtzAgentSkill[];
 extern const char kValtzChatSkill[];
+extern const char kValtzPlanSkill[];
 extern const char kValtzProceduralSkill[];
 extern const char kMinimaxH3Skill[];
 extern const char kMinimaxH3BaseGuide[];
@@ -92,6 +96,12 @@ rewrite_prompt(std::string_view name)
   if (name == "minimax-music3") {
     return resources::kMinimaxMusic3Skill;
   }
+  if (name == "ace-music") {
+    return resources::kAceMusicSkill;
+  }
+  if (name == "moss-soundeffect") {
+    return resources::kMossSoundEffectSkill;
+  }
   if (name == "moss-tts") {
     return resources::kMossTtsSkill;
   }
@@ -108,6 +118,9 @@ rewrite_prompt(std::string_view name)
   }
   if (name == "valtz-chat") {
     return resources::kValtzChatSkill;
+  }
+  if (name == "valtz-plan") {
+    return resources::kValtzPlanSkill;
   }
   if (name == "valtz-procedural") {
     return resources::kValtzProceduralSkill;

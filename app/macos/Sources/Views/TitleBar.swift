@@ -131,9 +131,9 @@ struct WindowTitleField: View {
                 .padding(.horizontal, 6)
                 .padding(.vertical, 3)
                 .background(FrameProbe(box: probe))
-                .background(RoundedRectangle(cornerRadius: 6)
+                .background(Capsule()
                     .fill(Color(nsColor: .textBackgroundColor)))
-                .overlay(RoundedRectangle(cornerRadius: 6)
+                .overlay(Capsule()
                     .strokeBorder(Color.accentColor.opacity(0.6)))
                 .onAppear {
                     draft = model.anonymousName
@@ -569,7 +569,7 @@ struct TitleBarOverflow: View {
                     Image(systemName: "magnifyingglass")
                         .foregroundStyle(.secondary)
                     TextField("Search", text: $model.searchText)
-                        .textFieldStyle(.roundedBorder)
+                        .capsuleTextField()
                 }
                 .padding(.bottom, 6)
             }
@@ -1415,6 +1415,8 @@ final class SaveOptions: NSObject {
         ])
         view = box
         super.init()
+        capsuleShaped(formatMenu)
+        capsuleShaped(depth)
 
         for f in formats {
             formatMenu.addItem(withTitle: f.label(originalExt: originalExt))

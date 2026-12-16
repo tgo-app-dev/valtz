@@ -49,6 +49,21 @@ struct SimpleView: View {
                     .frame(width: geo.size.width, height: geo.size.height)
                 if immersive {
                     topLeft(geo.size)
+                    editorEdge(geo.size)
+                    // A notice, over the card's foot: here too -- the
+                    // editor drew none, and a refused Make said nothing.
+                    if let n = model.notice {
+                        NoticeCapsule(notice: n,
+                                      dismiss: model.dismissNotice)
+                            .frame(maxWidth: Self.columnWidth)
+                            .frame(width: geo.size.width,
+                                   height: max(0, geo.size.height
+                                                - StatusBar.height - 12),
+                                   alignment: .bottom)
+                            .transition(.move(edge: .bottom)
+                                .combined(with: .opacity))
+                            .id(n.text)
+                    }
                 }
             }
         }
@@ -98,6 +113,11 @@ struct SimpleView: View {
         .onChange(of: model.activeModality) { _, _ in
             model.baseHint = nil
         }
+        // Gen: the planner's take on its stage, or -- the planner or the
+        // editor gone -- the stage's own items back, their players made.
+        .onChange(of: model.genPlanPreviewing) { _, _ in
+            model.syncGenPlayback()
+        }
     }
 
     /// The prompt's column: the stage's slot (or the mark) above the
@@ -111,10 +131,19 @@ struct SimpleView: View {
     /// takes the card at its own width.
     private func column(_ immersive: Bool, size: CGSize) -> some View {
         let base = min(Self.columnWidth, size.width - 80)
-        let wide = immersive && model.suggesting
-        let card = wide ? max(base, size.width - StatusBar.height
-                                    - (size.width - base) / 2)
-                        : base
+        // The Multi-shot Planner's page takes the width too.
+        let wide = immersive && (model.suggesting || model.isPlanner)
+        // The card after the stage's column (editorLayout): Gen's editor,
+        // or either's once its edge was dragged.
+        let gen = immersive ? editorLayout(size) : nil
+        let card = gen?.card
+            ?? (wide ? max(base, size.width - StatusBar.height
+                                 - (size.width - base) / 2)
+                     : base)
+        // Wider, it grows to the right: its left edge stays -- or, in
+        // Gen's editor, where the stage's column ends.
+        let shift = gen.map { $0.cardX - (size.width - card) / 2 }
+            ?? (card - base) / 2
         return VStack(spacing: 0) {
             if !immersive {
                 if model.editorStageShown {
@@ -254,8 +283,7 @@ struct SimpleView: View {
                            : Self.columnWidth)
                     .frame(maxHeight: immersive ? .infinity : nil,
                            alignment: .top)
-                    // Wider, it grows to the right: its left edge stays.
-                    .offset(x: immersive ? (card - base) / 2 : 0)
+                    .offset(x: immersive ? shift : 0)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
             }
@@ -314,10 +342,17 @@ struct SimpleView: View {
     @ViewBuilder
     private func topLeft(_ size: CGSize) -> some View {
         let card = min(Self.columnWidth, size.width - 80)
-        let room = (size.width - card) / 2 - PromptTabRail.outset - 28
-        if room >= 72 {
+        let room = (size.width - card) / 2 - railRoom - 28
+        let laid = editorLayout(size)
+        if model.genMode {
+            if let g = laid { genColumn(size, room: g.stage) }
+        } else if (laid?.stage ?? room) >= 72 {
             let aspect = max(0.2, model.stage.layoutAspect)
-            let w = min(room, (size.height * 0.45) * aspect)
+            // Its column dragged wider: as tall as the editor lets it.
+            let tall = laid == nil ? size.height * 0.45
+                : size.height - Self.smallInset - StatusBar.height
+                  - max(0, model.editorToolbarBottom - area.minY) - 40
+            let w = min(laid?.stage ?? room, tall * aspect)
             // Its own transport under the picture, when it plays or has
             // pages: too small for a player's over it.
             let bar = model.stageHasTransport ? Self.smallBar : 0
@@ -340,6 +375,150 @@ struct SimpleView: View {
                      + max(0, model.editorToolbarBottom - area.minY))
         }
     }
+
+    /// Gen's (DESIGN §10a Gen): the whole column left of the card is its
+    /// STAGE -- reshaped to the column, its tools and transport under the
+    /// picture as on Gen's own screen -- its items, or the planner's take
+    /// previewed there; nothing on it, a generation's progress.
+    @ViewBuilder
+    private func genColumn(_ size: CGSize, room: CGFloat) -> some View {
+        let top = Self.smallInset
+            + max(0, model.editorToolbarBottom - area.minY)
+        let height = max(0, size.height - top - StatusBar.height)
+        Group {
+            if model.genStageShown {
+                Color.clear
+                    .frame(width: room, height: height)
+                    .anchorPreference(key: StageSlotKey.self,
+                                      value: .bounds) { $0 }
+            } else if model.isGenerating {
+                CompactStatus(model: model)
+                    .frame(width: room)
+                    .transition(.opacity)
+            }
+        }
+        .padding(.leading, Self.smallInset)
+        .padding(.top, top)
+    }
+
+    /// The editor laid out as a STAGE COLUMN at the left and the card
+    /// after it: (the column's width, the card's, the card's left edge).
+    /// Gen's editor always -- about a third of the window, 240-560
+    /// points, at least 200, the card narrowed for it to 480 -- and
+    /// either mode's once the card's left edge was dragged (its width
+    /// kept per mode: AppModel.editorStageWidths). nil: no room for both
+    /// (a card under 480 points), or Edit's editor not dragged -- laid out
+    /// as Edit's, the card centred, its small stage at the top left.
+    private func editorLayout(_ size: CGSize)
+        -> (stage: CGFloat, card: CGFloat, cardX: CGFloat)? {
+        guard model.promptImmersive else { return nil }
+        let base = min(Self.columnWidth, size.width - 80)
+        let wide = model.suggesting || model.isPlanner
+        let around = editorAround(wide)
+        let most = size.width - around - leastCard(size)
+        let stage: CGFloat
+        if let w = model.editorStageWidths[editorModeKey] {
+            let least = model.genMode ? Self.leastGenStage
+                                      : Self.leastEditStage
+            guard most >= least else { return nil }
+            stage = min(max(CGFloat(w), least), most)
+        } else if model.genMode {
+            // At least 200 points of stage, the card narrowed for it to
+            // 480; short of that, no stage column.
+            stage = max(Self.leastGenStage,
+                        wide ? min(max(size.width * 0.36, 240), 560,
+                                   size.width - around - base)
+                             : size.width - around - base)
+            guard size.width - around - stage >= leastCard(size) else {
+                return nil
+            }
+        } else {
+            return nil
+        }
+        return (stage, size.width - around - stage,
+                Self.smallInset + stage + Self.editorGap
+                    + railRoom)
+    }
+
+    /// Room round the stage column and the card: the stage's inset, the
+    /// gap, the tab rail, the margin at the right (a status bar's height
+    /// for a card made wide).
+    private func editorAround(_ wide: Bool) -> CGFloat {
+        Self.smallInset + Self.editorGap + railRoom
+            + (wide ? StatusBar.height : 40)
+    }
+
+    /// Left of the card, its tabs' rail -- none on the Multi-shot
+    /// Planner's page, whose edge is the card's own.
+    private var railRoom: CGFloat {
+        model.isPlanner ? 0 : PromptTabRail.outset
+    }
+
+    /// The narrowest the card goes: the Multi-shot Planner's page wants
+    /// more -- its rows wrapped as far as they do -- where the window has
+    /// it beside the least stage.
+    private func leastCard(_ size: CGSize) -> CGFloat {
+        guard model.isPlanner else { return Self.leastCard }
+        let room = size.width - editorAround(true)
+            - (model.genMode ? Self.leastGenStage : Self.leastEditStage)
+        return max(Self.leastCard, min(Self.leastPlanCard, room))
+    }
+
+    private var editorModeKey: String { model.genMode ? "gen" : "edit" }
+
+    /// The stage column's width as laid out now -- Edit's editor not
+    /// dragged: the room left of its centred card -- where a drag of the
+    /// edge starts from.
+    private func editorStageNow(_ size: CGSize) -> CGFloat {
+        if let g = editorLayout(size) { return g.stage }
+        let base = min(Self.columnWidth, size.width - 80)
+        return (size.width - base) / 2 - Self.smallInset - Self.editorGap
+            - railRoom
+    }
+
+    /// The editor's LEFT EDGE, in the gap between the stage column and
+    /// the card's tabs: dragged, the stage column and the card share the
+    /// width anew (rightward a wider stage), kept per mode; a
+    /// double-click puts the mode's own layout back.
+    private func editorEdge(_ size: CGSize) -> some View {
+        let x = editorLayout(size).map { $0.cardX - railRoom }
+            ?? (size.width - min(Self.columnWidth, size.width - 80)) / 2
+                - railRoom
+        let top = max(0, model.editorToolbarBottom - area.minY)
+        let key = editorModeKey
+        let around = editorAround(model.suggesting || model.isPlanner)
+        let least = model.genMode ? Self.leastGenStage
+                                  : Self.leastEditStage
+        return EdgeGrip(
+            start: { editorStageNow(size) },
+            drag: { start, dx in
+                let most = size.width - around - leastCard(size)
+                let w = min(max(start + dx, least), max(least, most))
+                model.editorStageWidths[key] = Double(w.rounded())
+            },
+            reset: {
+                withAnimation(AppModel.motion) {
+                    model.editorStageWidths[key] = nil
+                }
+            },
+            role: .editor)
+            // In the gap -- and, with no tabs between, on to the card's
+            // edge: where the pointer goes for it. (It lay a rail's width
+            // left of the planner's card, its edge dead, 2026-12-15.)
+            .frame(width: Self.edgeWidth + (railRoom == 0 ? 8 : 0),
+                   height: max(0, size.height - top - StatusBar.height))
+            .offset(x: x - Self.editorGap / 2 - Self.edgeWidth / 2,
+                    y: top)
+    }
+
+    /// The gap between the stage column and the card's tabs; the edge's
+    /// grip in it; the least of each.
+    static let editorGap: CGFloat = 20
+    static let edgeWidth: CGFloat = 10
+    static let leastCard: CGFloat = 480
+    static let leastPlanCard: CGFloat = 580
+    static let leastGenStage: CGFloat = 200
+    static let leastEditStage: CGFloat = 120
 
     /// The small stage's margin, left and top.
     static let smallInset: CGFloat = 16
@@ -1388,13 +1567,16 @@ struct TransportButtons: View {
     /// Five alone -- |< ◁| ▶ |▷ >| -- no mute (the sound as it was left)
     /// and no fast wind: Gen's crop row beside it.
     var compact = false
+    /// Three alone -- |< ▶ >| -- where five do not fit (Gen's stage in a
+    /// narrow column).
+    var minimal = false
     let act: Actions
 
     var body: some View {
         HStack(spacing: 10) {
             // The player's sound, off or on: what plays heard or not, its
             // layers' own volumes as they are.
-            if !compact {
+            if !compact && !minimal {
                 TitleBarButton(
                     symbol: muted ? "speaker.slash.fill"
                                   : "speaker.wave.2.fill",
@@ -1417,28 +1599,34 @@ struct TransportButtons: View {
                     : "Go to the start",
                 action: act.previous)
                 .shortcutHint("⌘←")
-            if !compact {
+            if !compact && !minimal {
                 TitleBarButton(symbol: "backward.fill", title: "Fast Rewind",
                                help: "Fast rewind", on: r < -1,
                                action: act.rewind)
             }
-            TitleBarButton(
-                symbol: "backward.frame.fill", title: "Step Back",
-                help: sound ? "Back 10 ms (with ⌥, 1 ms)" : "Back one frame",
-                action: act.stepBack)
-                .shortcutHint("←")
+            if !minimal {
+                TitleBarButton(
+                    symbol: "backward.frame.fill", title: "Step Back",
+                    help: sound ? "Back 10 ms (with ⌥, 1 ms)"
+                                : "Back one frame",
+                    action: act.stepBack)
+                    .shortcutHint("←")
+            }
             TitleBarButton(
                 symbol: r != 0 ? "pause.fill" : "play.fill",
                 title: r != 0 ? "Pause" : "Play",
                 help: r != 0 ? "Pause (Space)" : "Play (Space)",
                 action: act.playPause)
                 .shortcutHint(String(localized: "Space"))
-            TitleBarButton(
-                symbol: "forward.frame.fill", title: "Step Forward",
-                help: sound ? "On 10 ms (with ⌥, 1 ms)" : "On one frame",
-                action: act.stepForward)
-                .shortcutHint("→")
-            if !compact {
+            if !minimal {
+                TitleBarButton(
+                    symbol: "forward.frame.fill", title: "Step Forward",
+                    help: sound ? "On 10 ms (with ⌥, 1 ms)"
+                                : "On one frame",
+                    action: act.stepForward)
+                    .shortcutHint("→")
+            }
+            if !compact && !minimal {
                 TitleBarButton(symbol: "forward.fill", title: "Fast Forward",
                                help: "Fast forward", on: r > 1,
                                action: act.forward)

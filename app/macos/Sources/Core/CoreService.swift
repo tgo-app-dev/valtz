@@ -787,6 +787,16 @@ final class CoreService: @unchecked Sendable {
         return assetOp(project: project, "generate-node", req)
     }
 
+    /// THE MULTI-SHOT PLANNER (core plan_op, DESIGN §4aa): `action`
+    /// create | list | read | edit | build_prompt | enhance_prompt |
+    /// generate | start | assemble, with its `plan`, `segment`, `ops`.
+    func planOp(project: String, _ action: String,
+                _ extra: [String: Any] = [:]) -> CoreReply {
+        var req = extra
+        req["action"] = action
+        return assetOp(project: project, "plan", req)
+    }
+
     func assetOp(project: String, _ op: String,
                  _ extra: [String: Any] = [:]) -> CoreReply {
         var req: [String: Any] = ["project": project, "op": op]

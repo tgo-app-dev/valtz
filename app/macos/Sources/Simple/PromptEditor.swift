@@ -2074,6 +2074,7 @@ final class RefTagEditor: NSViewController, NSTextFieldDelegate {
         popup.target = self
         popup.action = #selector(kindChanged)
         popup.controlSize = .small
+        capsuleShaped(popup)
         let f = NumberFormatter()
         f.allowsFloats = false
         f.minimum = 1

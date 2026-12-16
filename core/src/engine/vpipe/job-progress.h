@@ -199,6 +199,22 @@ public:
     _refine_steps = refine;
   }
 
+  // UltraFrame's draft enlarged a FRAME at a time (set_regenerate with a
+  // pixel upscaler): UltraSharp and Kandinsky open a report a frame, each
+  // 0 to 100%, and RelayVSR's one says no total. The phase is counted
+  // over the clip's `frames` instead: those done (`set_frames_done`, a
+  // valtz-tap's count past the upscaler -- reports are polled, and a
+  // quick frame's is missed) and the way through the one being made, by
+  // its own report. It never goes backwards: the tap answers a moment
+  // after a frame's report has closed. All done, the enlarging is
+  // uncounted again -- the clip on its way back to a latent.
+  void set_frames(int frames) { _frames = frames > 0 ? frames : 0; }
+  void
+  set_frames_done(std::uint64_t done)
+  {
+    _frames_done = done;
+  }
+
   // The newest report's id in a document; 0 for none. Ids only grow, so
   // every report opened later has a larger one.
   static std::uint64_t last_id(const Json& doc);
@@ -210,6 +226,7 @@ private:
   bool grouped_(const JobPhase& p) const;
   void estimate_(JobPhase& p, double now) const;
   void across_passes_(JobPhase& p, bool quantizing) const;
+  bool across_frames_(JobPhase& p, double now);
 
   std::uint64_t _after;
   bool          _download;
@@ -224,6 +241,11 @@ private:
   std::uint64_t _enlarged = 0;  // the latent upscaler's report id, once
   std::uint64_t _refined = 0;   // the refine's denoise report id, once
   bool          _draft_seen = false;
+  std::uint64_t _frames = 0;       // the draft's, enlarged one by one
+  std::uint64_t _frames_done = 0;  // of them, by the tap
+  std::uint64_t _frame_units = 1;  // a frame's own count (its tiles)
+  std::uint64_t _units_done = 0;   // the whole's, never backwards
+  double        _frames_since = -1;  // when the first began
   int           _preview_steps = 0;
   int           _refine_steps = 0;
   std::uint64_t _refine_report = 0;  // the denoise report it splits

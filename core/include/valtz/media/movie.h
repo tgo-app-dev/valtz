@@ -16,6 +16,7 @@
 #include "valtz/base/result.h"
 #include "valtz/media/stamp.h"
 
+#include <cstdint>
 #include <filesystem>
 #include <span>
 #include <string_view>
@@ -76,6 +77,20 @@ Status write_sound(const std::filesystem::path& src,
                    const std::filesystem::path& out,
                    std::string_view format, double start = 0,
                    double duration = 0, std::string_view software = {});
+
+// PLANAR frames -- [F,C,H,W] (or one [C,H,W]), C 3 or 4, u8 or f16,
+// sRGB-encoded, as a live preview arrives (the TAE's: engine/tensor.h) --
+// written as `out`: a .png the frame `frame` (-1: the last), else a movie
+// (.mp4, .mov) of them all at `fps`, H.264, an odd width or height cut by
+// a pixel. For a running task's preview handed to a client (the agent's
+// `task_preview`, MCP's). Blocking.
+struct PlanarFrames {
+  const std::uint8_t* data = nullptr;
+  std::int64_t frames = 1, channels = 3, height = 0, width = 0;
+  bool half = false;  // f16, else u8
+};
+Status write_frames(const PlanarFrames& f, const std::filesystem::path& out,
+                    double fps = 24, std::int64_t frame = -1);
 
 }
 

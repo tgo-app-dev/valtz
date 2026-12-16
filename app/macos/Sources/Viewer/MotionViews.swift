@@ -401,10 +401,38 @@ struct VideoPlayerView: NSViewRepresentable {
         /// A step's sound, apart from the player.
         let scrubber = AudioScrubber()
 
+        /// A start waiting for its player to be ready.
+        private var cueing: Task<Void, Never>?
+
+        /// Prerolled and started once `p` can be: before it is ready a
+        /// start on the host's clock RAISES, which ends the app. Five
+        /// seconds at most; another command lets it go.
+        func cueWhenReady(_ p: AVPlayer, _ r: Float) {
+            dropCue()
+            cueing = Task { @MainActor [weak self, weak p] in
+                for _ in 0..<500 where p?.status == .unknown {
+                    try? await Task.sleep(for: .milliseconds(10))
+                    if Task.isCancelled { return }
+                }
+                guard let self, let p, self.player === p,
+                      p.status == .readyToPlay else { return }
+                // Broken off by a seek or not, it starts.
+                _ = await p.preroll(atRate: r)
+                guard !Task.isCancelled, self.player === p
+                else { return }
+                self.startCued(r)
+            }
+        }
+
+        func dropCue() {
+            cueing?.cancel()
+            cueing = nil
+        }
+
         /// At rate `r` from a tenth of a second ahead on the host's clock
         /// -- AVFoundation keeps to it -- the time said (onCue).
         func startCued(_ r: Float) {
-            guard let p = player else { return }
+            guard let p = player, p.status == .readyToPlay else { return }
             let at = CMTimeAdd(CMClockGetTime(CMClockGetHostTimeClock()),
                                CMTime(value: 1, timescale: 10))
             p.setRate(r, time: .invalid, atHostTime: at)
@@ -412,6 +440,7 @@ struct VideoPlayerView: NSViewRepresentable {
         }
 
         func stop() {
+            dropCue()
             scrubber.stop()
             stackBox.set(clock: nil)
             player?.pause()
@@ -868,6 +897,7 @@ struct VideoPlayerView: NSViewRepresentable {
             }
             return
         }
+        if case .mute = command.kind {} else { c.dropCue() }
         switch command.kind {
         case .seek(let n):
             p.pause()
@@ -885,13 +915,7 @@ struct VideoPlayerView: NSViewRepresentable {
             // wait to fill its buffers itself; prerolled first, so the
             // first frames are there when the moment comes.
             p.automaticallyWaitsToMinimizeStalling = false
-            if p.status == .readyToPlay {
-                p.preroll(atRate: r) { [weak c] _ in
-                    Task { @MainActor in c?.startCued(r) }
-                }
-            } else {
-                c.startCued(r)
-            }
+            c.cueWhenReady(p, r)
         case .step(let n):
             // From the frame on screen, to one that exists: a step past
             // either end stays on it -- and its sound heard, a frame's (at

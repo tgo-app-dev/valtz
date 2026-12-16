@@ -255,7 +255,7 @@ struct AgentReviewButtons: View {
     var body: some View {
         HStack(spacing: 8) {
             TextField("Note for Skip (optional)", text: $model.agentNote)
-                .textFieldStyle(.roundedBorder)
+                .capsuleTextField()
                 .frame(maxWidth: 220)
             Spacer(minLength: 8)
             Button("Skip") { model.agentSkip(step) }

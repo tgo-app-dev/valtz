@@ -650,6 +650,7 @@ extension AppModel {
         case "upscale-video", "upscale-image":
             String(localized: "Render Upscaled")
         case "flatten": String(localized: "Flatten")
+        case "assemble-plan": String(localized: "Put Together")
         default: op
         }
     }
@@ -670,6 +671,7 @@ extension AppModel {
         case "upscale-video", "upscale-image":
             "arrow.up.left.and.arrow.down.right"
         case "flatten": "square.stack.3d.down.forward"
+        case "assemble-plan": "rectangle.split.3x1"
         default: "gearshape"
         }
     }
@@ -684,6 +686,7 @@ extension AppModel {
         case "last": String(localized: "Last frame")
         case "continue": String(localized: "Continued")
         case "voice": String(localized: "Voice")
+        case "segment": String(localized: "Segment")
         default: role
         }
     }
@@ -2037,7 +2040,7 @@ struct AtlasExpanded: View {
                 HStack(spacing: 6) {
                     if renaming {
                         TextField("Name", text: $newName)
-                            .textFieldStyle(.roundedBorder)
+                            .capsuleTextField()
                             .font(.title3.weight(.semibold))
                             .focused($naming)
                             .onSubmit { rename() }

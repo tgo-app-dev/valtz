@@ -21,6 +21,7 @@
 #include <format>
 #include <map>
 #include <random>
+#include <set>
 
 namespace valtz {
 
@@ -343,17 +344,34 @@ Controller::generate_node_op(ProjectId pid, const Json& req)
       r.tail_seconds = jget(x, "tail_seconds", 0.0);
       r.continue_latents = jget(x, "continue_latents", false);
       r.continue_through = jget(x, "continue_through", false);
+      r.clean_guide = jget(x, "clean_guide", false);
       r.keep_latents = jget(x, "keep_latents", false);
       r.reference_sound = jget(x, "reference_sound", false);
       r.whole = ids(jget(x, "whole", Json::array()));
       r.latents_only = ids(jget(x, "latents_only", Json::array()));
+      r.audio_guide = asset_of("audio_guide");
+      for (const auto& e : jget(x, "pins", Json::array())) {
+        if (auto a = AssetId::parse(jget<std::string>(e, "picture", ""))) {
+          r.pins.push_back({*a, jget(e, "frame", 0), jget(e, "steps", 0)});
+        }
+      }
       if (x.contains("regenerate") && x["regenerate"].is_boolean()) {
         r.regenerate = x["regenerate"].get<bool>();
+      }
+      // The clip it continues, linked in its row, is read once: as the
+      // clip continued, not as a reference or a keyframe.
+      const bool carried = r.continue_from.has_value();
+      if (carried) {
+        for (std::size_t i = refs.size(); i-- > 0;) {
+          if (refs[i] == *r.continue_from) {
+            refs.erase(refs.begin() + static_cast<std::ptrdiff_t>(i));
+            kinds.erase(kinds.begin() + static_cast<std::ptrdiff_t>(i));
+          }
+        }
       }
       // The row: references the clip draws on (Auto's: a model that
       // takes them) -- or, a model that opens and ends on pictures
       // chosen (FL2VA), its first frame and its last.
-      const bool carried = r.continue_from.has_value();
       const models::ModelEntry* m =
           model.empty() ? (refs.empty() && !carried ? nullptr
                                                     : reference_model_(""))
@@ -680,6 +698,49 @@ Controller::generate_node_op(ProjectId pid, const Json& req)
       const Json s = jget(req, "settings", Json::object());
       const Json known = defaults();
       for (const auto& [k, v] : s.items()) {
+        // What its settings do not say, set as a recorded one has it: a
+        // clip's latents kept, its high-res pass, the clip it continues
+        // and how. Null, false or "": not asked.
+        if (k == "extra") {
+          static const std::set<std::string> asked = {
+              "keep_latents",     "regenerate",       "continue_from",
+              "continue_latents", "continue_through", "clean_guide",
+              "tail_seconds"};
+          if (!v.is_object()) {
+            return make_error(Code::InvalidArgument,
+                              "a node's extra is an object");
+          }
+          Json& x = (*n)["extra"];
+          if (!x.is_object()) {
+            x = Json::object();
+          }
+          for (const auto& [e, ev] : v.items()) {
+            if (!asked.contains(e)) {
+              return make_error(Code::InvalidArgument,
+                                std::format("no setting '{}'", e));
+            }
+            if (e == "continue_from" && ev.is_string() &&
+                !ev.get<std::string>().empty()) {
+              VALTZ_ASSIGN(project::Asset c, asset_arg(ev));
+              if (c.kind != AssetKind::Video) {
+                return make_error(Code::InvalidArgument,
+                                  msg::kContinueNeedsClip);
+              }
+            }
+            // The high-res pass: true or false, null the default.
+            const bool unset =
+                ev.is_null() ||
+                (e != "regenerate" && ev.is_boolean() && !ev.get<bool>()) ||
+                (ev.is_string() && ev.get<std::string>().empty()) ||
+                (ev.is_number() && ev.get<double>() <= 0);
+            if (unset) {
+              x.erase(e);
+            } else {
+              x[e] = ev;
+            }
+          }
+          continue;
+        }
         if (!known.contains(k)) {
           return make_error(Code::InvalidArgument,
                             std::format("no setting '{}'", k));

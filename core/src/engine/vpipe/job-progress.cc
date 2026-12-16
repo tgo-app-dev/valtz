@@ -32,6 +32,8 @@ phase_of(std::string_view desc)
     {"relayvsr upscale", kPhaseDenoise},
     // Kandinsky ImageSR's tiles, each counted by its DiT's blocks.
     {"kandinsky image sr", kPhaseRestore},
+    // ESRGAN's windows.
+    {"esrgan upscale", kPhaseRestore},
     // Vidu S3 (DESIGN §4y): the prompt encoded, the backbone's chunks,
     // the refiner's windows doubled.
     {"vidu-s3 prompt", kPhasePrepare},
@@ -144,7 +146,10 @@ trimmed(std::string_view s)
 bool
 is_refusal(std::string_view line)
 {
-  return trimmed(line).ends_with(kSkipping);
+  // The picture upscalers (Kandinsky's, ESRGAN's) drop a picture too big
+  // for the memory left, naming the size that would fit.
+  return trimmed(line).ends_with(kSkipping) ||
+         trimmed(line).ends_with("; the picture is dropped");
 }
 
 std::string
@@ -340,6 +345,42 @@ JobProgress::across_passes_(JobPhase& p, bool quantizing) const
   p.rate = quantizing ? p.rate / _passes : 0;
 }
 
+// The draft's frames enlarged, as one count (set_frames): `p` the
+// upscaler's report for the frame being made, or the phase between two.
+// False where there is no such count: before the first, and after the
+// last.
+bool
+JobProgress::across_frames_(JobPhase& p, double now)
+{
+  if (_frames == 0 || _enlarged == 0 || p.phase != kPhaseEnlarge ||
+      _frames_done >= _frames) {
+    return false;
+  }
+  if (_frames_since < 0) {
+    _frames_since = now - p.elapsed;
+  }
+  if (p.total > 0 && p.total != _frame_units) {
+    // The first frame's says how many units a frame is; every frame of a
+    // clip has as many.
+    _units_done = _units_done / _frame_units * p.total;
+    _frame_units = p.total;
+  }
+  const std::uint64_t in =
+      p.total > 0 ? std::min(p.done, p.total) : 0;
+  // The last frame's report closed is not yet the whole: the tap says.
+  _units_done = std::max(
+      _units_done,
+      std::min(_frames_done * _frame_units + in,
+               _frames * _frame_units - 1));
+  p.done = _units_done;
+  p.total = _frames * _frame_units;
+  p.detail = std::format("frame {} of {}",
+                         std::min(_units_done / _frame_units + 1, _frames),
+                         _frames);
+  p.elapsed = now - _frames_since;
+  return true;
+}
+
 JobPhase
 JobProgress::read(const Json& doc, double now)
 {
@@ -398,6 +439,13 @@ JobProgress::read(const Json& doc, double now)
         p.phase = phase_of(desc);
         if (p.phase == kPhaseWork) {
           p.label = desc;
+        }
+        // UltraFrame's draft enlarged by a PIXEL upscaler: RelayVSR's one
+        // report, Kandinsky's and ESRGAN's one a frame.
+        if (_regen && _drafted &&
+            (desc == "relayvsr upscale" || desc == "kandinsky image sr" ||
+             desc == "esrgan upscale")) {
+          p.phase = kPhaseEnlarge;
         }
         // A regenerate's: the latent upscaler's report is the line
         // between the draft's denoise and the refine's.
@@ -506,10 +554,20 @@ JobProgress::read(const Json& doc, double now)
   }
   if (pick != nullptr) {
     JobPhase p = pick->phase;
-    track_(pick->id, p, now);
+    // Frame by frame, one count: one report's, whichever frame's it is.
+    const bool whole = across_frames_(p, now);
+    track_(whole ? _enlarged : pick->id, p, now);
     estimate_(p, now);
     across_passes_(p, p.phase == kPhaseQuantize);
     return p;
+  }
+  if (JobPhase between; _regen && _refined == 0) {
+    between.phase = kPhaseEnlarge;  // one frame done, the next not begun
+    if (across_frames_(between, now)) {
+      track_(_enlarged, between, now);
+      estimate_(between, now);
+      return between;
+    }
   }
   _followed = 0;
   _moves.clear();

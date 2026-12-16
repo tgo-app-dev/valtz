@@ -1271,7 +1271,7 @@ Controller::ServeHost::videos_(const serve::HttpRequest& req,
       return;
     }
     if (req.method == "DELETE") {
-      (void)_c.cancel(v->job);
+      (void)_c.cancel(v->job, "the server's client (DELETE)");
       {
         std::lock_guard lk(_mu);
         _videos.erase(id);

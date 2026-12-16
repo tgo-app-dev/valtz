@@ -47,6 +47,13 @@ content_json(const McpContent& c)
   if (c.type == "image" || c.type == "audio") {
     return {{"type", c.type}, {"data", c.data}, {"mimeType", c.mime}};
   }
+  // An embedded resource: a file's bytes -- a running task's preview
+  // clip -- for a client that is not on this Mac to read.
+  if (c.type == "resource") {
+    return {{"type", "resource"},
+            {"resource", {{"uri", c.uri}, {"mimeType", c.mime},
+                          {"blob", c.data}}}};
+  }
   return {{"type", "text"}, {"text", c.text}};
 }
 
