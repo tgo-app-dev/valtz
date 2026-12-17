@@ -556,6 +556,15 @@ struct EnhancePromptRequest {
   // or alone (L2VA): the guide's mode, its instruction line written by
   // Valtz.
   std::optional<AssetId> last;
+  // The language the suggestion is written in ("en" | "zh") for a model
+  // that reads both (catalog `prompting.languages`), and its form ("json"
+  // | "plain") for one that reads both (`prompting.formats`: Ideogram
+  // 4.6), as the Prompt Editor has them chosen; "" or a model that does
+  // not offer them: as ever.
+  std::string            language;
+  std::string            format;
+  // One segment of a plan (EnhanceRequest::scope).
+  std::string            scope;
 };
 
 // A PROGRAM DRAWN (media/procedural.h, DESIGN §4t): JavaScript -- a
@@ -3403,7 +3412,8 @@ private:
   // A plan's segments with Auto's ("") made the model each would run.
   Json plan_resolved_(const Json& doc) const;
   std::string plan_effective_model_(const Json& doc, std::size_t i) const;
-  Result<Json> plan_build_prompt_(ProjectId, AssetId, const std::string&);
+  Result<Json> plan_build_prompt_(ProjectId, AssetId, const std::string&,
+                                  bool for_enhancer = false);
   // A segment made: as itself, or its PREVIEW (`preview`: its preview
   // settings at assist::preview_size, one pass); `run_on` where it runs
   // (Make's menu: GenerateVideoRequest::run_on).

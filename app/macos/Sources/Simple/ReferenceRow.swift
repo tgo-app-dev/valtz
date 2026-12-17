@@ -23,6 +23,10 @@ import UniformTypeIdentifiers
 ///   ×                        out of the prompt, its mentions with it
 struct ReferenceRow: View {
     @Bindable var model: AppModel
+    /// Where it begins, and whether the (+) follows its last one (the
+    /// full editor's References).
+    var leading: CGFloat = 14
+    var adds = false
     /// The row in the window (SwiftUI's global space): where a dragged
     /// thumbnail is still reordering it.
     @State private var frame: CGRect = .zero
@@ -67,8 +71,12 @@ struct ReferenceRow: View {
                         .frame(height: Self.thumbHeight)
                     }
                 }
+                if adds {
+                    AddReferenceButton(model: model)
+                        .padding(.leading, 4)
+                }
             }
-            .padding(.leading, 14)
+            .padding(.leading, leading)
             // Clear stands at the row's end.
             .padding(.trailing, 46)
             .padding(.top, 9)

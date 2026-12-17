@@ -2,8 +2,8 @@ import AVKit
 import SwiftUI
 
 // The Multi-shot Planner's PAGE (DESIGN §4aa), in the Prompt Editor's
-// card, scrolled as one: (1) the reference row, the prompt's -- any
-// number of media -- the plan's name, its resolution, (2) the timeline, a floating card as the Edit
+// card, scrolled as one: (1) the plan's name, its resolution, its
+// references -- the prompt row's -- (2) the timeline, a floating card as the Edit
 // timeline's (PlannerTimeline), (3) what it has selected, the width of
 // the page -- a segment's settings, a block's words, a guide's marks --
 // then, a segment selected, (4) its prompts, raw and enhanced, and (5)
@@ -19,12 +19,8 @@ struct PlannerView: View {
     var body: some View {
         ScrollView(.vertical) {
             VStack(spacing: 0) {
-                if !inSheet {
-                    referenceRow
-                    FadingHairline()
-                }
                 // Its name, at the left where the rows under it begin.
-                title("The Plan", top: inSheet ? 16 : 10)
+                title(String(localized: "The Plan"), top: inSheet ? 16 : 10)
                 // Beside it its buttons; under it, the card too narrow.
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 10) {
@@ -43,7 +39,7 @@ struct PlannerView: View {
                     .padding(.bottom, 16)
                 FadingHairline()
                 // The plan's shape, size and rate: the card's rows.
-                title("Resolution", top: 10)
+                title(String(localized: "Resolution"), top: 10)
                 PlanResolutionRows(model: model)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.leading, PlanTimelineCard.margin)
@@ -51,9 +47,15 @@ struct PlannerView: View {
                     .padding(.top, 4)
                     .padding(.bottom, 16)
                 FadingHairline()
+                // What its subjects are drawn from: the plan's row.
+                if !inSheet {
+                    ReferencesSection(model: model,
+                                      margin: PlanTimelineCard.margin)
+                    FadingHairline()
+                }
                 // Its title, then the band: flat, the page's width, its
                 // own margin inside it.
-                title("Timeline", top: 10)
+                title(String(localized: "Timeline"), top: 10)
                 PlanTimelineCard(model: model)
                     .padding(.bottom, 20)
                 PlanEditRegion(model: model)
@@ -86,24 +88,9 @@ struct PlannerView: View {
     }
 
     /// A section's title, where the timeline's names begin.
-    private func title(_ s: LocalizedStringKey, top: CGFloat) -> some View {
-        Text(s)
-            .font(.headline.weight(.bold))
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.leading, PlanTimelineCard.margin)
-            .padding(.top, top)
-            .padding(.bottom, 8)
-    }
-
-    /// The prompt's own row, as the Prompt Editor shows it for every
-    /// model -- rounded thumbnails in a row -- or, empty, where media go.
-    @ViewBuilder
-    private var referenceRow: some View {
-        if model.promptRowEmpty {
-            PlanEmptyRow()
-        } else {
-            ReferenceRow(model: model)
-        }
+    private func title(_ s: String, top: CGFloat) -> some View {
+        EditorSectionTitle(title: s, margin: PlanTimelineCard.margin,
+                           top: top)
     }
 }
 
@@ -652,6 +639,15 @@ struct PlanSegmentConfig: View {
         .onChange(of: hostKey) { _, _ in
             host = PlanSegmentTuning(app: model, segment: segment)
         }
+        // Custom's values changed elsewhere -- a memory slot recalled over
+        // a segment already on Tune, undone, the agent's: the panel kept
+        // showing the old ones, and wrote them back at the next change.
+        .onChange(of: segment.config) { _, c in
+            if c.custom, let host, !host.holds(c.tuning) {
+                self.host = PlanSegmentTuning(app: model, segment: segment)
+            }
+            seedText = Self.seedText(c.seed)
+        }
         .onChange(of: segment.isPreview) { _, _ in
             seedText = Self.seedText(segment.config.seed)
         }
@@ -804,6 +800,7 @@ struct PlanSegmentConfig: View {
             // The prompt's two, then the take's, each row at the right.
             VStack(alignment: .trailing, spacing: 8) {
                 HStack(spacing: 8) {
+                    PromptOutputChoice(model: model, modelId: s.runsOn)
                     Button("Build Prompt") { planner.buildPrompt(s.id) }
                     Button {
                         planner.enhancePrompt(s.id)
@@ -1185,11 +1182,16 @@ final class PlanSegmentTuning: TuningHost {
     private(set) var base: Preference
     var tuningInfo: TuningInfo?
     @ObservationIgnored private weak var app: AppModel?
+    /// The plan's values the panel is of: as it read them, or as it last
+    /// wrote them.
+    @ObservationIgnored private var planned: [String: Any]
 
     init(app: AppModel, segment: PlanSegment) {
         self.app = app
         self.segment = segment.id
         config = segment.config
+        planned = segment.config.tuning
+        defer { Self.shown = self }
         modelId = config.runsOn
         base = Preference(rawValue: config.preference) ?? .balanced
         // Not Custom yet: the preset's values, as Favor has them.
@@ -1203,7 +1205,19 @@ final class PlanSegmentTuning: TuningHost {
     private func keep(_ info: TuningInfo) {
         app?.planner.edit(config.op(segment, [
             "custom": true, "tuning": info.tuning.json]))
+        planned = app?.planner.doc?.segment(segment)?.config.tuning
+            ?? info.tuning.json
     }
+
+    /// The panel's, for a scripted run.
+    static weak var shown: PlanSegmentTuning?
+
+    func holds(_ t: [String: Any]) -> Bool {
+        NSDictionary(dictionary: planned).isEqual(to: t)
+    }
+
+    /// Its Favor is beside it: no Start From of its own.
+    var tuningStartsFrom: Bool { false }
 
     var tuningTitle: String { app?.modelName(modelId) ?? modelId }
     var tuningRegenerates: Bool { false }

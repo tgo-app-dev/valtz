@@ -1768,7 +1768,16 @@ TEST(assist, a_reply_is_fitted_to_the_helpers_context)
   r = reply_room(200, 0, 8192, 7400);
   CHECK(r.fits && r.answer == 200);
   CHECK(prompt_tokens(std::string(3000, 'a'), 0) == 750 + 64);
-  CHECK(prompt_tokens("", 2) == 3264);
+  CHECK(prompt_tokens("", 416) == 480);
+  // A picture by its size: a clip's frame upright or not, a thumbnail, one
+  // past the tower's most, one not read.
+  CHECK(picture_tokens(576, 320) == 208);
+  CHECK(picture_tokens(320, 576) == 208);
+  CHECK(picture_tokens(1152, 640) == 728);
+  CHECK(picture_tokens(512, 384) == 208);
+  CHECK(picture_tokens(513, 513) == 17 * 17 + 8);
+  CHECK(picture_tokens(8192, 8192) == kMostPictureTokens + 8);
+  CHECK(picture_tokens(0, 0) == 1600);
   // A CJK character a token, whatever its three bytes.
   CHECK(prompt_tokens("\xE7\x8B\x90\xE7\x8B\xB8", 0) == 2 + 64);
 }
@@ -1824,6 +1833,39 @@ TEST(assist, a_reply_with_a_key_folded_into_a_value_is_mended)
         "integrated_multimodal_description: [Shot 1] A fox stops.\n\n"
         "overall_soundscape: Snow crunches.\n\nnon_diegetic_music: Low "
         "strings.");
+  // A value written as several strings, a line each (2026-12-17:
+  // Ternary-Bonsai 2, three in ten of a clip with several subjects):
+  // joined; a list's strings left a list's.
+  auto l = extract_json_object(
+      "{\n  \"subject_definitions\": \"<Subject 1> is a fox.\",\n  "
+      "\"<Subject 2> is a \"red\" boat.\",\n\"<Subject 3> is a pier.\",\n"
+      "  \"tags\": [\"a\", \"b\"],\n  \"title\": \"Fox\", \"at Dawn\"}");
+  REQUIRE_OK(l);
+  CHECK(l->size() == 3);
+  CHECK((*l)["subject_definitions"] ==
+        "<Subject 1> is a fox.\n<Subject 2> is a \"red\" boat.\n"
+        "<Subject 3> is a pier.");
+  CHECK((*l)["tags"] == Json::array({"a", "b"}));
+  CHECK((*l)["title"] == "Fox\nat Dawn");
+  // The object closed early, after those strings or a first value that
+  // reads by itself: the keys after it kept.
+  for (const char* t :
+       {"{\"subject_definitions\": \"a\",\n\"b\"\n},\n\"summary\": \"s\"},\n"
+        "\"title\": \"T\"\n}",
+        "{\"subject_definitions\": \"a\\nb\"}, \"summary\": \"s\", "
+        "\"title\": \"T\"}"}) {
+    auto e = extract_json_object(t);
+    REQUIRE_OK(e);
+    CHECK(e->size() == 3);
+    CHECK((*e)["subject_definitions"] == "a\nb");
+    CHECK((*e)["summary"] == "s" && (*e)["title"] == "T");
+  }
+  // Words after a whole object are no keys of it.
+  auto w = extract_json_object("{\"a\": 1}, \"b\" is said");
+  REQUIRE_OK(w);
+  CHECK(w->size() == 1);
+  // After a value that is no string: not guessed at.
+  CHECK(!extract_json_object("{\"a\": 1, \"b\"}").ok());
   // Raw line breaks and tabs in a string.
   auto j = extract_json_object("{\"prompt\": \"one\nline\ttwo\"}");
   REQUIRE_OK(j);
@@ -2163,6 +2205,128 @@ TEST(assist, a_plans_pinned_pictures_are_their_segments)
   CHECK(!edit_plan(d, {{"op", "set_pin"}, {"pin", n1}, {"start", 3}})
              .ok());
   CHECK(!edit_plan(d, {{"op", "add_pin"}, {"start", 3}}).ok());
+}
+
+// An enhancer told of a SEGMENT is told of that one alone: its place in
+// the plan, the part of an action that runs past it -- and the redone
+// head's action, the segment before's, not at all (told it, it was told
+// again).
+TEST(assist, a_segments_enhancer_is_told_its_segment_alone)
+{
+  Json d = new_plan({24, 1}, 960, 544);
+  std::string fox, g1, g2, g3;
+  d = edited(d, {{"op", "add_track"}, {"group", "subjects"},
+                 {"name", "Fox"}, {"text", "a red fox"}}, &fox);
+  const std::string f = "<valtz_subject_" + fox + ">";
+  // The model's grid moves the segments' ends a few frames off the
+  // actions': 73 and 141 against 70 and 140.
+  for (const char* what : {" trots in", " leaps a log", " falls asleep"}) {
+    d = edited(d, {{"op", "add_block"}, {"track", "actions"},
+                   {"text", f + what}, {"frames", 70}});
+  }
+  d = edited(d, {{"op", "add_segment"}, {"frames", 73},
+                 {"model", "minimax-h3-ref2va"}}, &g1);
+  CHECK(segment_scope(d, g1, h3_model).empty());  // the whole plan
+  d = edited(d, {{"op", "add_segment"}, {"after", g1}, {"frames", 68}},
+             &g2);
+  d = edited(d, {{"op", "add_segment"}, {"after", g2}, {"frames", 68}},
+             &g3);
+  for (const auto& g : {g2, g3}) {
+    d = edited(d, {{"op", "set_segment"}, {"segment", g},
+                   {"continue", {{"method", "through"}}}});
+  }
+  const std::string s = segment_scope(d, g2, h3_model);
+  CHECK(s.find("SEGMENT 2 of 3") != std::string::npos);
+  CHECK(s.find("Write this segment ONLY") != std::string::npos);
+  CHECK(s.find("first 0.92 seconds repeat the END") != std::string::npos);
+  CHECK(s.find("trots") == std::string::npos);
+  CHECK(s.find("asleep") == std::string::npos);
+  CHECK(segment_scope(d, g1, h3_model).find("repeat the END") ==
+        std::string::npos);
+  SegmentNames n;
+  n.guided = true;
+  auto plain = build_segment_prompt(d, g2, n, h3_model);
+  REQUIRE_OK(plain);
+  CHECK(plain->text.find("trots in") != std::string::npos);
+  n.head_done = true;
+  auto told = build_segment_prompt(d, g2, n, h3_model);
+  REQUIRE_OK(told);
+  CHECK(told->text.find("trots") == std::string::npos);
+  CHECK(told->text.find("asleep") == std::string::npos);
+  CHECK(told->text.find("Fox (a red fox), as the moment before left it") !=
+        std::string::npos);
+  CHECK(told->text.find("leaps a log") != std::string::npos);
+  // The next action's first three frames are none of the first segment's.
+  SegmentNames first;
+  first.head_done = true;
+  auto one = build_segment_prompt(d, g1, first, h3_model);
+  REQUIRE_OK(one);
+  CHECK(one->text.find("trots in") != std::string::npos);
+  CHECK(one->text.find("leaps") == std::string::npos);
+  // The plan's own prompt is as it was: the digest is of what it is.
+  CHECK(told->digest == plain->digest);
+  // An action across two segments: this one's part of it.
+  Json w = new_plan({24, 1}, 960, 544);
+  std::string a, b;
+  w = edited(w, {{"op", "add_block"}, {"track", "actions"},
+                 {"text", "a balloon rises"}, {"frames", 141}});
+  w = edited(w, {{"op", "add_segment"}, {"frames", 73},
+                 {"model", "minimax-h3-ref2va"}}, &a);
+  w = edited(w, {{"op", "add_segment"}, {"after", a}, {"frames", 73}}, &b);
+  CHECK(segment_scope(w, a, h3_model).find("the beginning of it") !=
+        std::string::npos);
+  CHECK(segment_scope(w, b, h3_model).find("the end of it") !=
+        std::string::npos);
+}
+
+// What the full editor asks a prompt to be written in, or as, in each of
+// the ways an enhancer is asked.
+TEST(assist, an_enhanced_prompts_language_and_form_are_asked)
+{
+  EnhanceRequest r;
+  r.prompt = "a tea shop poster";
+  r.target = "image";
+  CHECK(build_enhance_prompt(r).find("in Simplified Chinese") ==
+        std::string::npos);
+  r.language = "zh";
+  CHECK(build_enhance_prompt(r).find("in Simplified Chinese") !=
+        std::string::npos);
+  r.prompt = "\xE8\x8C\xB6\xE9\xA6\x86\xE6\xB5\xB7\xE6\x8A\xA5";
+  r.language = "en";
+  CHECK(build_enhance_prompt(r).find("in English") != std::string::npos);
+  // A model's own skill.
+  EnhanceRequest k;
+  k.prompt = "a tea shop poster";
+  k.target = "image";
+  k.system = "Write as the makers do.";
+  const std::string as_was = build_enhance_prompt(k);
+  CHECK(as_was.find("Simplified Chinese") == std::string::npos);
+  k.language = "zh";
+  CHECK(build_enhance_prompt(k).find(language_note("zh")) !=
+        std::string::npos);
+  k.language.clear();
+  k.format = "json";
+  const std::string json = build_enhance_prompt(k);
+  k.format = "plain";
+  const std::string plain = build_enhance_prompt(k);
+  CHECK(json != plain);
+  CHECK(json != as_was);
+  CHECK(plain != as_was);
+  // A clip's guide: the note after the request, each place of the reply
+  // too -- a small helper forgot it under an English guide.
+  EnhanceRequest c;
+  c.prompt = "a fox in snow";
+  c.target = "video";
+  c.system = "The guide.";
+  c.video_mode = "Ref2VA";
+  c.language = "zh";
+  const std::string clip = build_enhance_prompt(c);
+  const auto note = clip.rfind(language_note("zh"));
+  REQUIRE(note != std::string::npos);
+  CHECK(note > clip.rfind("a fox in snow"));
+  CHECK(clip.find("write every section in English") == std::string::npos);
+  CHECK(clip.find("<Subject 1> is the ...") == std::string::npos);
+  CHECK(language_note("fr").empty());
 }
 
 TEST(assist, a_segments_prompt_is_at_the_clips_times)

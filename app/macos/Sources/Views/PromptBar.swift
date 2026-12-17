@@ -6,8 +6,9 @@ import SwiftUI
 /// (⌘B, ⌘I, ⌘U in the text), and whether Markdown is drawn as it reads;
 /// what Start makes and the model it runs -- the generation card's own
 /// model field, one choice (the assistant will go by it too) -- and the
-/// card's settings in a popover; attach, the assistant, Start. Shrink
-/// Editor, first, leaves it.
+/// card's settings in a popover; Start. (Attach and Enhance are the page's
+/// own: its References and Prompt sections.) Shrink Editor, first, leaves
+/// it.
 struct PromptBar: View {
     @Bindable var model: AppModel
 
@@ -44,7 +45,6 @@ struct PromptBar: View {
             settingsButton
             if !chat {
                 Divider().frame(height: 18)
-                actions
                 if model.planFromPromptOffered { planButton }
                 startButton
             }
@@ -94,27 +94,6 @@ struct PromptBar: View {
             }
             markdownToggle
         }
-    }
-
-    /// Attach and the assistant.
-    private var actions: some View {
-        HStack(spacing: 2) {
-            AttachMenu(model: model)
-            Button(action: model.assistantPressed) {
-                Group {
-                    if model.enhanceJob != nil {
-                        ProgressView().controlSize(.mini)
-                    } else {
-                        Image(systemName: "sparkles")
-                    }
-                }
-                .frame(width: 26, height: 22)
-                .contentShape(Rectangle())
-            }
-            .disabled(!model.assistantEnabled)
-            .help(model.assistantHelp)
-        }
-        .buttonStyle(.borderless)
     }
 
     /// The generation card's settings -- size, length, Favor, seed -- in

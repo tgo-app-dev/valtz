@@ -494,10 +494,13 @@ final class PlannerModel {
     @ObservationIgnored var playClock: Timer?
     @ObservationIgnored var playFrom: (frame: Int, at: CFTimeInterval) =
         (0, 0)
-    /// The take the stage was last given, and when the player was last
-    /// put right.
-    @ObservationIgnored var shownTake: String?
-    @ObservationIgnored var syncedAt: CFTimeInterval = 0
+    /// The plan's takes as one movie, and whether it is in the stage's
+    /// place: from the playhead's first move until something else is put
+    /// there.
+    let reel = PlanReel()
+    var reelOn = false
+    /// The stage is being changed under the movie, which stays.
+    @ObservationIgnored var keepsReel = false
     /// The timeline's headers' column, dragged at its edge.
     var nameWidth: CGFloat = 190
     /// The groups folded: "subjects", "guides".
@@ -625,6 +628,8 @@ final class PlannerModel {
             return
         }
         doc = PlanDoc.read(r.payload)
+        // A tab of its own, the one before still open in its.
+        app.syncPlanTab()
     }
 
     /// Nothing is laid out on the plan open: a new one would be the same.
@@ -659,10 +664,15 @@ final class PlannerModel {
         if let was = planId, was != plan { leavePlan() }
         doc = PlanDoc.read(r.payload)
         selection = nil
-        guard let d = doc, let app else { return }
+        giveCard()
+    }
+
+    /// The card and the row take the plan's: its rate, its size and its
+    /// references (the plan is not changed by being opened) -- while they
+    /// are its, not the words'.
+    func giveCard() {
+        guard let d = doc, let app, app.rowIsPlans else { return }
         rate = [d.fpsNum, d.fpsDen]
-        // The card and the row take the plan's: its size and its
-        // references (the plan is not changed by being opened).
         let dim = app.dimensions
         if d.width > 0, d.height > 0,
            dim.width != d.width || dim.height != d.height {
@@ -679,11 +689,22 @@ final class PlannerModel {
     /// playhead at the start.
     private func leavePlan() {
         pause()
+        hideReel()
+        reel.drop()
         previewTake = nil
-        shownTake = nil
         playhead = 0
         app?.showGenPlanTake(nil)
         close()
+    }
+
+    /// Its project went: nothing open.
+    func leaveProject() {
+        leavePlan()
+        thumbs = [:]
+        thumbsAsked = []
+        refused = [:]
+        enhancing = [:]
+        offered = []
     }
 
     func close() {
@@ -711,9 +732,8 @@ final class PlannerModel {
     /// the agent's -- taken by the card and the row: left as they were,
     /// they were given back to the plan at the next change made on them.
     private func takeCard(since was: PlanDoc?) {
-        guard let was, let d = doc, let app, was.plan == d.plan else {
-            return
-        }
+        guard let was, let d = doc, let app, was.plan == d.plan,
+              app.rowIsPlans else { return }
         if was.fpsNum != d.fpsNum || was.fpsDen != d.fpsDen {
             rate = [d.fpsNum, d.fpsDen]
         }
@@ -735,7 +755,10 @@ final class PlannerModel {
     func edit(_ ops: [[String: Any]]) -> [String] {
         guard ensurePlan(), let id = planId,
               let r = op("edit", ["plan": id, "ops": ops]) else { return [] }
+        let was = doc
         doc = PlanDoc.read(r.payload) ?? doc
+        // A pin made a reference is in the row too.
+        takeCard(since: was)
         return r.payload["made"] as? [String] ?? []
     }
 
@@ -775,7 +798,10 @@ final class PlannerModel {
 
     func enhancePrompt(_ seg: String) {
         guard let id = planId,
-              let r = op("enhance_prompt", ["plan": id, "segment": seg])
+              let app,
+              let r = op("enhance_prompt", [
+                "plan": id, "segment": seg,
+                "language": app.promptLanguage])
         else { return }
         if let job = r.job { enhancing[seg] = job }
         reload()
@@ -853,7 +879,7 @@ final class PlannerModel {
     /// The card's size and rate -- and the prompt row, the plan's row --
     /// given to the plan where they differ.
     func syncCard() {
-        guard let app, let d = doc else { return }
+        guard let app, let d = doc, app.rowIsPlans else { return }
         let dim = app.dimensions
         var f: [String: Any] = [:]
         if dim.width != d.width || dim.height != d.height {
@@ -863,7 +889,13 @@ final class PlannerModel {
         if rate != [d.fpsNum, d.fpsDen] { f["fps"] = rate }
         let row = app.rowAssetIds
         if row != d.refs.map(\.asset) { f["refs"] = row }
-        if !f.isEmpty { edit(["op": "set", "fields": f]) }
+        guard !f.isEmpty else { return }
+        // Taken out of the row, a picture pinned stays at its time and is
+        // no reference any more: as one, it would be put back.
+        let gone = Set(d.refs.map(\.asset)).subtracting(row)
+        edit(d.pins.filter { $0.reference && gone.contains($0.asset) }
+            .map { ["op": "set_pin", "pin": $0.id, "reference": false] }
+            + [["op": "set", "fields": f]])
     }
 
     /// The core said something of it: read again.
@@ -1022,12 +1054,12 @@ extension AppModel {
     /// A plan asset opened (Assets, the tray, the Atlas): the Video card
     /// on the planner, the Prompt Editor on it.
     func openPlan(_ id: String) {
-        withAnimation(Self.motion) {
-            modality = .video
-            plannerOn = true
+        withAnimation(Self.motion) { openPlannerSide(id) }
+        if promptImmersive {
+            withAnimation(Self.motion) { syncPlanTab() }
+        } else {
+            enterImmersivePrompt()
         }
-        planner.open(id)
-        if !promptImmersive { enterImmersivePrompt() }
     }
 
     /// The card's Edit: into the planner, as the box's expand button.
@@ -1040,6 +1072,21 @@ extension AppModel {
     /// An asset is a plan (a text tagged "plan").
     func isPlanAsset(_ a: AssetDTO) -> Bool {
         a.kind == "text" && (a.tags ?? []).contains("plan")
+    }
+}
+
+extension AppModel {
+    /// The plan's takes as one movie in the stage's place.
+    var planReelShown: Bool {
+        promptImmersive && isPlanner && planner.reelOn
+    }
+
+    /// What is on the stage, the editor's or Gen's: changed, the plan's
+    /// movie is no longer over it.
+    var stageHolds: String {
+        [viewedAsset, stageAssetId, genPlanTake, generationJob]
+            .map { $0 ?? "-" }.joined(separator: "|")
+            + "|" + genStage.joined(separator: ",")
     }
 }
 
@@ -1106,33 +1153,57 @@ extension PlannerModel {
 
 // MARK: - Playback
 
-/// The plan PLAYED: a clock moves the playhead at the plan's rate (or
-/// backward), and the stage follows it -- the chosen take of the segment
-/// under the playhead, at the frame of it there (past its redone head, as
-/// the plan is put together), played alongside, put right when it drifts.
-/// Where a segment has no take yet, the clock runs on over it and the
-/// stage waits, paused.
+/// The plan PLAYED: its chosen takes as one movie (PlanReel) in the
+/// stage's place, the playhead where the movie is -- or, past its last
+/// take and with none made, where a clock at the plan's rate is.
 extension PlannerModel {
-    /// What plays at plan frame `t`: its segment's chosen take, made, and
-    /// the take's frame there.
-    func takeAt(_ t: Int) -> (take: String, frame: Int)? {
-        guard let d = doc else { return nil }
-        let segs = d.segments
-        guard let s = segs.first(where: { t >= $0.start && t < $0.end })
-                ?? (t >= d.length ? segs.last : nil),
-              !s.take.isEmpty,
-              s.takes.contains(where: { $0.asset == s.take
-                                        && $0.state == "made" })
-        else { return nil }
-        return (s.take, max(0, min(t, s.end - 1) - s.start + s.guide))
+    /// The plan's shape.
+    var aspect: CGFloat {
+        guard let d = doc, d.width > 0, d.height > 0 else { return 16 / 9 }
+        return CGFloat(d.width) / CGFloat(d.height)
+    }
+
+    /// The movie of the chosen takes that are made, in the stage's place;
+    /// false with none.
+    private func showReel() -> Bool {
+        guard let app, let d = doc else { return false }
+        let parts = d.segments.compactMap { s -> PlanReel.Part? in
+            guard s.takes.contains(where: { $0.asset == s.take
+                                            && $0.state == "made" }),
+                  let url = app.asset(id: s.take)?.url else { return nil }
+            return .init(url: url, start: s.start, end: s.end,
+                         guide: s.guide)
+        }
+        guard !parts.isEmpty else {
+            hideReel()
+            return false
+        }
+        reel.prepare(.init(parts: parts, width: d.width, height: d.height,
+                           fps: [d.fpsNum, d.fpsDen]))
+        reel.player.isMuted = app.videoMuted
+        if !reelOn {
+            // What the stage played under it stops.
+            if app.videoRate != 0 { app.playVideo(rate: 0) }
+            if app.genPlayback.playing { app.genPlayback.pause() }
+            reelOn = true
+        }
+        return true
+    }
+
+    /// The stage as it was under the movie.
+    func hideReel() {
+        guard reelOn else { return }
+        if playRate != 0 { pause() }
+        reel.pause()
+        reelOn = false
     }
 
     /// The playhead put at `f` (the plan's frames), the stage with it.
     func seek(_ f: Int) {
         let len = doc?.length ?? 0
         playhead = max(0, min(f, max(0, len - 1)))
-        if playRate != 0 { playFrom = (playhead, CACurrentMediaTime()) }
-        follow(seek: true)
+        playFrom = (playhead, CACurrentMediaTime())
+        if showReel() { reel.go(to: playhead, rate: max(0, playRate)) }
     }
 
     /// Played at `rate` (1 forward, -1 backward), or paused (0).
@@ -1142,15 +1213,15 @@ extension PlannerModel {
         if rate > 0, playhead >= d.length - 1 { playhead = 0 }
         if rate < 0, playhead <= 0 { playhead = d.length - 1 }
         playRate = rate
-        playFrom = (playhead, CACurrentMediaTime())
-        shownTake = nil
-        syncedAt = 0
-        follow(seek: true)
+        seek(playhead)
         playClock?.invalidate()
-        playClock = Timer.scheduledTimer(withTimeInterval: 1.0 / 60,
-                                         repeats: true) { [weak self] _ in
+        let clock = Timer(timeInterval: 1.0 / 60, repeats: true) {
+            [weak self] _ in
             MainActor.assumeIsolated { self?.tick() }
         }
+        // Scrolled or dragged elsewhere, it goes on.
+        RunLoop.main.add(clock, forMode: .common)
+        playClock = clock
     }
 
     /// Paused where it is, the stage on its frame.
@@ -1159,7 +1230,7 @@ extension PlannerModel {
         playClock = nil
         guard playRate != 0 else { return }
         playRate = 0
-        follow(seek: true)
+        if reelOn { reel.go(to: playhead, rate: 0) }
     }
 
     /// A frame on or back, paused.
@@ -1188,103 +1259,28 @@ extension PlannerModel {
 
     private func tick() {
         guard let d = doc, playRate != 0 else { return }
-        let f = playFrom.frame + Int(((CACurrentMediaTime() - playFrom.at)
-                                      * d.fps * Double(playRate))
-                                     .rounded(.down))
+        let now = CACurrentMediaTime()
+        let f: Int
+        if playRate > 0, reelOn, let t = reel.playing {
+            // Where the movie is; the clock from there, should it end.
+            f = Int((t * d.fps + 0.01).rounded(.down))
+            playFrom = (f, now)
+        } else if playRate > 0, reelOn, reel.pending {
+            playFrom = (playhead, now)
+            return
+        } else {
+            f = playFrom.frame + Int(((now - playFrom.at) * d.fps
+                                      * Double(playRate)).rounded(.down))
+        }
         if f >= d.length - 1 || f <= 0 && playRate < 0 {
             playhead = max(0, min(f, d.length - 1))
             pause()
             return
         }
-        if f != playhead {
-            playhead = f
-            follow(seek: false)
-        }
-    }
-
-    /// The stage as the playhead says: the take under it shown, at its
-    /// frame; playing, played alongside -- a new player takes a seek it
-    /// is born to but not a play, so the play is asked again until it
-    /// runs, and asked again where it drifts a third of a second off.
-    private func follow(seek: Bool) {
-        guard let app else { return }
-        // Gen: its own stage and players (DESIGN §10a Gen).
-        if app.genMode {
-            followGen(seek: seek)
-            return
-        }
-        guard let at = takeAt(playhead) else {
-            if shownTake != nil, app.videoRate != 0 {
-                app.playVideo(rate: 0)
-            }
-            shownTake = nil
-            return
-        }
-        if shownTake != at.take || app.viewedAsset != at.take {
-            if app.viewedAsset != at.take,
-               let a = app.asset(id: at.take) {
-                app.viewAsset(a, quiet: true)
-            }
-            shownTake = at.take
-            app.seekVideo(to: at.frame)
-            syncedAt = CACurrentMediaTime()
-            return
-        }
-        if playRate == 0 {
-            if seek { app.seekVideo(to: at.frame) }
-            return
-        }
-        let now = CACurrentMediaTime()
-        let off = abs(app.videoFrame - at.frame)
-        let fps = doc?.fps ?? 24
-        guard app.videoRate != playRate || Double(off) > fps / 3,
-              now - syncedAt > 0.35 else { return }
-        syncedAt = now
-        app.seekVideo(to: at.frame)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
-            [weak self] in
-            guard let self, self.playRate != 0 else { return }
-            self.app?.playVideo(rate: self.playRate)
-        }
-    }
-
-    /// Gen's: the take under the playhead on Gen's stage, alone, at its
-    /// frame -- played alongside by Gen's players. A segment with no
-    /// take: the last one shown waits, paused. A take put there anew is
-    /// sought once its players know its length (they clamp to it).
-    private func followGen(seek: Bool) {
-        guard let app else { return }
-        let pb = app.genPlayback
-        guard let at = takeAt(playhead) else {
-            if pb.playing { pb.pause() }
-            shownTake = nil
-            return
-        }
-        let t = Double(at.frame) / max(1, doc?.fps ?? 24)
-        if shownTake != at.take || app.genPlanTake != at.take {
-            app.showGenPlanTake(at.take)
-            shownTake = at.take
-            syncedAt = CACurrentMediaTime()
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
-                [weak self] in
-                guard let self, self.shownTake == at.take else { return }
-                pb.seek(t)
-                if self.playRate != 0 { pb.play(rate: self.playRate) }
-            }
-            return
-        }
-        if playRate == 0 {
-            if pb.playing { pb.pause() }
-            if seek { pb.seek(t) }
-            return
-        }
-        let now = CACurrentMediaTime()
-        guard !pb.playing || pb.rate != playRate
-                || abs(pb.time - t) > 1 / 3 || seek,
-              now - syncedAt > 0.35 else { return }
-        syncedAt = now
-        pb.seek(t)
-        pb.play(rate: playRate)
+        guard f != playhead else { return }
+        playhead = f
+        // Backward, frame by frame.
+        if playRate < 0, reelOn { reel.go(to: f, rate: 0) }
     }
 
     // MARK: takes being made
@@ -1323,8 +1319,7 @@ extension PlannerModel {
     /// a clip Start made.
     func watchTake(_ t: PlanTake) {
         guard let app, !t.job.isEmpty else { return }
-        pause()
-        shownTake = nil
+        hideReel()
         if app.asset(id: t.asset) == nil { app.reloadAssets() }
         if !app.tasks.contains(where: { $0.job == t.job }) {
             app.reloadTasks()
@@ -1343,6 +1338,14 @@ extension PlannerModel {
         guard let app else { return }
         reload()
         forgetThumb(id)
+        // The plan played over it: the stage under it changes unseen.
+        if reelOn {
+            keepsReel = true
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(400))
+                self?.keepsReel = false
+            }
+        }
         if app.genMode {
             guard app.genPlanTake == id else { return }
             if made { showTake(id) } else { app.showGenPlanTake(nil) }
@@ -1375,9 +1378,8 @@ extension PlannerModel {
     /// stage in the editor's left column -- or the editor's.
     func showTake(_ id: String) {
         guard let app, let a = app.asset(id: id) else { return }
-        pause()
+        hideReel()
         if app.genMode {
-            shownTake = id
             app.showGenPlanTake(id)
             app.syncGenPlayback()
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {

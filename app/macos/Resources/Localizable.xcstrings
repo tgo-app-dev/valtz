@@ -4066,6 +4066,36 @@
         }
       }
     },
+    "Add a reference, or drop media here" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "添加参考素材，或将媒体拖放到这里"
+          }
+        }
+      }
+    },
+    "Add a reference: an asset, a file, a sound recorded, a photo or a video" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "添加参考素材：项目素材、文件、录制的声音、照片或视频"
+          }
+        }
+      }
+    },
+    "Add Reference" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "添加参考素材"
+          }
+        }
+      }
+    },
     "Ambience" : {
       "localizations" : {
         "zh-Hans" : {
@@ -6261,6 +6291,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "素材"
+          }
+        }
+      }
+    },
+    "Asset…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "素材…"
           }
         }
       }
@@ -11199,6 +11239,16 @@
         }
       }
     },
+    "Discard Enhanced Prompt" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "弃用优化后的提示词"
+          }
+        }
+      }
+    },
     "DPM++ 2M" : {
       "localizations" : {
         "zh-Hans" : {
@@ -13380,12 +13430,49 @@
         }
       }
     },
+    "editor.references" : {
+      "extractionState" : "extracted_with_value",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "References"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "参考素材"
+          }
+        }
+      }
+    },
     "EMA" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "EMA"
+          }
+        }
+      }
+    },
+    "Enhanced prompt's form" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "优化后提示词的形式"
+          }
+        }
+      }
+    },
+    "Enhanced prompt's language" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "优化后提示词的语言"
           }
         }
       }
@@ -14245,7 +14332,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "needs_review",
-            "value" : "已增强"
+            "value" : "优化后"
           }
         }
       }
@@ -18436,6 +18523,16 @@
         }
       }
     },
+    "How the enhanced prompt is written: plain words, or the model's JSON caption" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "优化后的提示词的写法：普通文字，或该模型的 JSON 描述"
+          }
+        }
+      }
+    },
     "How the project's sound is mixed. A sound at another rate is resampled to it." : {
       "localizations" : {
         "zh-Hans" : {
@@ -18543,6 +18640,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "HyperFlow 取而代之"
+          }
+        }
+      }
+    },
+    "In the references: click to take it out" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "已在参考素材中：点按可移除"
           }
         }
       }
@@ -21097,6 +21204,16 @@
         }
       }
     },
+    "Let the enhanced prompt go" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "弃用优化后的提示词"
+          }
+        }
+      }
+    },
     "Level" : {
       "localizations" : {
         "zh-Hans" : {
@@ -21900,6 +22017,16 @@
         }
       }
     },
+    "Made from other words" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "由其他文字优化而来"
+          }
+        }
+      }
+    },
     "MCP" : {
       "localizations" : {
         "zh-Hans" : {
@@ -22369,16 +22496,6 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "设为要编辑的图片"
-          }
-        }
-      }
-    },
-    "Make this the prompt" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "needs_review",
-            "value" : "将此设为提示词"
           }
         }
       }
@@ -23875,6 +23992,16 @@
         }
       }
     },
+    "No asset has these words in its name" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "没有名称包含这些文字的素材"
+          }
+        }
+      }
+    },
     "Not a schedule: no sigma is above 1" : {
       "localizations" : {
         "zh-Hans" : {
@@ -23901,6 +24028,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "不适用于续接的视频"
+          }
+        }
+      }
+    },
+    "Nothing in this project to draw on yet" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "此项目中还没有可参考的素材"
           }
         }
       }
@@ -26974,6 +27111,16 @@
         }
       }
     },
+    "Plain" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "文字"
+          }
+        }
+      }
+    },
     "Plan" : {
       "localizations" : {
         "zh-Hans" : {
@@ -28373,6 +28520,23 @@
         }
       }
     },
+    "prompt.original" : {
+      "extractionState" : "extracted_with_value",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Original"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "原始"
+          }
+        }
+      }
+    },
     "ProRes 422 HQ" : {
       "localizations" : {
         "zh-Hans" : {
@@ -28740,6 +28904,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "服务商"
+          }
+        }
+      }
+    },
+    "Put it in the references" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "放入参考素材"
           }
         }
       }
@@ -29750,16 +29924,6 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "正在以完整尺寸重新生成"
-          }
-        }
-      }
-    },
-    "Reject" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "needs_review",
-            "value" : "拒绝"
           }
         }
       }
@@ -34896,6 +35060,16 @@
         }
       }
     },
+    "Stop the assistant" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "停止助手"
+          }
+        }
+      }
+    },
     "Stop Training" : {
       "localizations" : {
         "zh-Hans" : {
@@ -35178,16 +35352,6 @@
         }
       }
     },
-    "Suggestion" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "needs_review",
-            "value" : "建议"
-          }
-        }
-      }
-    },
     "Summarize Video" : {
       "localizations" : {
         "zh-Hans" : {
@@ -35380,6 +35544,16 @@
         }
       }
     },
+    "Template" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "模板"
+          }
+        }
+      }
+    },
     "TFLOPS" : {
       "localizations" : {
         "zh-Hans" : {
@@ -35430,12 +35604,32 @@
         }
       }
     },
+    "The language the enhanced prompt is written in: English or Chinese" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "优化后的提示词所用的语言：英文或中文"
+          }
+        }
+      }
+    },
     "the music" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "音乐"
+          }
+        }
+      }
+    },
+    "The original was changed since: Enhance writes it again" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "原始提示词之后有改动：点按“优化”可重新撰写"
           }
         }
       }
@@ -35476,6 +35670,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "规划的名称，与“资产”中列出的一致"
+          }
+        }
+      }
+    },
+    "The plan's takes, played" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "播放规划中的各段素材"
           }
         }
       }
@@ -42303,6 +42507,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "此分段使用哪一个提示词生成"
+          }
+        }
+      }
+    },
+    "Which of the two prompts Start uses" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "“开始”使用两份提示词中的哪一份"
           }
         }
       }

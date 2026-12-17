@@ -84,14 +84,16 @@ struct TuningPanel: View {
                     .foregroundStyle(.secondary)
                 Spacer()
                 tunesMenu
-                Menu("Start from") {
-                    ForEach(Preference.presets) { p in
-                        Button(p.label) { model.resetTuning(to: p) }
+                if model.tuningStartsFrom {
+                    Menu("Start from") {
+                        ForEach(Preference.presets) { p in
+                            Button(p.label) { model.resetTuning(to: p) }
+                        }
                     }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+                    .help("Set every option as a preset has it")
                 }
-                .menuStyle(.borderlessButton)
-                .fixedSize()
-                .help("Set every option as a preset has it")
             }
             if let info = model.tuningInfo {
                 // Its rows' extent: the intro's group steps mark a group's

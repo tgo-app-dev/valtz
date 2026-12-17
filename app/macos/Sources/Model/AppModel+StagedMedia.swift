@@ -811,6 +811,16 @@ extension AppModel {
                           : songSeconds {
             req["seconds"] = s
         }
+        // The full editor's choice: the language it is written in, or
+        // Ideogram's form.
+        if promptImmersive {
+            if runningModelInfo?.promptLanguages?.isEmpty == false {
+                req["language"] = promptLanguage
+            }
+            if runningModelInfo?.promptFormats?.isEmpty == false {
+                req["format"] = promptForm
+            }
+        }
         let r = core.enhancePrompt(req)
         guard r.ok, let job = r.job else {
             flash(r.message, level: .error)
@@ -818,6 +828,8 @@ extension AppModel {
         }
         withAnimation(Self.motion) {
             enhanceJob = job
+            enhanceFrom = promptMarked
+            enhancedBefore = enhanced
             enhanceDraft = ""
             enhanceTab = currentTabId
             enhanceFor = runningModel
@@ -905,6 +917,124 @@ extension AppModel {
         enhanceDraft = ""
         enhanceTab = nil
         enhanced = nil
+        enhancedBefore = nil
+    }
+
+    /// The enhanced prompt Start uses in place of the original (the Prompt
+    /// Editor's; the small box has one prompt).
+    var usedEnhanced: EnhancedPrompt? {
+        promptImmersive && promptUsesEnhanced ? enhanced : nil
+    }
+
+    /// The original was changed since the enhanced one was written.
+    var enhancedStale: Bool {
+        guard let e = enhanced, !e.from.isEmpty else { return false }
+        return e.from != promptMarked
+    }
+
+    /// Both prompts are shown: an enhanced one is here, or being written.
+    var showsEnhancedPane: Bool { promptImmersive && suggesting }
+
+    /// Start with the ENHANCED prompt: its words the box's for as long as
+    /// the request takes to build, the original then put back -- still
+    /// there to change and enhance again.
+    func startEnhanced(_ e: EnhancedPrompt) {
+        let was = PromptWords(prompt: prompt, marked: promptMarked,
+                              mentions: promptMentions,
+                              assetId: promptAssetId, name: promptName)
+        let no = negative
+        guard let id = keepEnhanced() else { return }
+        let w = enhancedWords(e)
+        prompt = w.prompt
+        promptMarked = w.marked
+        promptMentions = w.mentions
+        promptAssetId = id
+        negative = e.negative
+        begunEnhanced = true
+        startNow()
+        prompt = was.prompt
+        promptMarked = was.marked
+        promptMentions = was.mentions
+        promptName = was.name
+        // Captured with it: the original is that prompt now.
+        promptAssetId = asset(id: id)?.promptInput ?? was.assetId
+        negative = no
+    }
+
+    /// An enhanced prompt as the box would hold it.
+    func enhancedWords(_ e: EnhancedPrompt) -> PromptWords {
+        let words = e.prompt as NSString
+        var marked = ""
+        var mentions: [UUID] = []
+        var at = 0
+        for (r, pic) in pictureTags(in: words) {
+            marked += words.substring(
+                with: NSRange(location: at, length: r.location - at))
+            marked += "\u{FFFC}"
+            mentions.append(pic.id)
+            at = r.location + r.length
+        }
+        marked += words.substring(from: at)
+        return PromptWords(
+            prompt: marked.replacingOccurrences(of: "\u{FFFC}", with: ""),
+            marked: marked, mentions: mentions, assetId: promptAssetId,
+            name: promptName)
+    }
+
+    /// The enhanced prompt kept as an asset made from the original's --
+    /// once for the same two.
+    private func keepEnhanced() -> String? {
+        guard let e = enhanced else { return nil }
+        if let k = e.kept, k.before == promptMarked, k.after == e.prompt,
+           asset(id: k.asset) != nil {
+            return k.asset
+        }
+        guard let id = captureEnhanced(e) else { return nil }
+        enhanced?.kept = (promptMarked, e.prompt, id)
+        return id
+    }
+
+    /// The editor left using the enhanced prompt: it is the box's, the
+    /// original remembered for the editor's next opening.
+    func applyEnhancedToBox() {
+        guard let e = enhanced, promptUsesEnhanced else { return }
+        let was = PromptWords(prompt: prompt, marked: promptMarked,
+                              mentions: promptMentions,
+                              assetId: promptAssetId, name: promptName)
+        let no = negative
+        let id = keepEnhanced()
+        var w = enhancedWords(e)
+        w.assetId = id ?? w.assetId
+        var kept = enhanced ?? e
+        kept.from = e.from
+        setPromptWords(w)
+        negative = e.negative
+        promptUsesEnhanced = false
+        appliedEnhancement = AppliedEnhancement(
+            original: was, negative: no, enhanced: kept, applied: w.prompt)
+    }
+
+    /// The editor opened on the words it left: the original and the
+    /// enhanced again.
+    func restoreAppliedEnhancement() {
+        guard let a = appliedEnhancement else { return }
+        appliedEnhancement = nil
+        guard enhanced == nil, enhanceJob == nil, prompt == a.applied
+        else { return }
+        setPromptWords(a.original)
+        negative = a.negative
+        enhanced = a.enhanced
+        promptUsesEnhanced = true
+    }
+
+    static var storedPromptLanguage: String {
+        keepsViewState && UserDefaults.standard
+            .string(forKey: "prompt.language") == "zh" ? "zh" : "en"
+    }
+
+    static var storedPromptForm: String {
+        keepsViewState && UserDefaults.standard
+            .string(forKey: "prompt.form") == "plain" ? "plain" : "json"
     }
 
     /// The suggestion replaces the prompt: its tags ("<image2>") become
@@ -912,7 +1042,7 @@ extension AppModel {
     /// was written for becomes the output's.
     func acceptEnhanced() {
         guard let e = enhanced else { return }
-        keepWordsBefore(e)
+        if let id = captureEnhanced(e) { promptAssetId = id }
         negative = e.negative
         withAnimation(Self.motion) {
             enhanced = nil
@@ -927,11 +1057,11 @@ extension AppModel {
     /// is, to be put back in the box (Assets' Use Original in Prompt, a
     /// result's Information), changed and enhanced again. The box's
     /// prompt is the enhanced one from now on, named as the box was.
-    func keepWordsBefore(_ e: EnhancedPrompt) {
+    func captureEnhanced(_ e: EnhancedPrompt) -> String? {
         let inline = inlineAssets
         let before = (inline.isEmpty ? prompt : promptMarked)
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let core, let projectId, !before.isEmpty else { return }
+        guard let core, let projectId, !before.isEmpty else { return nil }
         let after = suggestionMentions(e.prompt)
         var req: [String: Any] = [
             "prompt": before,
@@ -947,10 +1077,10 @@ extension AppModel {
         let r = core.assetOp(project: projectId, "apply-suggestion", req)
         guard r.ok, let id = r["asset"] as? String else {
             flash(r.message, level: .error)
-            return
+            return nil
         }
-        promptAssetId = id
         reloadAssets()
+        return id
     }
 
     /// A suggestion as the box will hold it: the edit model's own picture
@@ -1050,7 +1180,13 @@ extension AppModel {
     /// Reject: the suggestion goes -- stopped, if it is still being
     /// written.
     func dismissEnhanced() {
-        withAnimation(Self.motion) { dropSuggestion() }
+        withAnimation(Self.motion) {
+            // Stopped while it was written again: the one before stays.
+            let before = enhanced == nil && promptImmersive
+                ? enhancedBefore : nil
+            dropSuggestion()
+            enhanced = before
+        }
     }
 
     // MARK: - Viewers

@@ -42,7 +42,8 @@ struct PromptTabRail: View {
         let (lengths, scrolls) = Self.lengths(
             titles.enumerated().map { i, t in
                 let l = Self.natural(t, number: i + 1,
-                                     locked: model.promptTabs[i].readOnly)
+                                     locked: model.promptTabs[i].readOnly
+                                         || model.promptTabs[i].plan != nil)
                 return i == editing ? max(l, Self.editLength) : l
             },
             room: room - Self.gap * CGFloat(max(0, n - 1)))
@@ -61,6 +62,7 @@ struct PromptTabRail: View {
                                 lookOnly: model.tabDoNotApply(i),
                                 locked: tab.readOnly,
                                 editing: i == editing,
+                                symbol: tab.plan != nil ? "film.stack" : nil,
                                 select: { act { model.selectPromptTab(i) } },
                                 close: { model.requestClosePromptTab(i) },
                                 new: { act { model.newPromptTab() } },
@@ -360,14 +362,18 @@ extension AppModel {
             promptTabs = [PromptTab()]
             activePromptTab = 0
         }
+        // The box's words are its tab's, a plan's tab beside it.
+        activePromptTab = wordsTabIndex()
         // A tab only looked at last time: the box gets a tab of its own.
-        if promptTabs.indices.contains(activePromptTab),
-           promptTabs[activePromptTab].source != nil {
+        if promptTabs[activePromptTab].source != nil {
             promptTabs.insert(PromptTab(), at: 0)
             activePromptTab = 0
         }
+        // Left using the enhanced prompt: both again.
+        restoreAppliedEnhancement()
         stashPromptTab()
         boxTab = promptTabs[activePromptTab]
+        boxWasPlan = false
         editorEdited = false
         markupOpen = false
         showsTuning = false
@@ -378,12 +384,17 @@ extension AppModel {
         // left from.
         timelineWanted = false
         timelineCutting = false
+        // On the Multi-shot Planner: its plan's tab.
+        syncPlannerSide()
     }
 
     /// Back to the stage: the prompt in the box is the tab last open (the
     /// others kept for next time).
     func exitImmersivePrompt() {
         stashPromptTab()
+        planner.hideReel()
+        // From a plan: the box shows it; its words are their tab's.
+        activePromptTab = wordsTabIndex()
         // From a tab only looked at (do-not-apply): the box as it was --
         // in its own tab when that still holds it, else a tab again.
         if tabDoNotApply(activePromptTab), let box = boxTab {
@@ -396,12 +407,17 @@ extension AppModel {
                 t.mentions = box.mentions
                 t.assetId = box.assetId
                 t.enhanced = box.enhanced
+                t.usesEnhanced = box.usesEnhanced
                 t.name = box.name
                 promptTabs.insert(t, at: 0)
                 activePromptTab = 0
             }
             loadPromptTab(promptTabs[activePromptTab])
+            if boxWasPlan { openPlannerSide() }
         }
+        boxWasPlan = false
+        // The box holds one prompt: the one Start would use.
+        applyEnhancedToBox()
         boxTab = nil
         // Its settings popover goes with it, Tune's options too: the
         // card's own would open otherwise.
@@ -424,8 +440,121 @@ extension AppModel {
             return
         }
         stashPromptTab()
+        openTab(i)
+    }
+
+    /// Tab `i` open: a plan's on its page, its references in the row and
+    /// the card its shape; a prompt's words, the words' own back.
+    private func openTab(_ i: Int) {
         activePromptTab = i
-        loadPromptTab(promptTabs[i])
+        if let plan = promptTabs[i].plan {
+            openPlannerSide(plan)
+            // Gone since: the page on another.
+            syncPlanTab()
+        } else {
+            leavePlannerSide(back: true)
+            loadPromptTab(promptTabs[i])
+        }
+    }
+
+    // MARK: Plans among the tabs (DESIGN §4aa)
+
+    /// The tab of words the box holds: the open one, or -- a plan's open
+    /// -- the last before it; one made if there is none.
+    func wordsTabIndex() -> Int {
+        if promptTabs.indices.contains(activePromptTab),
+           promptTabs[activePromptTab].plan == nil { return activePromptTab }
+        if let i = promptTabs.firstIndex(where: {
+            $0.id == lastWordsTab && $0.plan == nil })
+            ?? promptTabs.firstIndex(where: { $0.plan == nil }) { return i }
+        promptTabs.append(PromptTab())
+        return promptTabs.count - 1
+    }
+
+    /// The Video card on the planner, the row and the card's shape the
+    /// plan's: the words' own are kept for when they are back.
+    /// `plan`: the one to open, if another is.
+    func openPlannerSide(_ plan: String? = nil) {
+        if !rowIsPlans {
+            wordsSide = WordsSide(row: promptAttachments,
+                                  shape: outputShape, modality: modality)
+            rowIsPlans = true
+        }
+        modality = .video
+        planner.app = self
+        // The row and the card first, the page after: turned to before,
+        // it was drawn between the two with the row empty, and stayed so.
+        if let plan, planner.planId != plan {
+            planner.open(plan)
+        } else if planner.doc != nil {
+            planner.giveCard()
+        }
+        plannerOn = true
+    }
+
+    /// The words' row and shape back. `back`: a tab of words chosen -- the
+    /// planner off, what Start made with them too.
+    func leavePlannerSide(back: Bool = false) {
+        defer { if back { plannerOn = false } }
+        guard rowIsPlans else { return }
+        rowIsPlans = false
+        // Before the page turns, as in openPlannerSide.
+        if let w = wordsSide { promptAttachments = w.row }
+        planner.pause()
+        planner.hideReel()
+        showGenPlanTake(nil)
+        if let w = wordsSide {
+            if back { modality = w.modality }
+            if modality == w.modality {
+                outputShape = w.shape
+            } else {
+                otherShapes[w.modality] = w.shape
+            }
+        }
+        wordsSide = nil
+        promptChanged()
+        if promptImmersive, promptTabs.indices.contains(activePromptTab),
+           promptTabs[activePromptTab].plan != nil {
+            activePromptTab = wordsTabIndex()
+            loadPromptTab(promptTabs[activePromptTab])
+        }
+    }
+
+    /// The row, the card and the open tab as the Model menu has them: the
+    /// planner chosen there, or another model.
+    func syncPlannerSide() {
+        if isPlanner {
+            if !rowIsPlans { openPlannerSide() }
+            syncPlanTab()
+        } else {
+            leavePlannerSide()
+        }
+    }
+
+    /// The open plan's tab the one open: selected, or made after the one
+    /// that was.
+    func syncPlanTab() {
+        guard promptImmersive, isPlanner,
+              promptTabs.indices.contains(activePromptTab) else { return }
+        guard planner.ensurePlan(), let id = planner.planId,
+              promptTabs[activePromptTab].plan != id else { return }
+        if let i = promptTabs.firstIndex(where: { $0.plan == id }) {
+            stashPromptTab()
+            activePromptTab = i
+            return
+        }
+        if let was = promptTabs[activePromptTab].plan {
+            reloadAssets()
+            if asset(id: was) == nil {
+                promptTabs[activePromptTab].plan = id
+                return
+            }
+        }
+        stashPromptTab()
+        var t = PromptTab()
+        t.plan = id
+        promptTabs.insert(t, at: activePromptTab + 1)
+        activePromptTab += 1
     }
 
     /// A LOCKED prompt (something was made from it) copied into a new tab
@@ -447,8 +576,7 @@ extension AppModel {
     func newPromptTab() {
         stashPromptTab()
         promptTabs.append(PromptTab())
-        activePromptTab = promptTabs.count - 1
-        loadPromptTab(promptTabs[activePromptTab])
+        openTab(promptTabs.count - 1)
     }
 
     /// A tab's words as they are now (the open one's: the text view's).
@@ -482,6 +610,15 @@ extension AppModel {
         return CodeSyntax.language(of: a)
     }
 
+    /// The open tab is a text to look at that is no prompt, or code: its
+    /// words alone, no References or Prompt section.
+    var activeTabWordsAlone: Bool {
+        guard promptImmersive, promptTabs.indices.contains(activePromptTab),
+              let source = promptTabs[activePromptTab].source,
+              let a = asset(id: source) else { return false }
+        return promptCodeLanguage != nil || !a.isPrompt
+    }
+
     var activeTabReadOnly: Bool {
         promptImmersive && promptTabs.indices.contains(activePromptTab)
             && promptTabs[activePromptTab].readOnly
@@ -505,6 +642,8 @@ extension AppModel {
         tab.source = a.id
         tab.sourceWords = text
         tab.readOnly = (a.uses ?? 0) > 0
+        let fromPlan = !promptImmersive && rowIsPlans
+        leavePlannerSide(back: true)
         if !promptImmersive {
             withAnimation(Self.motion) { enterImmersivePrompt() }
             // The box's words first.
@@ -513,6 +652,7 @@ extension AppModel {
                 promptTabs.insert(box, at: 0)
                 activePromptTab = 0
             }
+            boxWasPlan = fromPlan
         }
         stashPromptTab()
         if let i = promptTabs.firstIndex(where: { $0.source == a.id }) {
@@ -545,6 +685,11 @@ extension AppModel {
     /// Closing never changes the prompt box.
     func requestClosePromptTab(_ i: Int) {
         guard promptTabs.indices.contains(i) else { return }
+        // A plan is an asset already.
+        if promptTabs[i].plan != nil {
+            withAnimation(Self.motion) { closePromptTab(i) }
+            return
+        }
         let words = promptTabWords(i).trimmingCharacters(
             in: .whitespacesAndNewlines)
         let kept = words.isEmpty || tabDoNotApply(i)
@@ -616,15 +761,13 @@ extension AppModel {
         guard promptTabs.indices.contains(i) else { return }
         if promptTabs.count == 1 {
             promptTabs = [PromptTab()]
-            activePromptTab = 0
-            loadPromptTab(promptTabs[0])
+            openTab(0)
             return
         }
         stashPromptTab()
         promptTabs.remove(at: i)
         if i == activePromptTab {
-            activePromptTab = min(i, promptTabs.count - 1)
-            loadPromptTab(promptTabs[activePromptTab])
+            openTab(min(i, promptTabs.count - 1))
         } else if i < activePromptTab {
             activePromptTab -= 1
         }
@@ -632,7 +775,9 @@ extension AppModel {
 
     /// The prompt as it is now, into its tab.
     func stashPromptTab() {
-        guard promptTabs.indices.contains(activePromptTab) else { return }
+        guard promptTabs.indices.contains(activePromptTab),
+              promptTabs[activePromptTab].plan == nil else { return }
+        lastWordsTab = promptTabs[activePromptTab].id
         // The marked text agrees with the words (the text view synced),
         // or the words were just replaced and are the truth.
         let synced = promptMarked.replacingOccurrences(of: "\u{FFFC}",
@@ -641,6 +786,7 @@ extension AppModel {
         promptTabs[activePromptTab].mentions = synced ? promptMentions : []
         promptTabs[activePromptTab].assetId = promptAssetId
         promptTabs[activePromptTab].enhanced = enhanced
+        promptTabs[activePromptTab].usesEnhanced = promptUsesEnhanced
         promptTabs[activePromptTab].name = promptName
     }
 
@@ -653,6 +799,7 @@ extension AppModel {
         promptAssetId = t.assetId
         promptName = t.name
         enhanced = t.enhanced
+        promptUsesEnhanced = t.usesEnhanced
         promptRevision += 1
         promptChanged()
     }
@@ -663,6 +810,11 @@ extension AppModel {
     /// or "New Prompt".
     func promptTabTitle(_ i: Int) -> String {
         if let n = promptTabName(i) { return n }
+        if promptTabs.indices.contains(i), let plan = promptTabs[i].plan {
+            return planner.planId == plan ? planner.doc?.name ?? ""
+                : asset(id: plan)?.name
+                    ?? String(localized: "Multi-shot Plan")
+        }
         // A text asset opened from Assets: called as Assets calls it.
         if promptTabs.indices.contains(i), let src = promptTabs[i].source,
            let a = asset(id: src) {
@@ -676,6 +828,7 @@ extension AppModel {
 
     func promptTabTitleIsEmpty(_ i: Int) -> Bool {
         promptTabName(i) == nil
+            && !(promptTabs.indices.contains(i) && promptTabs[i].plan != nil)
             && Self.tabTitle(i == activePromptTab ? prompt
                              : promptTabs.indices.contains(i)
                                  ? promptTabs[i].words : "").isEmpty
@@ -716,6 +869,12 @@ extension AppModel {
             .joined(separator: " ")
             .trimmingCharacters(in: .whitespaces)
         let given = name.isEmpty ? nil : name
+        if let plan = promptTabs[i].plan {
+            guard let given else { return }
+            renameAsset(plan, given)
+            planner.reload()
+            return
+        }
         let live = i == activePromptTab
         if live { promptName = given }
         promptTabs[i].name = given

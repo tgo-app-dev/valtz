@@ -771,8 +771,36 @@ extension AppDelegate {
                     print("snapshot: applied "
                           + ValtzApp.appliedSummary(m))
                 case "reject": m.dismissEnhanced()
+                // The page's two prompts: which one Start uses, what the
+                // enhanced one is written in or as, Enhance again (waited
+                // for), the editor left and opened again, Start.
+                case "use":
+                    m.promptUsesEnhanced = kv.last == "enhanced"
+                case "lang": m.promptLanguage = kv.last ?? "en"
+                case "form": m.promptForm = kv.last ?? "json"
+                case "original": m.setPrompt(kv.count > 1 ? kv[1] : "")
+                case "enhance", "stop":
+                    m.enhance()
+                    if kv[0] == "stop" {
+                        try? await Task.sleep(for: .seconds(3))
+                        m.dismissEnhanced()
+                    }
+                    for _ in 0..<480 where m.enhanceJob != nil {
+                        try? await Task.sleep(for: .milliseconds(250))
+                    }
+                case "leave": m.exitImmersivePrompt()
+                case "enter": m.enterImmersivePrompt()
+                case "start": m.start()
+                case "pick": m.pickingReference = true
+                case "wait":
+                    try? await Task.sleep(for: .seconds(
+                        Double(kv.last ?? "") ?? 1))
+                case "draw":
+                    Self.drawWindow(to: kv.last ?? "")
                 default: break
                 }
+                FileHandle.standardError.write(Data(
+                    "snapshot: prompt-page \(op.prefix(24)) used=\(m.usedEnhanced != nil ? "enhanced" : "original") stale=\(m.enhancedStale) lang=\(m.promptLanguage) form=\(m.promptForm) original=\(m.prompt.prefix(60).replacingOccurrences(of: "\n", with: "⏎")) enhanced=\(m.enhanced.map { String($0.prompt.prefix(70)).replacingOccurrences(of: "\n", with: "⏎") } ?? "-") asset=\(ValtzApp.appliedSummary(m)) tasks=\(m.tasks.count)\n".utf8))
                 // An event through the app: the undo group the
                 // typing opened ends with it, as with each key.
                 if let ev = NSEvent.otherEvent(

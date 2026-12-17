@@ -20979,6 +20979,64 @@ TEST(controller, an_enhancer_watches_a_clip_reference_sampled)
   CHECK(cont->pictures.size() > 2);
 }
 
+// Its frames counted by their size (2026-12-17, reported): a clip's ~40
+// frames were 1,600 tokens each whatever their size, and an Enhance of a
+// few words refused as ~61,000 tokens of a context it took a third of.
+TEST(controller, an_enhance_counts_a_clips_frames_by_their_size)
+{
+  auto root = test::temp_dir("enhance-count");
+  const fs::path helper =
+      root / "models" / "mlx-community" / "Qwen3.5-9B-OptiQ-4bit";
+  fs::create_directories(helper);
+  std::ofstream(helper / "config.json") << "{}";
+  std::ofstream(helper / "model.safetensors") << "w";
+  ControllerConfig cfg;
+  cfg.support_root = root / "support";
+  cfg.model_roots = {root / "models"};
+  cfg.with_engine = false;
+  cfg.extensions = false;
+  HeldEngine* engine = nullptr;
+  cfg.engine_factory = [&engine] {
+    auto e = std::make_unique<HeldEngine>();
+    engine = e.get();
+    return std::unique_ptr<engine::Engine>(std::move(e));
+  };
+  auto made = Controller::create(cfg);
+  REQUIRE_OK(made);
+  REQUIRE(engine != nullptr);
+  Controller& ctl = **made;
+  auto pid = ctl.create_project(root / "E.valtz", "enhance");
+  REQUIRE_OK(pid);
+  REQUIRE(write_png(root / "red.png", 576, 320, {0xff, 0, 0, 0xff}));
+  auto red = import_and_wait(ctl, *pid, root / "red.png");
+  REQUIRE(red);
+  auto shot = ctl.create_composition(*pid, project::AssetClass::Composition,
+                                     {576, 320}, {24, 1}, "shot");
+  REQUIRE_OK(shot);
+  auto in_shot = ctl.instantiate(*pid, *red, *shot);
+  REQUIRE_OK(in_shot);
+  project::LayerTime ten;
+  ten.duration = 240;
+  REQUIRE_OK(ctl.set_layer_time(*pid, *shot, in_shot->second, ten));
+  EnhancePromptRequest req;
+  req.prompt = "<Video 1> again";
+  req.target = "video";
+  req.model = "minimax-h3-ref2va";
+  req.project = *pid;
+  req.references = {*shot};
+  req.frames = 124;
+  req.fps = 24;
+  auto job = ctl.enhance_prompt(req);
+  REQUIRE_OK(job);
+  const auto chats = engine->held_of(engine::kOpChat);
+  REQUIRE(chats.size() == 1);
+  const engine::JobSpec* s = engine->spec(chats[0]);
+  REQUIRE(s != nullptr);
+  CHECK(s->inputs.size() >= 40);
+  // The reply's whole budget beside them.
+  CHECK(jget(s->params, "max_new_tokens", 0) == 4096);
+}
+
 TEST(agent, a_client_writes_the_prompt_by_the_models_skill)
 {
   auto root = test::temp_dir("agent-brief");
@@ -26058,6 +26116,93 @@ TEST(controller, an_enhances_speed_comes_with_it)
 // suggestion opening on the guide's L2VA line -- the picture, of the
 // reply's final shot, at the clip's length -- the picture back as the
 // row's tag.
+// A plan's segment enhanced: the helper is told which part of the plan it
+// writes, the action of the redone head left out, the language asked --
+// and a model whose catalog offers no languages is not told of one.
+TEST(controller, a_segments_enhancer_is_asked_for_it_alone)
+{
+  auto root = test::temp_dir("ctl-plan-enhance");
+  const fs::path helper =
+      root / "models" / "mlx-community" / "Qwen3.5-9B-OptiQ-4bit";
+  fs::create_directories(helper);
+  std::ofstream(helper / "config.json") << "{}";
+  std::ofstream(helper / "model.safetensors") << "w";
+  ControllerConfig cfg;
+  cfg.support_root = root / "support";
+  cfg.model_roots = {root / "models"};
+  cfg.with_engine = false;
+  cfg.extensions = false;
+  HeldEngine* engine = nullptr;
+  cfg.engine_factory = [&engine] {
+    auto e = std::make_unique<HeldEngine>();
+    engine = e.get();
+    return std::unique_ptr<engine::Engine>(std::move(e));
+  };
+  auto made = Controller::create(cfg);
+  REQUIRE_OK(made);
+  Controller& ctl = **made;
+  auto pid = ctl.create_project(root / "P.valtz", "plan");
+  REQUIRE_OK(pid);
+  auto p = ctl.plan_op(*pid, {{"action", "create"}, {"name", "Two"},
+                              {"width", 832}, {"height", 480}});
+  REQUIRE_OK(p);
+  const std::string plan = jget<std::string>(*p, "plan", "");
+  auto ed = ctl.plan_op(
+      *pid,
+      {{"action", "edit"},
+       {"plan", plan},
+       {"ops",
+        Json::array(
+            {{{"op", "add_block"}, {"track", "actions"}, {"frames", 73},
+              {"text", "A fox trots in"}},
+             {{"op", "add_block"}, {"track", "actions"}, {"frames", 73},
+              {"text", "It leaps a log"}},
+             {{"op", "add_segment"}, {"frames", 73},
+              {"model", "minimax-h3-fl2va"}},
+             {{"op", "add_segment"}, {"frames", 68},
+              {"model", "minimax-h3-fl2va"}}})}});
+  REQUIRE_OK(ed);
+  const std::string g2 = (*ed)["made"][3].get<std::string>();
+  REQUIRE_OK(ctl.plan_op(
+      *pid, {{"action", "edit"},
+             {"plan", plan},
+             {"ops", Json::array({{{"op", "set_segment"}, {"segment", g2},
+                                   {"continue",
+                                    {{"method", "through"}}}}})}}));
+  REQUIRE_OK(ctl.plan_op(*pid, {{"action", "enhance_prompt"},
+                                {"plan", plan},
+                                {"segment", g2},
+                                {"language", "zh"}}));
+  const auto chats = engine->held_of(engine::kOpChat);
+  REQUIRE(chats.size() == 1);
+  const std::string asked =
+      jget<std::string>(engine->spec(chats[0])->params, "text", "");
+  CHECK(asked.find("SEGMENT 2 of 2") != std::string::npos);
+  const std::string request =
+      asked.substr(std::min(asked.size(),
+                            asked.rfind("The user's request:")));
+  CHECK(request.find("It leaps a log") != std::string::npos);
+  CHECK(request.find("trots in") == std::string::npos);
+  CHECK(asked.find(assist::language_note("zh")) != std::string::npos);
+  // Krea 2's prompts are English alone.
+  EnhancePromptRequest req;
+  req.prompt = "a tea shop poster";
+  req.target = "image";
+  req.model = "krea2-turbo";
+  req.language = "zh";
+  REQUIRE_OK(ctl.enhance_prompt(req));
+  const auto after = engine->held_of(engine::kOpChat);
+  REQUIRE(after.size() == 2);
+  std::string other;
+  for (const auto& j : after) {
+    if (j != chats[0]) {
+      other = jget<std::string>(engine->spec(j)->params, "text", "");
+    }
+  }
+  CHECK(!other.empty());
+  CHECK(other.find("Simplified Chinese") == std::string::npos);
+}
+
 TEST(controller, a_clip_ending_on_a_picture_is_written_as_l2va)
 {
   auto root = test::temp_dir("ctl-l2va-enhance");

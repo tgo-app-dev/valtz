@@ -874,6 +874,10 @@ to_json(Json& j, const ModelEntry& e)
     {"continuation", jget<std::string>(e.prompting, "continuation", "")},
     // It has a prompt outline: an empty box can start from it.
     {"has_outline", !jget(e.prompting, "outline", Json()).is_null()},
+    // What Enhance may be asked to write in (the Prompt Editor's
+    // ( EN | ZH ), ( JSON | Plain )), for a model that reads both.
+    {"prompt_languages", jget(e.prompting, "languages", Json::array())},
+    {"prompt_formats", jget(e.prompting, "formats", Json::array())},
     // A clip model that ends on a picture too (FL2VA's last keyframe).
     {"last_frame",
      jget(jget(e.engine, "vpipe", Json::object()), "last_frame", false)},

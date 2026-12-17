@@ -142,8 +142,40 @@ namespace {
 //    comma -- a value followed by a word, then `":`;
 //  - a quote INSIDE a string unescaped -- `title: "Fox at Dawn""` --
 //    one no `,` `}` `]` or `:` follows: escaped;
+//  - a value written as SEVERAL STRINGS, a line each --
+//    `"subject_definitions": "<Subject 1> ...", "<Subject 2> ...",` --
+//    the later ones no key's and no list's (2026-12-17: Ternary-Bonsai 2,
+//    three clips in ten of several subjects): joined, a line each;
+//  - the whole object CLOSED EARLY, its next key after it -- `...a
+//    pier."}, "summary": "..."` (those same replies): that brace left out;
 //  - a raw line break or tab inside a string: escaped.
 // Nothing else is guessed at.
+bool
+key_follows(std::string_view s, std::size_t i)
+{
+  // `, "key":` at i, spaces anywhere.
+  auto space = [&] {
+    while (i < s.size() && std::isspace(static_cast<unsigned char>(s[i]))) {
+      ++i;
+    }
+  };
+  auto is = [&](char c) { return i < s.size() && s[i] == c; };
+  space();
+  if (!is(',')) { return false; }
+  ++i;
+  space();
+  if (!is('"')) { return false; }
+  const std::size_t from = ++i;
+  while (i < s.size() &&
+         (std::isalnum(static_cast<unsigned char>(s[i])) || s[i] == '_')) {
+    ++i;
+  }
+  if (i == from || !is('"')) { return false; }
+  ++i;
+  space();
+  return is(':');
+}
+
 std::string
 mended_json(std::string_view s)
 {
@@ -151,6 +183,7 @@ mended_json(std::string_view s)
   out.reserve(s.size() + 16);
   bool in_str = false, esc = false;
   std::size_t str_at = 0;  // where the open string's text starts in out
+  std::string in;          // the objects and lists open here: "{["
   for (std::size_t i = 0; i < s.size(); ++i) {
     const char c = s[i];
     if (in_str) {
@@ -232,6 +265,21 @@ mended_json(std::string_view s)
             continue;
           }
         }
+        // A string where an object wants a key, with no `:` after it and
+        // a string value before it: that value's next line.
+        if (!value && in.ends_with('{') && p > 0 && out[p - 1] == ',' &&
+            (k >= s.size() || s[k] == ',' || s[k] == '}')) {
+          std::size_t v = p - 1;
+          while (v > 0 && std::isspace(static_cast<unsigned char>(
+                              out[v - 1]))) {
+            --v;
+          }
+          if (v > 0 && out[v - 1] == '"') {
+            out.replace(v - 1, str_at - (v - 1), "\\n");
+            out += c;
+            continue;
+          }
+        }
         // A quote inside it: what follows is no structure.
         if (k < s.size() && s[k] != ',' && s[k] != '}' && s[k] != ']' &&
             s[k] != ':') {
@@ -251,10 +299,17 @@ mended_json(std::string_view s)
       }
       continue;
     }
+    if (c == '}' && in == "{" && key_follows(s, i + 1)) {
+      continue;
+    }
     out += c;
     if (c == '"') {
       in_str = true;
       str_at = out.size();
+    } else if (c == '{' || c == '[') {
+      in += c;
+    } else if ((c == '}' || c == ']') && !in.empty()) {
+      in.pop_back();
     }
   }
   return out;
@@ -303,6 +358,11 @@ Result<Json>
 extract_json_object(std::string_view s)
 {
   if (auto j = first_json_object(s); j.ok()) {
+    // Closed early, it reads whole with keys left behind it: those too.
+    if (auto m = first_json_object(mended_json(s));
+        m.ok() && m->size() > j->size()) {
+      return m;
+    }
     return j;
   }
   // As written it reads as none: mended, where the break is plain.
@@ -1144,9 +1204,40 @@ timecode(double seconds)
 // A clip written to its makers' guide: the guide whole, then what Valtz
 // knows that the guide leaves to the writer -- the mode, the length, the
 // shape, the references' labels -- and the reply's form.
+// "Important: the answer must be in Simplified Chinese, the guide and the
+// request in English or not; only field names, labels, time marks and the
+// user's own words stay as they are."
+constexpr std::string_view kAllInChinese =
+    "\x20\xE9\x87\x8D\xE8\xA6\x81\xEF\xBC\x9A\xE4\xBD\xA0\xE7"
+    "\x9A\x84\xE5\x9B\x9E\xE7\xAD\x94\xE5\xBF\x85\xE9\xA1\xBB"
+    "\xE7\x94\xA8\xE7\xAE\x80\xE4\xBD\x93\xE4\xB8\xAD\xE6\x96"
+    "\x87\xE6\x92\xB0\xE5\x86\x99\xE3\x80\x82\xE5\x8D\xB3\xE4"
+    "\xBD\xBF\xE6\x8C\x87\xE5\x8D\x97\xE5\x92\x8C\xE8\xAF\xB7"
+    "\xE6\xB1\x82\xE6\x98\xAF\xE8\x8B\xB1\xE6\x96\x87\xEF\xBC"
+    "\x8C\xE6\x89\x80\xE6\x9C\x89\xE6\x8F\x8F\xE8\xBF\xB0\xE4"
+    "\xB9\x9F\xE4\xB8\x80\xE5\xBE\x8B\xE7\x94\xA8\xE7\xAE\x80"
+    "\xE4\xBD\x93\xE4\xB8\xAD\xE6\x96\x87\xEF\xBC\x8C\xE4\xB8"
+    "\x8D\xE5\xBE\x97\xE7\x94\xA8\xE8\x8B\xB1\xE6\x96\x87\xE5"
+    "\x86\x99\xE6\x8F\x8F\xE8\xBF\xB0\xEF\xBC\x9B\xE5\x8F\xAA"
+    "\xE6\x9C\x89\xE5\xAD\x97\xE6\xAE\xB5\xE5\x90\x8D\xE3\x80"
+    "\x81\xE6\xA0\x87\xE7\xAD\xBE\xEF\xBC\x88\xE5\xA6\x82\x20"
+    "\x5B\x53\x68\x6F\x74\x20\x31\x5D\xE3\x80\x81\x3C\x53\x75"
+    "\x62\x6A\x65\x63\x74\x20\x31\x3E\xE3\x80\x81\x49\x6E\x73"
+    "\x74\x72\x75\x63\x74\x69\x6F\x6E\x3A\xEF\xBC\x89\xE3\x80"
+    "\x81\xE6\x97\xB6\xE9\x97\xB4\xE6\xA0\x87\xE8\xAE\xB0\xE5"
+    "\x92\x8C\xE7\x94\xA8\xE6\x88\xB7\xE5\x8E\x9F\xE8\xAF\x9D"
+    "\xE4\xBF\x9D\xE6\x8C\x81\xE5\x8E\x9F\xE6\xA0\xB7\xE3\x80"
+    "\x82";
+
+// "in Simplified Chinese: ", as Chinese says it.
+constexpr std::string_view kInChinese =
+    "\xE7\x94\xA8\xE7\xAE\x80\xE4\xBD\x93\xE4\xB8\xAD\xE6\x96\x87"
+    "\xE5\x86\x99: ";
+
 std::string
 clip_skill_prompt(const EnhanceRequest& r)
 {
+  const bool zh = r.language == "zh";
   std::string s =
       "You write prompts for a video generation model that makes the "
       "picture and its sound together. Its makers publish the "
@@ -1240,7 +1331,12 @@ clip_skill_prompt(const EnhanceRequest& r)
       }
     }
   }
-  s += "Language: write every section in English. Dialogue, lyrics and "
+  s += zh ? "Language: write every section's text in Simplified Chinese. "
+            "Its field names, its labels (<Picture N>, <Subject N>, "
+            "[Shot N], S1), its task types and its time marks stay as the "
+            "guide writes them. "
+          : "Language: write every section in English. ";
+  s += "Dialogue, lyrics and "
        "on-screen text stay in the language the user wrote them in, word "
        "for word; translate the rest of a request written in another "
        "language.\n"
@@ -1287,11 +1383,61 @@ clip_skill_prompt(const EnhanceRequest& r)
          "\"non_diegetic_music\": \"<1-3 sentences, or N/A>\", "
          "\"title\": \"2-5 word name\"}\n\n";
   }
+  if (zh) {
+    // In the reply's own form too: each section's place says Chinese.
+    const std::size_t form = s.rfind("Reply with ONLY a JSON object");
+    const std::string_view defined = "<Subject 1> "
+                                     "is the ... in <Picture 1>, with ...";
+    if (const auto at = s.find(defined, form); at != std::string::npos) {
+      // "<Subject 1> is the ... of <Picture 1>, ...", as Chinese says it.
+      s.replace(at, defined.size(),
+                "<Subject 1>\xE6\x98\xAF<Picture 1>"
+                "\xE4\xB8\xAD\xE7\x9A\x84\xE2\x80\xA6\xE2\x80\xA6\xEF\xBC\x8C");
+    }
+    for (const char* place : {"<no timestamp", "<the style in",
+                              "<one short paragraph", "<one line per label",
+                              "<1-4 sentences", "<1-3 sentences",
+                              "<the same video told"}) {
+      for (std::size_t at = s.find(place, form); at != std::string::npos;
+           at = s.find(place, at)) {
+        s.insert(at + 1, kInChinese);
+        at += 1 + kInChinese.size();
+      }
+    }
+  }
+  if (!r.scope.empty()) {
+    s += r.scope + "\n\n";
+  }
   s += "The user's request:\n";
   s += r.prompt;
+  // Last, after a request and a guide in English: before them, a small
+  // helper forgot it.
+  if (zh) {
+    s += "\n\n" + language_note("zh");
+  }
   return s;
 }
 
+}
+
+std::string
+language_note(std::string_view language)
+{
+  const char* name = language == "zh"   ? "Simplified Chinese"
+                     : language == "en" ? "English"
+                                        : nullptr;
+  if (name == nullptr) {
+    return {};
+  }
+  return std::format(
+      "Language: write the prompt in {}, whatever language the request and "
+      "these instructions are in. Key names, labels, tags and time marks "
+      "the format asks for stay as they are; words the user gave to be "
+      "drawn in the picture, spoken or sung stay in their own language, "
+      "word for word.{}",
+      name,
+      language == "zh" ? kAllInChinese
+                       : std::string_view());
 }
 
 std::string
@@ -1347,7 +1493,7 @@ build_enhance_prompt(const EnhanceRequest& r)
     // assistant, reading instructions half in Chinese, needs telling.
     s = std::format("The user's request below is written in {}.\n",
                     has_han(r.prompt) ? "Chinese" : "English");
-    if (r.english && has_han(r.prompt)) {
+    if (r.language.empty() && r.english && has_han(r.prompt)) {
       s += "Write the rewritten prompt in English.\n";
     }
     if (r.pictures > 0) {
@@ -1405,6 +1551,24 @@ build_enhance_prompt(const EnhanceRequest& r)
     } else if (r.target == "audio") {
       s += "\n\n" + song_length(r.seconds);
     }
+    if (r.format == "json") {
+      s += "\n\nThe form is chosen for you: the structured JSON caption, "
+           "under \"json_prompt\", with the fields the instructions give it "
+           "-- for any picture, a photograph or a painting too (its things "
+           "are elements of type \"obj\"; a bbox only where a place "
+           "matters). Not prose.";
+    } else if (r.format == "plain") {
+      s += "\n\nThe form is chosen for you: plain sentences, as a string "
+           "under \"prompt\" -- {\"prompt\": \"...\", \"title\": "
+           "\"2-5 word title\"} -- saying everything the structured caption "
+           "would. No JSON caption, whatever the instructions prefer.";
+    }
+    if (!r.scope.empty()) {
+      s += "\n\n" + r.scope;
+    }
+    if (const auto note = language_note(r.language); !note.empty()) {
+      s += "\n\n" + note;
+    }
     return s;
   }
   // The language the prompt is written in: English for a model that
@@ -1413,7 +1577,9 @@ build_enhance_prompt(const EnhanceRequest& r)
   // reading English instructions drifts into English.
   const char* lang = has_han(r.prompt) ? "Chinese" : "English";
   const std::string write_in =
-      r.english
+      r.language == "zh"   ? std::string("in Simplified Chinese")
+      : r.language == "en" ? std::string("in English")
+      : r.english
           ? std::string("in English") +
                 (has_han(r.prompt) ? ", translating the request" : "")
           : std::format("in {}, the language of the request", lang);
@@ -2457,7 +2623,7 @@ reply_room(int answer, int reasoning, std::int64_t context,
 }
 
 std::int64_t
-prompt_tokens(std::string_view text, int pictures)
+prompt_tokens(std::string_view text, std::int64_t pictures)
 {
   std::int64_t ascii = 0, other = 0;
   for (const char ch : text) {
@@ -2468,7 +2634,18 @@ prompt_tokens(std::string_view text, int pictures)
       ++other;  // a character's lead byte
     }
   }
-  return (ascii + 3) / 4 + other + 1600LL * pictures + 64;
+  return (ascii + 3) / 4 + other + pictures + 64;
+}
+
+std::int64_t
+picture_tokens(int width, int height)
+{
+  if (width <= 0 || height <= 0) {
+    return 1600;
+  }
+  const std::int64_t cells = ((static_cast<std::int64_t>(width) + 31) / 32) *
+                             ((static_cast<std::int64_t>(height) + 31) / 32);
+  return std::clamp<std::int64_t>(cells, 200, kMostPictureTokens) + 8;
 }
 
 std::string

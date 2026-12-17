@@ -136,6 +136,11 @@ Result<PlanEdit> edit_plan(Json doc, const Json& op,
 // each row asset the segment names, by the name its model reads it by
 // ("<Picture 1>"), and the clip it continues.
 struct SegmentNames {
+  // For an ENHANCER (the plan's own prompt never): the actions of its
+  // redone head -- the segment before's, over as its own frames begin --
+  // said as done, its camera and light there left out, so what is written
+  // up is the segment's own.
+  bool        head_done = false;
   std::map<std::string, std::string> refs;  // asset id -> "<Picture 1>"
   std::string continued;        // "<Video 1>": read as a reference
   std::string continued_sound;  // "<Audio 1>"
@@ -178,6 +183,15 @@ Result<SegmentPrompt> build_segment_prompt(const Json& doc,
                                            const std::string& segment,
                                            const SegmentNames& names,
                                            const PlanModels& models);
+
+// What an enhancer is told of the segment it writes for (EnhanceRequest::
+// scope): which part of the plan it is; the actions that run past its
+// ends, with the part of each that is its own; and, where its first
+// frames are the segment before's redone, that those words are that
+// segment's end, not to be told again. Without it a small helper tells
+// the whole story in every segment.
+std::string segment_scope(const Json& doc, const std::string& segment,
+                          const PlanModels& models);
 
 // The digest of what a segment's prompt is built from: its span, the
 // blocks there, the row assets they name, its method and model, the

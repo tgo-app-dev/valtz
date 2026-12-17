@@ -427,7 +427,7 @@ Controller::plan_read_(ProjectId pid, AssetId id)
 
 Result<Json>
 Controller::plan_build_prompt_(ProjectId pid, AssetId plan,
-                               const std::string& seg)
+                               const std::string& seg, bool for_enhancer)
 {
   project::Project* p = project(pid);
   if (!p) {
@@ -492,6 +492,20 @@ Controller::plan_build_prompt_(ProjectId pid, AssetId plan,
   }
   VALTZ_ASSIGN(assist::SegmentPrompt sp,
                assist::build_segment_prompt(resolved, seg, names, models));
+  // As the enhancer is asked to write it up: told, not kept -- where its
+  // raw words are as built (edited, they are the person's: those).
+  if (for_enhancer) {
+    const std::string raw = jget<std::string>(
+        jget(*s, "prompt", Json::object()), "raw", "");
+    if (raw == sp.text) {
+      names.head_done = true;
+      auto told = assist::build_segment_prompt(resolved, seg, names, models);
+      if (told.ok()) {
+        return Json{{"text", told->text}};
+      }
+    }
+    return Json{{"text", raw}};
+  }
   // The names its references go by, for the page to draw each as its
   // thumbnail: "<Picture 1>" -> the asset; the take continued too.
   Json prompt_names = Json::object();
@@ -1234,20 +1248,46 @@ Controller::plan_op(ProjectId pid, const Json& req)
     PlanEnhanceJob pe{pid, *plan, seg,
                       jget<std::string>(s["prompt"], "built", ""), {},
                       assist::text_digest(er.prompt)};
+    if (auto told = plan_build_prompt_(pid, *plan, seg, true); told.ok()) {
+      er.prompt = jget<std::string>(*told, "text", er.prompt);
+    }
     for (const auto& r : assist::segment_references(resolved, seg, models)) {
       if (const auto id = AssetId::parse(r)) {
         er.references.push_back(*id);
         er.row.push_back(*id);
       }
     }
+    er.language = jget<std::string>(req, "language", "");
+    // This segment's alone: which part of the plan it is.
+    er.scope = assist::segment_scope(resolved, seg, models);
+    // The take it continues: shown where it ends, as a clip continued in
+    // the prompt row is -- read as a reference, or (a model without them)
+    // told of. Redone on a model of references, it is none of them.
+    const std::string method = jget<std::string>(
+        jget(s, "continue", Json::object()), "method", "");
+    if (i > 0 && !method.empty()) {
+      const auto pm = plan_model_(er.model);
+      const bool guided = geti(st, "guide") > 0;
+      const auto take = AssetId::parse(jget<std::string>(
+          resolved["segments"][i - 1], "take", ""));
+      if (take && pm && (pm->always_guided || !guided)) {
+        if (auto x = p->version(*take); x.ok()) {
+          er.continue_from = *take;
+          if (!guided) { er.row.push_back(*take); }
+        }
+      }
+    }
     // The row's tags back to the names the built prompt gave them.
-    if (!er.references.empty()) {
-      auto tags = video_reference_tags(pid, er.model, er.references,
-                                       std::nullopt, {});
+    if (!er.row.empty()) {
+      auto tags = video_reference_tags(
+          pid, er.model, er.references,
+          er.row.size() > er.references.size() ? er.continue_from
+                                               : std::nullopt,
+          {});
       int img = 0;
       int vid = 0;
       int aud = 0;
-      for (const auto& r : er.references) {
+      for (const auto& r : er.row) {
         auto x = p->asset(r);
         if (!x.ok() || !tags.ok()) {
           continue;

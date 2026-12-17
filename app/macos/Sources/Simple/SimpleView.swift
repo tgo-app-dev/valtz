@@ -69,7 +69,8 @@ struct SimpleView: View {
         }
         .backgroundPreferenceValue(StageSlotKey.self) { slot in
             GeometryReader { proxy in
-                if let slot, model.editorStageShown {
+                let reel = model.planReelShown
+                if let slot, model.editorStageShown || reel {
                     let r = proxy[slot]
                     Group {
                         // Gen (DESIGN §10a Gen): its own stage -- but a
@@ -81,6 +82,10 @@ struct SimpleView: View {
                                         small: immersive)
                         }
                     }
+                        // The plan played over it: one movie of its takes.
+                        .opacity(reel ? 0 : 1)
+                        .allowsHitTesting(!reel)
+                        .overlay { if reel { reelStage(r.size) } }
                         .frame(width: r.width, height: r.height)
                         .offset(x: r.minX, y: r.minY)
                         .transition(.asymmetric(
@@ -113,6 +118,12 @@ struct SimpleView: View {
         .onChange(of: model.activeModality) { _, _ in
             model.baseHint = nil
         }
+        // The planner chosen, or left, by any way.
+        .onChange(of: model.isPlanner) { _, _ in model.syncPlannerSide() }
+        // Something else put on the stage: the plan's movie goes.
+        .onChange(of: model.stageHolds) { _, _ in
+            if !model.planner.keepsReel { model.planner.hideReel() }
+        }
         // Gen: the planner's take on its stage, or -- the planner or the
         // editor gone -- the stage's own items back, their players made.
         .onChange(of: model.genPlanPreviewing) { _, _ in
@@ -122,17 +133,14 @@ struct SimpleView: View {
 
     /// The prompt's column: the stage's slot (or the mark) above the
     /// composer -- or, in the editor, the composer alone, the window's
-    /// height, a status bar's height short of its foot. There, while the
-    /// card is split -- the assistant's suggestion beside the prompt -- it
-    /// reaches right to the window's edge, or the inspector's, a status
+    /// height, a status bar's height short of its foot. There the
+    /// Multi-shot Planner's card reaches right to the window's edge, or the inspector's, a status
     /// bar's height from it as from the foot, its left edge where it was.
     /// (It stayed its own width beside the inspector, which left it a
-    /// column of empty room.) The agent's session splits nothing: it
-    /// takes the card at its own width.
+    /// column of empty room.) Words keep the card's own width.
     private func column(_ immersive: Bool, size: CGSize) -> some View {
         let base = min(Self.columnWidth, size.width - 80)
-        // The Multi-shot Planner's page takes the width too.
-        let wide = immersive && (model.suggesting || model.isPlanner)
+        let wide = immersive && model.isPlanner
         // The card after the stage's column (editorLayout): Gen's editor,
         // or either's once its edge was dragged.
         let gen = immersive ? editorLayout(size) : nil
@@ -347,7 +355,9 @@ struct SimpleView: View {
         if model.genMode {
             if let g = laid { genColumn(size, room: g.stage) }
         } else if (laid?.stage ?? room) >= 72 {
-            let aspect = max(0.2, model.stage.layoutAspect)
+            let reel = model.planReelShown
+            let aspect = max(0.2, reel ? model.planner.aspect
+                                       : model.stage.layoutAspect)
             // Its column dragged wider: as tall as the editor lets it.
             let tall = laid == nil ? size.height * 0.45
                 : size.height - Self.smallInset - StatusBar.height
@@ -355,9 +365,9 @@ struct SimpleView: View {
             let w = min(laid?.stage ?? room, tall * aspect)
             // Its own transport under the picture, when it plays or has
             // pages: too small for a player's over it.
-            let bar = model.stageHasTransport ? Self.smallBar : 0
+            let bar = model.stageHasTransport && !reel ? Self.smallBar : 0
             Group {
-                if model.stageVisible {
+                if model.stageVisible || reel {
                     Color.clear
                         .frame(width: w, height: w / aspect + bar)
                         .anchorPreference(key: StageSlotKey.self,
@@ -386,7 +396,7 @@ struct SimpleView: View {
             + max(0, model.editorToolbarBottom - area.minY)
         let height = max(0, size.height - top - StatusBar.height)
         Group {
-            if model.genStageShown {
+            if model.genStageShown || model.planReelShown {
                 Color.clear
                     .frame(width: room, height: height)
                     .anchorPreference(key: StageSlotKey.self,
@@ -413,7 +423,7 @@ struct SimpleView: View {
         -> (stage: CGFloat, card: CGFloat, cardX: CGFloat)? {
         guard model.promptImmersive else { return nil }
         let base = min(Self.columnWidth, size.width - 80)
-        let wide = model.suggesting || model.isPlanner
+        let wide = model.isPlanner
         let around = editorAround(wide)
         let most = size.width - around - leastCard(size)
         let stage: CGFloat
@@ -448,10 +458,20 @@ struct SimpleView: View {
             + (wide ? StatusBar.height : 40)
     }
 
-    /// Left of the card, its tabs' rail -- none on the Multi-shot
-    /// Planner's page, whose edge is the card's own.
-    private var railRoom: CGFloat {
-        model.isPlanner ? 0 : PromptTabRail.outset
+    /// Left of the card, its tabs' rail.
+    private var railRoom: CGFloat { PromptTabRail.outset }
+
+    /// The plan's takes as one movie, the plan's shape in the stage's
+    /// place.
+    private func reelStage(_ size: CGSize) -> some View {
+        PlanReelView(player: model.planner.reel.player)
+            .aspectRatio(model.planner.aspect, contentMode: .fit)
+            .clipShape(RoundedRectangle(
+                cornerRadius: model.roundStageCorners ? 14 : 0,
+                style: .continuous))
+            .shadow(color: .black.opacity(0.18), radius: 10, y: 4)
+            .frame(width: size.width, height: size.height)
+            .accessibilityLabel(Text("The plan's takes, played"))
     }
 
     /// The narrowest the card goes: the Multi-shot Planner's page wants
@@ -486,7 +506,7 @@ struct SimpleView: View {
                 - railRoom
         let top = max(0, model.editorToolbarBottom - area.minY)
         let key = editorModeKey
-        let around = editorAround(model.suggesting || model.isPlanner)
+        let around = editorAround(model.isPlanner)
         let least = model.genMode ? Self.leastGenStage
                                   : Self.leastEditStage
         return EdgeGrip(
@@ -502,10 +522,8 @@ struct SimpleView: View {
                 }
             },
             role: .editor)
-            // In the gap -- and, with no tabs between, on to the card's
-            // edge: where the pointer goes for it. (It lay a rail's width
-            // left of the planner's card, its edge dead, 2026-12-15.)
-            .frame(width: Self.edgeWidth + (railRoom == 0 ? 8 : 0),
+            // In the gap before the tabs.
+            .frame(width: Self.edgeWidth,
                    height: max(0, size.height - top - StatusBar.height))
             .offset(x: x - Self.editorGap / 2 - Self.edgeWidth / 2,
                     y: top)

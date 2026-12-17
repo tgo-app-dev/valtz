@@ -576,6 +576,16 @@ extension AppModel {
     func start() {
         takeTypedFields()
         guard canStart else { return }
+        if !isPlanner, !activeModality.isAgentic, let e = usedEnhanced {
+            startEnhanced(e)
+            return
+        }
+        begunEnhanced = false
+        startNow()
+    }
+
+    /// Start, with the box's words as they are.
+    func startNow() {
         if isPlanner {
             planner.start()
             return

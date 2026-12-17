@@ -747,9 +747,31 @@ struct EnhancedPrompt: Sendable {
     var follow: String
     /// The model it was written for (the one Start would run then).
     var model = ""
+    /// The words it was written from, as the box held them (mentions in
+    /// place).
+    var from = ""
+    /// The prompt asset these words, enhanced from those, are kept as.
+    var kept: (before: String, after: String, asset: String)?
     /// What the helper read and wrote, how fast (Settings › Agentic
     /// Helper › Show the Helper's Speed shows it under the suggestion).
     var stats: AgentTurnStats?
+}
+
+/// The original and the enhanced prompt, as the editor was left using the
+/// enhanced one: `applied` the box's words since.
+struct AppliedEnhancement {
+    var original: AppModel.PromptWords
+    var negative: String
+    var enhanced: EnhancedPrompt
+    var applied: String
+}
+
+/// The words' row and the card's shape, kept while a plan has both.
+struct WordsSide {
+    var row: [PromptAttachment]
+    var shape: OutputShape
+    /// What Start made then.
+    var modality: Modality
 }
 
 /// B set aside while the compare is off (AppModel.toggleCompare).
@@ -774,6 +796,11 @@ struct PromptTab: Identifiable, Sendable {
     var mentions: [UUID] = []
     var assetId: String?
     var enhanced: EnhancedPrompt?
+    /// Start uses the enhanced one.
+    var usesEnhanced = false
+    /// A MULTI-SHOT PLAN's tab: the plan asset its page is open on. It
+    /// holds no words.
+    var plan: String?
     /// Its name, given by the person before its prompt is in Assets.
     var name: String?
     /// A TEXT ASSET opened from Assets to look at (DESIGN §10c): the asset,

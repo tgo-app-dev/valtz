@@ -130,6 +130,8 @@ extension AppModel {
     /// the prompt is the one Start keeps or changes (DESIGN §10c).
     func usePrompt(_ a: AssetDTO) {
         guard a.isPrompt, let text = a.text else { return }
+        // Not over a plan: the words' side, and in the editor their tab.
+        leavePlannerSide(back: true)
         promptMentions = []
         promptMarked = text
         setPrompt(text)
@@ -588,6 +590,8 @@ extension AppModel {
         // An agent at work holds the project: the box is its alone -- and
         // Procedural's, which adds to Assets and changes nothing.
         guard m.isAgentic || !agentHolds else { return }
+        // A plan's row and tab left for the words' before theirs change.
+        leavePlannerSide()
         swapPromptWords(from: modality, to: m)
         // Procedural and the Agent each keep their own sessions and tabs.
         if modality.isAgentic || m.isAgentic {
@@ -606,6 +610,8 @@ extension AppModel {
         // The Agent's screen holds the chat alone: a target of the
         // editor's (Continue from Assets, say) takes the editor with it.
         if screen == .agent && !m.isAgentic { show(.editor) }
+        // Video again, the planner its model: its plan.
+        syncPlannerSide()
     }
 
     /// The box's words left with the target it leaves, and the ones

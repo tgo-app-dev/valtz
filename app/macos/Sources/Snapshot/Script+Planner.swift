@@ -95,16 +95,15 @@ extension AppDelegate {
                 if m.planMaking == nil { m.banner = nil }
                 switch a.first {
                 case "open":
-                    m.modality = .video
-                    m.plannerOn = true
+                    m.openPlannerSide()
                     m.editPlan()
                 // "pick" the planner chosen in the model menu alone,
                 // "shrink" / "expand" the editor, "size:<w>x<h>" and
                 // "rate:<n>" as the Resolution rows set them, "compact"
                 // the box's size toggle, "card" the generation card.
                 case "pick":
-                    m.modality = .video
-                    m.plannerOn = true
+                    m.openPlannerSide()
+                    m.syncPlannerSide()
                 case "shrink":
                     withAnimation(AppModel.motion) { m.exitImmersivePrompt() }
                     try? await Task.sleep(for: .milliseconds(900))
@@ -309,6 +308,103 @@ extension AppDelegate {
                     pl.play(Float(a[1]) ?? 1)
                 case "pause":
                     pl.pause()
+                // "reelcheck:<frame>:<seconds>[:<file>]": how smoothly the
+                // plan's movie plays (`snapshot: reel frames= passed=
+                // longest=<ms>@<frame>`), its frames drawn.
+                case "reelcheck" where a.count > 1:
+                    pl.seek(n(a[1]))
+                    try? await Task.sleep(for: .milliseconds(600))
+                    let rest = step.split(separator: ":", maxSplits: 3)
+                        .map(String.init)
+                    let said = await pl.reel.measure(
+                        from: n(a[1]),
+                        seconds: rest.count > 2 ? Double(rest[2]) ?? 3 : 3,
+                        file: rest.count > 3 ? rest[3] : nil)
+                    print("snapshot: reel \(said)")
+                // "tab:<i>" a tab of the rail clicked (from 0),
+                // "closetab:<i>" its (x), "newtab" the +.
+                case "tab" where a.count > 1:
+                    withAnimation(AppModel.motion) {
+                        m.selectPromptTab(n(a[1]))
+                    }
+                    try? await Task.sleep(for: .milliseconds(600))
+                case "closetab" where a.count > 1:
+                    m.requestClosePromptTab(n(a[1]))
+                    try? await Task.sleep(for: .milliseconds(600))
+                // "capture:sound|camera|off": the References section's
+                // recorder or camera as it shows one (no device);
+                // "pickref" its (+)'s asset picker.
+                case "capture" where a.count > 1:
+                    if a[1] == "camera" {
+                        m.camera = CameraStateDTO(
+                            on: true, name: "MacBook Pro Camera",
+                            width: 1920, height: 1080)
+                    } else {
+                        m.capture = CaptureStateDTO(
+                            recording: true, name: "System Audio",
+                            seconds: 7.4, level: 0.6)
+                    }
+                    m.attachCapture = a[1] == "sound" ? .sound
+                        : a[1] == "camera" ? .camera : nil
+                    try? await Task.sleep(for: .milliseconds(500))
+                case "pickref":
+                    m.pickingReference = true
+                    try? await Task.sleep(for: .milliseconds(1500))
+                    // Its popover is a window of its own.
+                    for w in NSApp.windows where w.isVisible
+                        && String(describing: type(of: w))
+                            .contains("Popover") {
+                        if let v = w.contentView,
+                           let rep = v.bitmapImageRepForCachingDisplay(
+                               in: v.bounds) {
+                            v.cacheDisplay(in: v.bounds, to: rep)
+                            let to = (env["VALTZ_SNAPSHOT"] ?? "/tmp/s.png")
+                                .replacingOccurrences(of: ".png",
+                                                      with: "-pick.png")
+                            try? rep.representation(using: .png,
+                                                    properties: [:])?
+                                .write(to: URL(fileURLWithPath: to))
+                        }
+                    }
+                    let c = m.referenceChoices("")
+                    print("snapshot: pickref tray=\(c.tray.count) library=\(c.library.map(\.name).joined(separator: ",")) found=\(m.referenceChoices("ref1").library.count)")
+                // "toggleref:<name>": that asset clicked in the picker.
+                case "pickdone": m.pickingReference = false
+                case "toggleref" where a.count > 1:
+                    if let x = m.assets.first(where: { $0.name == a[1] }) {
+                        m.toggleReference(x)
+                    }
+                    try? await Task.sleep(for: .milliseconds(600))
+                case "newtab":
+                    m.newPromptTab()
+                    try? await Task.sleep(for: .milliseconds(600))
+                case "modality" where a.count > 1:
+                    if let t = Modality(rawValue: a[1]) { m.setModality(t) }
+                    try? await Task.sleep(for: .milliseconds(600))
+                case "model" where a.count > 1:
+                    m.plannerOn = false
+                    m.syncPlannerSide()
+                    m.modelChoice = a[1] == "auto" ? "" : a[1]
+                    try? await Task.sleep(for: .milliseconds(600))
+                // "keep:<seg>:<slot>" / "recall:<seg>:<slot>" the segment's
+                // Memory, "set:<seg>:<key>=<number>" a Custom value as its
+                // panel sets it: `snapshot: plan-memory plan=<the plan's
+                // steps> panel=<the panel's> preference=`.
+                case "keepmem" where a.count > 2,
+                     "recall" where a.count > 2,
+                     "set" where a.count > 2:
+                    if let id = seg(a[1]), let s = pl.doc?.segment(id) {
+                        if a[0] == "keepmem" { pl.keepMemory(of: s, in: n(a[2])) }
+                        if a[0] == "recall" { pl.recallMemory(n(a[2]), into: s) }
+                        if a[0] == "set" {
+                            let kv = a[2].split(separator: "=").map(String.init)
+                            PlanSegmentTuning.shown?.setTuning(
+                                kv[0], number: Double(kv.last ?? ""))
+                        }
+                        try? await Task.sleep(for: .milliseconds(500))
+                        let c = pl.doc?.segment(id)?.config
+                        print("snapshot: plan-memory \(step) custom=\(c?.custom ?? false) preference=\(c?.preference ?? "-") plan=\(c?.tuning["steps"] ?? "-") panel=\(PlanSegmentTuning.shown?.tuningInfo?.tuning.numbers["steps"] ?? -1)")
+                    }
                 case "step" where a.count > 1:
                     pl.step(n(a[1]))
                 case "event" where a.count > 1:
@@ -401,7 +497,7 @@ extension AppDelegate {
                         "snapshot: planner-gen stage=\(m.genStageAssets.map { String($0.id.suffix(6)) }.joined(separator: ",")) previewing=\(m.genPlanPreviewing) take=\(m.genPlanTake.map { String($0.suffix(6)) } ?? "-") players=\(m.genPlayback.players.count) time=\(String(format: "%.2f", m.genPlayback.time)) playing=\(m.genPlayback.playing) real=\(m.genPlayback.players.values.map { String(format: "%.2f@%.1f", $0.currentTime().seconds, $0.rate) }.joined(separator: ","))\n".utf8))
                 }
                 FileHandle.standardError.write(Data(
-                    "snapshot: planner \(step.prefix(40)) on=\(m.isPlanner) immersive=\(m.promptImmersive) plan=\(d?.plan ?? "-") length=\(d?.length ?? 0) fps=\(pl.rateLabel) subjects=\(subj.isEmpty ? "-" : subj) actions=\(acts.isEmpty ? "-" : acts) shots=\(shots.isEmpty ? "-" : shots) segments=\(segs.isEmpty ? "-" : segs) guides=\(guides.isEmpty ? "-" : guides) pins=\((d?.pins ?? []).map { "\($0.start):\($0.steps)\($0.reference ? "r" : "")" }.joined(separator: ",")) camera=\(camera.isEmpty ? "-" : camera) lighting=\(lighting.isEmpty ? "-" : lighting) \(sound) selection=\(sel) models=\(models.isEmpty ? "-" : models) at=\(pl.playhead)@\(pl.playRate) shown=\(m.viewedAsset.map { String($0.suffix(6)) } ?? "-"):\(m.videoFrame)@\(m.videoRate) zoom=\(String(format: "%.3f", pl.zoom))/\(Int(pl.timelineWidth)) edge=\(EdgeGrip.GripView.editorShown.map { let r = $0.convert($0.bounds, to: nil); return "\(Int(r.midX)),\(Int(($0.window?.contentView?.bounds.height ?? 0) - r.midY))" } ?? "-") stageWidth=\(m.editorStageWidths.map { "\($0.key):\(Int($0.value))" }.joined(separator: ",")) making=\(d?.segments.compactMap(\.makingJob).map { j in "\(m.jobs[j]?.state ?? "-"):\(PlanTakeProgress.fraction(m, j).map { String(format: "%.2f", $0) } ?? "-"):\(m.jobs[j]?.phase?.phase ?? "-")" }.joined(separator: ",") ?? "-") watching=\(m.generationJob.map { m.taskContexts[$0]?.plan == true ? "take" : "other" } ?? "-"):\(m.liveStep)/\(m.liveSteps) clip=\(m.stage.clip?.frames.count ?? 0)f genTake=\(m.genPlanTake.map { String($0.suffix(6)) } ?? "-") clips=\(m.taskClips.values.map { "\($0.frames.count)f@\($0.step)" }.joined(separator: ",")) refused=\(pl.refused.count) notice=\(m.notice?.text ?? "-") error=\(m.banner ?? "-")\n".utf8))
+                    "snapshot: planner \(step.prefix(40)) on=\(m.isPlanner) immersive=\(m.promptImmersive) plan=\(d?.plan ?? "-") length=\(d?.length ?? 0) fps=\(pl.rateLabel) subjects=\(subj.isEmpty ? "-" : subj) actions=\(acts.isEmpty ? "-" : acts) shots=\(shots.isEmpty ? "-" : shots) segments=\(segs.isEmpty ? "-" : segs) guides=\(guides.isEmpty ? "-" : guides) pins=\((d?.pins ?? []).map { "\($0.start):\($0.steps)\($0.reference ? "r" : "")" }.joined(separator: ",")) camera=\(camera.isEmpty ? "-" : camera) lighting=\(lighting.isEmpty ? "-" : lighting) \(sound) selection=\(sel) models=\(models.isEmpty ? "-" : models) at=\(pl.playhead)@\(pl.playRate) shown=\(m.planReelShown ? "reel" : m.viewedAsset.map { String($0.suffix(6)) } ?? "-"):\(m.planReelShown ? String(format: "%.2f", pl.reel.player.currentTime().seconds) : "\(m.videoFrame)")@\(m.planReelShown ? pl.reel.player.rate : m.videoRate) tabs=\(m.promptTabs.enumerated().map { i, t in (i == m.activePromptTab ? "*" : "") + (t.plan != nil ? "plan" : "words") }.joined(separator: ",")) row=\(m.promptAttachments.count) lang=\(m.promptLanguage) zoom=\(String(format: "%.3f", pl.zoom))/\(Int(pl.timelineWidth)) edge=\(EdgeGrip.GripView.editorShown.map { let r = $0.convert($0.bounds, to: nil); return "\(Int(r.midX)),\(Int(($0.window?.contentView?.bounds.height ?? 0) - r.midY))" } ?? "-") stageWidth=\(m.editorStageWidths.map { "\($0.key):\(Int($0.value))" }.joined(separator: ",")) making=\(d?.segments.compactMap(\.makingJob).map { j in "\(m.jobs[j]?.state ?? "-"):\(PlanTakeProgress.fraction(m, j).map { String(format: "%.2f", $0) } ?? "-"):\(m.jobs[j]?.phase?.phase ?? "-")" }.joined(separator: ",") ?? "-") watching=\(m.generationJob.map { m.taskContexts[$0]?.plan == true ? "take" : "other" } ?? "-"):\(m.liveStep)/\(m.liveSteps) clip=\(m.stage.clip?.frames.count ?? 0)f genTake=\(m.genPlanTake.map { String($0.suffix(6)) } ?? "-") clips=\(m.taskClips.values.map { "\($0.frames.count)f@\($0.step)" }.joined(separator: ",")) refused=\(pl.refused.count) notice=\(m.notice?.text ?? "-") error=\(m.banner ?? "-")\n".utf8))
             }
         }
         if let spec = env["VALTZ_SNAPSHOT_TUNE_ROWS"], let m = model {

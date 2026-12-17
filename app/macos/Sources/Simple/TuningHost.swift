@@ -35,6 +35,7 @@ protocol TuningHost: AnyObject {
     func loadTuning(_ t: Tuning, base: Preference?)
     /// A note to the person (a tune saved).
     func tuningNote(_ text: String)
+    var tuningStartsFrom: Bool { get }
     /// The app it is shown in: downloads asked from the panel (a method's
     /// parts), the jobs they run as.
     var tuningApp: AppModel? { get }
@@ -52,6 +53,10 @@ struct SavedTune: Identifiable, Equatable, Sendable {
 }
 
 extension TuningHost {
+    /// The panel's Start From menu: not where Favor stands beside it (the
+    /// planner's segments).
+    var tuningStartsFrom: Bool { true }
+
     /// One option changed in the panel. The core settles it with the
     /// rest (its rules: HyperFlow takes a LoRA slot, not the Turbo LoRA's,
     /// and its own steps; VDN replaces Sol-Attn), and that is what is

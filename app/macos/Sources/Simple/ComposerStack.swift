@@ -60,6 +60,8 @@ struct ComposerStack: View {
     /// composer stands with it open.
     @State private var panelHeights: [ComposerPanel: CGFloat] = [:]
     @State private var promptLines = 1
+    /// The editor's room for the two prompts and their badges.
+    @State private var paneRoom: CGFloat = 0
     /// The agent's chat input's own height, lines and whole height --
     /// apart from the box's: given the box's as the Prompt Editor opened
     /// out of it, it measured its own a pass later and sprang to it on a
@@ -72,7 +74,6 @@ struct ComposerStack: View {
     @State private var dropTargeted = false
     /// The attach capture's card, where it lies in the prompt card; and
     /// its GHOST flying into the thumbnail it became.
-    @State private var captureFrame: CGRect = .zero
     @State private var captureGhost: CGRect?
     @State private var ghostFlying = false
     /// The prompt card's coordinates: the card and the row's thumbnails.
@@ -347,8 +348,8 @@ struct ComposerStack: View {
         .onChange(of: model.capturedItem) { _, item in
             // Captured: the ghost where the card was.
             ghostFlying = false
-            if item != nil, captureFrame.width > 0 {
-                captureGhost = captureFrame
+            if item != nil, model.attachCardFrame.width > 0 {
+                captureGhost = model.attachCardFrame
                 flyGhost()
             } else if item == nil {
                 captureGhost = nil
@@ -370,7 +371,7 @@ struct ComposerStack: View {
         // its side -- the prompts', or beside the agent's chat its
         // conversations (AgentTabRail).
         .background(alignment: .topLeading) {
-            if immersive && !agentChat && !model.isPlanner {
+            if immersive && !agentChat {
                 GeometryReader { g in
                     PromptTabRail(model: model, height: g.size.height)
                         .offset(x: -PromptTabRail.outset)
@@ -390,14 +391,23 @@ struct ComposerStack: View {
     /// The prompt's own card: its row, a capture's card, the text.
     private var promptStack: some View {
         VStack(spacing: 0) {
-            if !model.promptRowEmpty {
+            if immersive {
+                // The full editor's page: References, then Prompt. A text
+                // looked at, or code, is its words alone.
+                if !model.activeTabWordsAlone {
+                    ReferencesSection(model: model, margin: Self.pageMargin)
+                    FadingHairline()
+                    PromptSectionHeader(model: model,
+                                        margin: Self.pageMargin)
+                }
+            } else if !model.promptRowEmpty {
                 ReferenceRow(model: model)
                     // Clear, at the card's top-right corner: the words
                     // and the row. Not in the editor: a new prompt is
                     // its tabs' +, the old one kept.
                     .overlay(alignment: .trailing) {
                         // A capture card has the (x) while it is there.
-                        if !immersive && model.attachCapture == nil {
+                        if model.attachCapture == nil {
                             clearButton.padding(.trailing, 12)
                         }
                     }
@@ -410,11 +420,11 @@ struct ComposerStack: View {
             }
             // The attach menu's recorder or camera: a row of its own after
             // the references, which it joins when it has captured.
-            if model.attachCapture != nil {
+            if !immersive && model.attachCapture != nil {
                 AttachCaptureCard(model: model)
                     .onGeometryChange(for: CGRect.self) {
                         $0.frame(in: .named(Self.cardSpace))
-                    } action: { captureFrame = $0 }
+                    } action: { model.attachCardFrame = $0 }
                     .padding(.horizontal, 14)
                     .padding(.top, model.promptRowEmpty ? 14 : 2)
                     .padding(.bottom, 12)
@@ -424,7 +434,7 @@ struct ComposerStack: View {
                         removal: model.capturedItem != nil
                             ? .identity : .opacity))
             }
-            if !model.promptRowEmpty || planPreview
+            if !immersive, !model.promptRowEmpty || planPreview
                 || model.attachCapture != nil {
                 Rectangle()
                     .fill(Color(nsColor: .separatorColor))
@@ -464,9 +474,21 @@ struct ComposerStack: View {
                                         targeted: $dropTargeted))
     }
 
-    /// In the editor with the assistant's suggestion, the card split in
-    /// two halves (DESIGN §10c).
-    private var splitting: Bool { immersive && model.suggesting }
+    /// In the editor with an enhanced prompt, written or being written:
+    /// the original over it, each under its badge (DESIGN §10c).
+    private var splitting: Bool {
+        immersive && model.showsEnhancedPane && !model.activeTabWordsAlone
+    }
+
+    /// Where the page's titles and the prompts' words begin.
+    static let pageMargin: CGFloat = PromptEditor.inset.width + 5
+
+    /// The original's share of the page while the enhanced one is under
+    /// it: its words' height, under half.
+    private var originalHeight: CGFloat {
+        let room = max(0, paneRoom - 2 * PromptPaneHeader.height)
+        return max(60, min(promptFullHeight, room * 0.45))
+    }
 
     /// In the editor, the Agent tab is a CHAT (AppModel.agentChat): the
     /// conversation takes the card at its own width, the status row and
@@ -474,37 +496,39 @@ struct ComposerStack: View {
     /// -- at its foot.
     private var agentChat: Bool { immersive && model.agentChat }
 
-    /// The text -- and, in the editor while there is a suggestion, beside
-    /// it the suggestion's half, each with its header. The half opens
-    /// and closes by its width, its own laid out whole and cut, so it
-    /// slides away rather than squeezes.
+    /// The text -- and, in the editor with an enhanced prompt, that one
+    /// under it.
     private var textArea: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 0) {
-                VStack(spacing: 0) {
-                    if immersive {
-                        PaneHeader(title: "Prompt")
-                            .frame(height: splitting ? PaneHeader.height : 0)
-                            .opacity(splitting ? 1 : 0)
-                            .clipped()
-                    }
-                    promptText
-                }
-                if immersive {
-                    let half = max(0, cardWidth / 2)
-                    Rectangle()
-                        .fill(Color(nsColor: .separatorColor))
-                        .frame(width: splitting ? 0.5 : 0)
-                        .padding(.vertical, 14)
-                    SuggestionPane(model: model)
-                        .frame(width: half)
-                        .frame(width: splitting ? half : 0,
-                               alignment: .leading)
-                        .clipped()
-                        .allowsHitTesting(splitting)
-                        .accessibilityHidden(!splitting)
+            if splitting {
+                PromptPaneHeader(model: model, enhanced: false,
+                                 margin: Self.pageMargin)
+                    .transition(.opacity)
+            }
+            promptText
+                // Its badge over it: no need of the box's own top margin.
+                .padding(.top, splitting ? -12 : 0)
+            if splitting {
+                FadingHairline()
+                PromptPaneHeader(model: model, enhanced: true,
+                                 margin: Self.pageMargin)
+                SuggestionEditor(model: model)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .transition(.opacity)
+                // What the helper read and wrote, how fast (Settings ›
+                // Agentic Helper › Show the Helper's Speed).
+                if model.agentShowsSpeed, let st = model.enhanced?.stats,
+                   !st.isEmpty {
+                    AgentSpeedText(stats: st)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.leading, Self.pageMargin)
+                        .padding(.trailing, 12)
+                        .padding(.vertical, 6)
                 }
             }
+        }
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: {
+            if immersive { paneRoom = $0 }
         }
     }
 
@@ -528,7 +552,7 @@ struct ComposerStack: View {
                 AttachCaptureCard(model: model)
                     .onGeometryChange(for: CGRect.self) {
                         $0.frame(in: .named(Self.cardSpace))
-                    } action: { captureFrame = $0 }
+                    } action: { model.attachCardFrame = $0 }
                     .padding(.horizontal, 12)
                     .padding(.vertical, 10)
                     .transition(.opacity)
@@ -658,8 +682,9 @@ struct ComposerStack: View {
             // into or dropped on.
             .opacity(model.inVoiceOver ? 0.35 : 1)
             .allowsHitTesting(!model.inVoiceOver)
-            .frame(height: immersive ? nil : promptHeight)
-            .frame(maxHeight: immersive ? .infinity : nil)
+            .frame(height: !immersive ? promptHeight
+                   : splitting ? originalHeight : nil)
+            .frame(maxHeight: immersive && !splitting ? .infinity : nil)
             // Text scrolled into the padding fades out at the card's edge.
             .mask(scrollFade)
             // The text wraps before the corner buttons: the editor's,
@@ -1501,12 +1526,14 @@ struct ComposerStack: View {
 
     /// Attach: media into the row -- or, for a song, lyrics from a text
     /// file. The prompt card's paperclip, and immersive editing's.
-    static func attach(_ model: AppModel) {
+    /// `media`: files for the row whatever the target (an audio prompt's
+    /// Browse… beside its Add Lyrics…).
+    static func attach(_ model: AppModel, media: Bool = false) {
         let panel = NSOpenPanel()
         panel.directoryURL = model.panelFolder(.attach)
         // A song's: lyrics, a text file a song (vpipe's songs-from-lyrics),
         // into the prompt after its words.
-        if model.activeModality == .audio {
+        if model.activeModality == .audio && !media {
             panel.allowedContentTypes = [.plainText, .text]
             panel.message = String(localized: "Choose a lyrics file")
             if panel.runModal() == .OK, let url = panel.url {
@@ -1518,7 +1545,9 @@ struct ComposerStack: View {
         panel.allowsMultipleSelection = true
         // A clip draws on sounds too (Ref2VA: a voice, a song).
         panel.allowedContentTypes = model.activeModality == .video
-            ? [.image, .movie, .audio] : [.image, .movie]
+            ? [.image, .movie, .audio]
+            : model.activeModality == .audio ? [.audio, .movie]
+            : [.image, .movie]
         if panel.runModal() == .OK {
             model.rememberPanel(.attach, chose: panel.urls.first)
             model.addReferences(panel.urls)
@@ -1541,25 +1570,7 @@ struct AttachMenu: View {
                 ComposerStack.attach(model)
             }
             Divider()
-            Section("Record Sound") {
-                Button("From the Microphone") {
-                    model.attachSound(system: false)
-                }
-                Button("From the System’s Audio") {
-                    model.attachSound(system: true)
-                }
-                // Takes recorded onto the timeline on the stage as it
-                // plays (VoiceOver.swift): the audio target's alone.
-                if model.activeModality == .audio {
-                    Button("Voice-over…") { model.openVoiceOver() }
-                        .disabled(!model.canVoiceOver)
-                        .help("Record over the timeline or sound on the stage as it plays: each take goes on it where it was heard")
-                }
-            }
-            .disabled(model.activeModality == .image)
-            Section("Camera") {
-                Button("Take a Photo or Video…") { model.attachCamera() }
-            }
+            CaptureMenuItems(model: model)
         } label: {
             Image(systemName: "paperclip")
                 .frame(width: size, height: size)
@@ -2431,10 +2442,14 @@ struct ModelPicker: View {
                         // The Multi-shot Planner: the card's rows its own,
                         // the model field's choice kept beneath it.
                         withAnimation(AppModel.motion) {
-                            model.plannerOn = true
+                            model.openPlannerSide()
+                            model.syncPlannerSide()
                         }
                     } else {
-                        model.plannerOn = false
+                        withAnimation(AppModel.motion) {
+                            model.plannerOn = false
+                            model.syncPlannerSide()
+                        }
                         model.modelChoice = tag
                     }
                 })

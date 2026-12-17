@@ -21,7 +21,7 @@
 //                   [--tune k=v,...]          Favor's options
 //   valtzctl enhance <prompt> [--video [--frames n] | --audio
 //                    [--seconds s]] [--partial]   the suggestion as it
-//                    is written
+//                    is written; --lang en|zh, --form json|plain
 //   valtzctl intent <text> [--image name]...
 //   valtzctl download <model-id> [--from <source>|fleet:<member>[@8bit]]
 //   valtzctl sources [<name>]       where downloads come from
@@ -269,7 +269,7 @@ usage()
       "  plan <project.valtz> list | show <plan> [--json] |\n"
       "         edit <plan> '<op>' | '[<op>, ...]'  (assist::edit_plan's\n"
       "         ops, one command) | prompt <plan> <segment> |\n"
-      "         enhance <plan> <segment> | make <plan> <segment> |\n"
+      "         enhance <plan> <segment> [--lang en|zh] | make <plan> <segment> |\n"
       "         start <plan> [--landing library|timeline|tray] |\n"
       "         assemble <plan>  (segments made in order, each continued\n"
       "         from the take before, then put together on a timeline)\n"
@@ -684,6 +684,8 @@ usage()
       "  enhance <prompt> [--video|--audio] [--model id] [--mode m]\n"
       "          [--size WxH] [--seconds s] [--frames n] [--partial]\n"
       "          [--no-mtp] [--assistant <id>] [--repeat <n>] [--speed]\n"
+      "          [--lang en|zh]  (written in, for a model that reads both)\n"
+      "          [--form json|plain]  (Ideogram 4.6's caption, or words)\n"
       "          [--project <project.valtz> [--base <file|asset-id>]\n"
       "           [--ref <file|asset-id>]... [--first <file|asset-id>]\n"
       "           [--last <file|asset-id>] [--continue <clip>]\n"
@@ -6380,7 +6382,9 @@ main(int argc, char** argv)
     }
     if (sub == "enhance" && !seg.empty()) {
       auto r = call({{"action", "enhance_prompt"}, {"plan", plan},
-                     {"segment", seg}});
+                     {"segment", seg},
+                     {"language", args.size() > 5 && args[4] == "--lang"
+                                      ? args[5] : ""}});
       if (!r.ok()) {
         return fail(r.error());
       }
@@ -7598,6 +7602,12 @@ main(int argc, char** argv)
         if (!req.references.empty()) {
           req.whole.push_back(req.references.back());
         }
+      } else if (a == "--lang") {
+        // Written in "en" | "zh", for a model that reads both.
+        req.language = next();
+      } else if (a == "--form") {
+        // Ideogram 4.6: "json" | "plain".
+        req.format = next();
       } else if (a == "--images") {
         // The pictures the helper is shown, listed (a clip's frames).
         show_images = true;

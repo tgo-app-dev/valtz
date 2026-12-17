@@ -4257,7 +4257,23 @@ working_of(const models::ModelEntry& m)
 // changed -- and the tower's encode is booked at 1.3 GB, not the 5.3 its
 // checkpoint's 16.7 MP would take, the room going to a Mixture of
 // Experts' cache: 4.3 -> ~8 GB on a 24 GB Mac (DESIGN §15 0zzzzy).
-constexpr int kChatPictureTokens = 4096;
+constexpr int kChatPictureTokens = assist::kMostPictureTokens;
+
+// What a chat's pictures take of the helper's context, each by its own
+// size: a clip's frames (576 x 320) ~190, not the 1,600 each was counted
+// at whatever its size -- 30 of them 48,000, refusing an Enhance that fit
+// (2026-12-17).
+std::int64_t
+pictures_tokens(const std::vector<engine::JobInput>& images)
+{
+  std::int64_t n = 0;
+  for (const auto& in : images) {
+    const auto s = media::oriented_size(in.path);
+    n += s.ok() ? assist::picture_tokens(s->width, s->height)
+                : assist::picture_tokens(0, 0);
+  }
+  return n;
+}
 
 // A model's routed experts, GB: the catalog's, else what it has on disk
 // past its resident part and its table.
@@ -8389,7 +8405,7 @@ Controller::chat_spec_(JobId id, std::string text,
     const std::int64_t prompt = assist::prompt_tokens(
         jget<std::string>(spec.params, "text", "") +
             jget<std::string>(spec.params, "system", ""),
-        static_cast<int>(images.size()));
+        pictures_tokens(images));
     const int reasoning = jget(spec.params, "reasoning_tokens", 0);
     const assist::ReplyRoom rr =
         assist::reply_room(max_new_tokens, reasoning, ctx, prompt);
@@ -8746,7 +8762,7 @@ retry_cut_reply(engine::JobSpec spec, bool by_context, int floor,
   const auto ctx = jget<std::int64_t>(p, "context_tokens", 65536);
   const std::int64_t prompt = assist::prompt_tokens(
       jget<std::string>(p, "text", "") + jget<std::string>(p, "system", ""),
-      static_cast<int>(spec.inputs.size()));
+      pictures_tokens(spec.inputs));
   assist::ReplyRoom rr;
   if (!own && !jget(p, "disable_thinking", true)) {
     p["disable_thinking"] = true;
@@ -9402,6 +9418,17 @@ Controller::enhance_chat_(EnhancePromptRequest req)
   const bool edit = m && m->has(models::Capability::ImageEdit) &&
                     (req.mode == "edit" ||
                      (req.mode == "auto" && !pictures.empty()));
+  // The language and the form chosen, where the model reads both.
+  const auto offered = [&](const char* key, std::string& v) {
+    const Json of = m ? jget(m->prompting, key, Json::array())
+                      : Json::array();
+    if (std::ranges::find(of, Json(v)) == of.end()) {
+      v.clear();
+    }
+  };
+  offered("languages", req.language);
+  offered("formats", req.format);
+  const std::string in_language = assist::language_note(req.language);
   // A picture written up by its makers' own expander where it is here
   // and this Mac holds it (MiniMax-H3-Image-PE, 32 GB): its prompts, its
   // thinking, its caption and ratio -- not the helper's. Edits stay the
@@ -9412,6 +9439,7 @@ Controller::enhance_chat_(EnhancePromptRequest req)
       c.form.segments = std::move(segs.segments);
       c.form.plain_caption = true;
       c.text = std::move(ex->text);
+      if (!in_language.empty()) { c.text += "\n\n" + in_language; }
       c.max_tokens = ex->max_tokens;
       c.skill = jget<std::string>(
           jget(jget(m->prompting, "enhance", Json::object()), "expander",
@@ -9456,6 +9484,7 @@ Controller::enhance_chat_(EnhancePromptRequest req)
       if (c.form.magi2 == 2) {
         c.images = std::move(shown);
       }
+      if (!in_language.empty()) { c.text += "\n\n" + in_language; }
       c.max_tokens = 16384;
       // Their template IS the skill, the request in its place.
       c.skill = skill;
@@ -9500,6 +9529,7 @@ Controller::enhance_chat_(EnhancePromptRequest req)
         c.form.segments = std::move(segs.segments);
         c.form.vidu = in.avatar ? 1 : 2;
         c.text = assist::vidu_request(text, b);
+        if (!in_language.empty()) { c.text += "\n\n" + in_language; }
         c.images = std::move(pics);
         // A timeline's segments run to some 600 tokens each.
         c.max_tokens = in.avatar && !assist::vidu_one_segment(b.seconds)
@@ -9516,6 +9546,9 @@ Controller::enhance_chat_(EnhancePromptRequest req)
   er.style = req.style;
   er.size = req.size;
   er.seconds = req.seconds;
+  er.language = req.language;
+  er.format = req.format;
+  er.scope = req.scope;
   er.speech = m && m->has(models::Capability::TextToSpeech);
   er.sound_effect =
       m && jget<std::string>(jget(jget(m->engine, "vpipe", Json::object()),
@@ -9741,9 +9774,10 @@ Controller::clip_request_(
       _micro_enhance && micro_model() ? micro_model() : assistant_model();
   const int context = helper ? helper_context_(*helper) : 0;
   const auto most = video_frame_most(_video_size);
-  const int per_frame = std::max(1, (most.width / 32) * (most.height / 32));
-  const double budget =
-      std::max(8, context > 0 ? context * 2 / 5 / per_frame : 64);
+  // (Counted as the prompt's fit counts them: chat_spec_.)
+  const auto per_frame = assist::picture_tokens(most.width, most.height);
+  const double budget = static_cast<double>(std::max<std::int64_t>(
+      8, context > 0 ? context * 2 / 5 / per_frame : 64));
   double thin = 1.0;  // every clip's rate times this
   auto every_for = [&](double span) { return video_every(span) * thin; };
   auto plan = [&](const std::vector<double>& spans) {

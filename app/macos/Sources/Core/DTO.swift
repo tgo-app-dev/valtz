@@ -163,6 +163,11 @@ struct CatalogModel: Decodable, Sendable, Identifiable {
     /// It has a prompt outline (catalog `prompting.outline`): an empty
     /// prompt box can start from it.
     var hasOutline: Bool?
+    /// What its enhanced prompt may be written in ("en", "zh") or as
+    /// ("json", "plain"): the full editor's choice (catalog
+    /// `prompting.languages`, `prompting.formats`).
+    var promptLanguages: [String]?
+    var promptFormats: [String]?
     /// A clip model that ends on a picture as well as opening on one
     /// (catalog `last_frame`: MiniMax H3 FL2VA).
     var lastFrame: Bool?

@@ -120,7 +120,22 @@ struct EnhanceRequest {
   // also tells it in words alone, its "regenerate_prompt" -- put after
   // the prompt as Valtz's segment (assist/segments.h).
   bool                     regenerate = false;
+  // The language the prompt is written in, as the person chose it in the
+  // Prompt Editor ( EN | ZH ): "en", "zh"; "" as above -- the model's, or
+  // the request's own.
+  std::string              language;
+  // A model that reads prose and a JSON caption alike (Ideogram 4.6): the
+  // form chosen, "json" or "plain"; "" its skill's own choice.
+  std::string              format;
+  // ONE SEGMENT of a longer plan (the Multi-shot Planner): which part of
+  // it this clip is and what is not its to tell (shot-plan.h:
+  // segment_scope), said just before the request.
+  std::string              scope;
 };
+
+// What a helper is told last of the language chosen ("en" | "zh"), ""
+// for none.
+std::string language_note(std::string_view language);
 
 struct EnhanceResult {
   // The suggestion. A song's reply in parts -- {"style", "lyrics"} -- is
@@ -465,10 +480,18 @@ ReplyRoom reply_room(int answer, int reasoning, std::int64_t context,
                      std::int64_t prompt);
 // A prompt's tokens as a helper reads them, estimated a little high:
 // ASCII four bytes a token (English and code run 4-5), every other
-// character one (a CJK character about one), a picture 1,600, the
-// template's turns 64. Three bytes a token read MAGI-2's template as
-// 25,855 against the 16,245 Bonsai 2 read, refusing what fit.
-std::int64_t prompt_tokens(std::string_view text, int pictures);
+// character one (a CJK character about one), the template's turns 64, and
+// its pictures' (`pictures`: picture_tokens of each, summed). Three bytes
+// a token read MAGI-2's template as 25,855 against the 16,245 Bonsai 2
+// read, refusing what fit.
+std::int64_t prompt_tokens(std::string_view text, std::int64_t pictures);
+// A picture's tokens as a helper's tower reads it, by its size, a little
+// high: a token a 32 x 32 cell (Qwen's and LFM3's grid, the finest of the
+// helpers'; Inkling 2's 40, DeepSeek V4.1's 42), 200 at least (DeepSeek's
+// enlarges a small one), kMostPictureTokens at most (text-chat's
+// max_picture_tokens), and its markers. A size not known (0): 1,600.
+inline constexpr int kMostPictureTokens = 4096;
+std::int64_t picture_tokens(int width, int height);
 
 // Python's str.format(value) on a template with one positional field:
 // each "{}" the value, "{{" and "}}" a brace -- how a model maker's task

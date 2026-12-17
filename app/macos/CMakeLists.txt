@@ -178,6 +178,8 @@ set(VALTZ_APP_SOURCES
   Sources/Simple/PlannerBlockEditor.swift
   Sources/Simple/PlannerTimeline.swift
   Sources/Simple/PlannerView.swift
+  Sources/Simple/PlanReel.swift
+  Sources/Simple/EditorSections.swift
   Sources/Simple/BatchMenu.swift
   Sources/Simple/CodeEditor.swift
   Sources/Simple/DialCurve.swift

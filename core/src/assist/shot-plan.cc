@@ -1756,6 +1756,29 @@ segment_settings_digest(const Json& doc, const std::string& segment,
   return text_digest(to_text(slice));
 }
 
+namespace {
+
+// A block that is the segment BEFORE's, or the one AFTER's, for all it
+// touches this one: a model's frame grid moves a segment's ends off its
+// actions', and a few frames of the neighbour's (under half a second of
+// it) are no action of this segment's.
+bool
+before_segment(const Json& b, const Json& seg, double fps)
+{
+  const I64 start = geti(seg, "start");
+  return geti(b, "start") < start &&
+         geti(b, "end") - start < std::llround(fps / 2);
+}
+
+bool
+after_segment(const Json& b, I64 end, double fps)
+{
+  return geti(b, "end") > end &&
+         end - geti(b, "start") < std::llround(fps / 2);
+}
+
+}  // namespace
+
 Result<SegmentPrompt>
 build_segment_prompt(const Json& doc, const std::string& segment,
                      const SegmentNames& names, const PlanModels& models)
@@ -1873,22 +1896,45 @@ build_segment_prompt(const Json& doc, const std::string& segment,
     }
     return text;
   };
+  const auto in_head = [&](const Json& b) {
+    return names.head_done && before_segment(b, *seg, fps);
+  };
   // Mentions are numbered in reading order, so the events are made
   // before their words are put in.
   for (const auto& a : arr(doc, "actions")) {
-    if (overlaps(a, sp)) {
-      events.push_back({at_time(geti(a, "start")), 0,
-                        gets(a, "text"), gets(a, "shot") != "append"});
+    if (!overlaps(a, sp) ||
+        (names.head_done && after_segment(a, sp.end, fps))) {
+      continue;
     }
+    if (in_head(a)) {
+      // Who is there, not what they did: told at all, it is told again.
+      std::string who;
+      for (const auto& m : subject_mentions(gets(a, "text"))) {
+        const std::string tag = "<valtz_subject_" + m.id + ">";
+        if (who.find(tag) == std::string::npos) {
+          who += (who.empty() ? "" : ", ") + tag;
+        }
+      }
+      events.push_back({at_time(geti(a, "start")), 0,
+                        (who.empty() ? std::string("The scene") : who) +
+                            ", as the moment before left "
+                            "it, going straight on into what follows",
+                        gets(a, "shot") != "append"});
+      continue;
+    }
+    events.push_back({at_time(geti(a, "start")), 0,
+                      gets(a, "text"), gets(a, "shot") != "append"});
   }
   for (const auto& c : arr(doc, "camera")) {
-    if (overlaps(c, sp)) {
+    if (overlaps(c, sp) && !in_head(c) &&
+        !(names.head_done && after_segment(c, sp.end, fps))) {
       events.push_back({at_time(geti(c, "start")), 3,
                         "Camera: " + gets(c, "text"), false});
     }
   }
   for (const auto& l : arr(doc, "lighting")) {
-    if (overlaps(l, sp)) {
+    if (overlaps(l, sp) && !in_head(l) &&
+        !(names.head_done && after_segment(l, sp.end, fps))) {
       events.push_back({at_time(geti(l, "start")), 4,
                         "Lighting: " + gets(l, "text"), false});
     }
@@ -2027,6 +2073,85 @@ build_segment_prompt(const Json& doc, const std::string& segment,
   out.clip_start = sp.clip_start;
   out.clip_frames = sp.end - sp.clip_start;
   return out;
+}
+
+std::string
+segment_scope(const Json& doc, const std::string& segment,
+              const PlanModels& models)
+{
+  std::size_t at = 0;
+  const Json* seg = find_segment(doc, segment, &at);
+  const auto& segs = arr(doc, "segments");
+  if (!seg || segs.size() < 2) {
+    return "";
+  }
+  const double fps = fps_of(doc);
+  const Span sp = span_of(*seg, models);
+  const I64 start = geti(*seg, "start");
+  const I64 total = geti(segs.back(), "end");
+  const auto secs = [&](I64 f) {
+    return std::format("{:.2f}", static_cast<double>(f) / fps);
+  };
+  // An action as the request words it, short: its subjects by name.
+  const auto quoted = [&](const Json& b) {
+    std::string t = gets(b, "text");
+    auto ms = subject_mentions(t);
+    for (auto it = ms.rbegin(); it != ms.rend(); ++it) {
+      std::string name;
+      for (const auto& s : arr(doc, "subjects")) {
+        if (gets(s, "id") == it->id) { name = one_line(gets(s, "name")); }
+      }
+      t.replace(it->pos, it->len, name);
+    }
+    auto tags = find_ref_tags(t);
+    for (auto it = tags.rbegin(); it != tags.rend(); ++it) {
+      t.erase(it->pos, it->len);
+    }
+    t = one_line(t);
+    if (t.size() > 160) {
+      t = std::string(utf8_prefix(t, 160)) + "...";
+    }
+    return "\"" + t + "\"";
+  };
+  std::string s = std::format(
+      "This video is SEGMENT {} of {} of a longer film made one segment at "
+      "a time: seconds {} to {} of the film's {}. Write this segment ONLY. "
+      "The other segments have prompts of their own: nothing that happens "
+      "before or after it is told, summed up or hinted at here.",
+      at + 1, segs.size(), secs(start), secs(sp.end), secs(total));
+  for (const auto& b : arr(doc, "actions")) {
+    if (sp.guide > 0 && geti(b, "end") > sp.clip_start &&
+        before_segment(b, *seg, fps)) {
+      // The redone head's: over as this segment's own frames begin.
+      s += std::format(
+          "\n- Its first {} seconds repeat the END of the segment before, "
+          "so the two join: open [Shot 1] with ONE short clause on who and "
+          "where, inventing no action for it, and give the words to what "
+          "follows.",
+          secs(sp.guide));
+      break;
+    }
+  }
+  for (const auto& b : arr(doc, "actions")) {
+    const I64 bs = geti(b, "start");
+    const I64 be = geti(b, "end");
+    if (bs < sp.end && be > start && (bs < start || be > sp.end) &&
+        !before_segment(b, *seg, fps) && !after_segment(b, sp.end, fps)) {
+      const I64 from = std::max(bs, start) - bs;
+      const I64 to = std::min(be, sp.end) - bs;
+      s += std::format(
+          "\n- {} lasts {} seconds of the film and runs past this "
+          "segment: only its seconds {} to {} are here -- {}. Tell that "
+          "part of it alone.",
+          quoted(b), secs(be - bs), secs(from), secs(to),
+          bs < start && be > sp.end ? "the middle of it, begun before and "
+                                      "not finished here"
+          : bs < start              ? "the end of it, begun before"
+                                    : "the beginning of it, not finished "
+                                      "here");
+    }
+  }
+  return s;
 }
 
 Json

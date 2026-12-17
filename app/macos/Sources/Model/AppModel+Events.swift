@@ -88,7 +88,9 @@ extension AppModel {
             // (the next Start keeps it for the same words).
             if ev.job == lastBegun, let id = p["asset"] as? String {
                 reloadAssets()
-                if let pa = asset(id: id)?
+                // Begun from the enhanced prompt, the original is still
+                // the box's (startEnhanced).
+                if !begunEnhanced, let pa = asset(id: id)?
                     .promptInput {
                     promptAssetId = pa
                 }
@@ -237,7 +239,7 @@ extension AppModel {
             }
         case "assist.enhanced":
             if ev.job == enhanceJob {
-                let e = EnhancedPrompt(
+                var e = EnhancedPrompt(
                     prompt: p["prompt"] as? String ?? "",
                     negative: p["negative"] as? String ?? "",
                     title: p["title"] as? String ?? "",
@@ -245,12 +247,25 @@ extension AppModel {
                     follow: p["follow"] as? String ?? "",
                     model: enhanceFor,
                     stats: DTO.decode(AgentTurnStats.self, p["stats"]))
+                e.from = enhanceFrom
+                enhancedBefore = nil
                 if enhanceHere {
-                    withAnimation(Self.motion) { enhanced = e }
+                    withAnimation(Self.motion) {
+                        enhanced = e
+                        // In the editor it is the one Start uses, until
+                        // the person says otherwise -- and the shape it
+                        // was written for the output's.
+                        if promptImmersive {
+                            promptUsesEnhanced = true
+                            applySuggestedShape(aspect: e.aspect,
+                                                follow: e.follow)
+                        }
+                    }
                 } else if let i = promptTabs.firstIndex(where: {
                     $0.id == enhanceTab }) {
                     // Written for a tab not open now: it waits there.
                     promptTabs[i].enhanced = e
+                    promptTabs[i].usesEnhanced = true
                 }
             }
         case "assist.intent":
@@ -439,6 +454,17 @@ extension AppModel {
         }
         if job == enhanceJob {
             withAnimation(Self.motion) {
+                // Not written: the one it would have replaced stays.
+                if let b = enhancedBefore, promptImmersive {
+                    if enhanceHere {
+                        if enhanced == nil { enhanced = b }
+                    } else if let i = promptTabs.firstIndex(where: {
+                        $0.id == enhanceTab }),
+                              promptTabs[i].enhanced == nil {
+                        promptTabs[i].enhanced = b
+                    }
+                }
+                enhancedBefore = nil
                 enhanceJob = nil
                 enhanceTab = nil
                 enhanceDraft = ""

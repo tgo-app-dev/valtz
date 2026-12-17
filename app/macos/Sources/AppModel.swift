@@ -1020,6 +1020,18 @@ final class AppModel: TuningHost {
     /// model field's choice is kept beneath it.
     var plannerOn = false
 
+    /// The row holds the plan's references, the card its shape
+    /// (syncPlannerSide): the words' own kept meanwhile.
+    @ObservationIgnored var rowIsPlans = false
+    @ObservationIgnored var wordsSide: WordsSide?
+
+    /// The tab of words last open: what the box holds while a plan's is.
+    @ObservationIgnored var lastWordsTab: UUID?
+
+    /// The box held a plan when a text asset opened the editor: back to
+    /// it as the editor goes.
+    @ObservationIgnored var boxWasPlan = false
+
     /// The agent's session setting a video prompt up as a multi-shot plan
     /// (the Prompt Editor's To Multi-shot Plan), while it works.
     var planMaking: String?
@@ -1179,6 +1191,13 @@ final class AppModel: TuningHost {
 
     /// That thumbnail's frame in the prompt card: where the ghost goes.
     var capturedThumbFrame: CGRect?
+
+    /// Where the capture's card lies in the prompt card: what its ghost
+    /// flies from.
+    @ObservationIgnored var attachCardFrame: CGRect = .zero
+
+    /// The (+)'s asset picker open (a scripted run's).
+    var pickingReference = false
 
     var camera = CameraStateDTO()
 
@@ -1880,6 +1899,34 @@ final class AppModel: TuningHost {
     var enhanceFor = ""
 
     var enhanced: EnhancedPrompt?
+
+    /// In the Prompt Editor both prompts are kept, the original and the
+    /// enhanced: Start uses the enhanced one while this is on.
+    var promptUsesEnhanced = false
+
+    /// The words the running suggestion is written from, and the enhanced
+    /// prompt it replaces -- back if it is stopped or fails.
+    @ObservationIgnored var enhanceFrom = ""
+    @ObservationIgnored var enhancedBefore: EnhancedPrompt?
+
+    /// The two prompts as the editor was left with, the enhanced one in
+    /// the box: the editor opened again on the same words has both.
+    @ObservationIgnored var appliedEnhancement: AppliedEnhancement?
+
+    /// The generation last begun was made from the enhanced prompt, the
+    /// original still the box's.
+    @ObservationIgnored var begunEnhanced = false
+
+    /// What an enhanced prompt is written in ("en" | "zh") and, for
+    /// Ideogram 4.6, as ("json" | "plain"): the full editor's choice, the
+    /// last one kept.
+    var promptLanguage = AppModel.storedPromptLanguage {
+        didSet { Self.keep(promptLanguage, as: "prompt.language") }
+    }
+
+    var promptForm = AppModel.storedPromptForm {
+        didSet { Self.keep(promptForm, as: "prompt.form") }
+    }
 
     // Jobs
     var jobs: [String: JobInfo] = [:]

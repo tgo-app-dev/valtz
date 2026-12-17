@@ -361,6 +361,14 @@ extension AppModel {
         // Immersive editing's prompts go with the session's.
         promptTabs = []
         activePromptTab = 0
+        appliedEnhancement = nil
+        promptUsesEnhanced = false
+        boxTab = nil
+        // The plan open was that project's.
+        rowIsPlans = false
+        wordsSide = nil
+        plannerOn = false
+        planner.leaveProject()
         promptImmersive = false
         // The image region.
         stage = ViewerState()

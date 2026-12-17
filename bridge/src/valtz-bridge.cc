@@ -3448,6 +3448,8 @@ Core::enhance_prompt(const std::string& request_json)
     req.mode = jget<std::string>(*j, "mode", "auto");
     req.size = jget<std::string>(*j, "size", "");
     req.seconds = jget(*j, "seconds", 0.0);
+    req.language = jget<std::string>(*j, "language", "");
+    req.format = jget<std::string>(*j, "format", "");
     if (auto pid = ProjectId::parse(jget<std::string>(*j, "project", ""))) {
       req.project = *pid;
     }
