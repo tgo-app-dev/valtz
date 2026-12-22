@@ -13,6 +13,7 @@ struct SettingsRow: Identifiable, Sendable {
     static let songPlan = "song-plan", songLength = "song-length"
     static let lyrics = "lyrics", soundtrack = "soundtrack"
     static let latents = "latents", highRes = "high-res"
+    static let background = "background"
     static let voice = "voice", speechLength = "speech-length"
     static let cropZoom = "crop-zoom", cropPad = "crop-pad"
     static let cropRotate = "crop-rotate"
@@ -187,6 +188,13 @@ struct SettingsRow: Identifiable, Sendable {
                 terms: [String(localized: "Latents"),
                         String(localized: "Keep for continuing"),
                         String(localized: "Continue")]))
+        }
+        // A picture made on a transparent background.
+        if m.offersTransparent {
+            rows.append(SettingsRow(
+                id: background, panel: .generate,
+                terms: [String(localized: "Background"),
+                        String(localized: "Transparent")]))
         }
         // The Crop card's rows: a picture's crop, or a clip's trim.
         if m.showsTrim {

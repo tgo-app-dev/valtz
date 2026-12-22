@@ -8,10 +8,47 @@ import UniformTypeIdentifiers
 
 // AppModel: The core's events heard, results landing; notices.
 
+/// WORK UNDER WAY held off App Nap: while any window has a task queued
+/// or running, the process asks macOS for user-initiated work -- or,
+/// switched to another app (and in a scripted run, never in front), its
+/// CPU work was throttled: a clip's shots read in 87 s against 37
+/// (2026-12-19). Idle sleep is not held off; only the throttling.
+@MainActor
+final class WorkActivity {
+    static let shared = WorkActivity()
+    private var busy: Set<ObjectIdentifier> = []
+    private var token: NSObjectProtocol?
+
+    func note(_ who: AnyObject, busy on: Bool) {
+        let id = ObjectIdentifier(who)
+        if on { busy.insert(id) } else { busy.remove(id) }
+        if !busy.isEmpty, token == nil {
+            token = ProcessInfo.processInfo.beginActivity(
+                options: .userInitiatedAllowingIdleSystemSleep,
+                reason: "Valtz is generating or reading media")
+        } else if busy.isEmpty, let t = token {
+            ProcessInfo.processInfo.endActivity(t)
+            token = nil
+        }
+    }
+}
+
+extension AppModel {
+    /// A task queued or running here: App Nap held off (WorkActivity).
+    func noteWork() {
+        WorkActivity.shared.note(self, busy: jobs.values.contains {
+            $0.state == "queued" || $0.state == "running"
+        })
+    }
+}
+
 extension AppModel {
     // MARK: - Events
 
     func handle(_ ev: CoreEvent) {
+        defer {
+            if ev.kind.hasPrefix("job.") { noteWork() }
+        }
         let p = ev.payload
         // Another window's project's job: its own (a job in no project --
         // a download -- is every window's).
@@ -26,6 +63,10 @@ extension AppModel {
             handleFleet(ev)
             return
         }
+        if ev.kind.hasPrefix("video-plan.") {
+            heardVideoPlan(ev.kind, p)
+            return
+        }
         if ev.kind.hasPrefix("plan.") || ev.kind == "job.finished"
             || ev.kind == "job.failed" || ev.kind == "job.cancelled"
             || ev.kind == "job.queued" {
@@ -38,6 +79,7 @@ extension AppModel {
                      + "\(p["message"] as? String ?? "")")
         case "assets.changed":
             reloadAssets()
+            if p["reason"] as? String == "imported" { remuxedThumbs() }
             // Beats or bookmarks attached, taken off, or made (DESIGN
             // §4v, §4w): the timeline's layers have them through the
             // stack's plan.
@@ -122,6 +164,15 @@ extension AppModel {
             guard let job = ev.job else { break }
             if let prog = p["progress"] as? Double, prog >= 0 {
                 jobs[job]?.progress = prog
+            }
+            // A big file being imported: its name and how far, every two
+            // seconds (the core tells only those that take that long).
+            if let file = p["file"] as? String,
+               let part = p["file_progress"] as? Double {
+                let pct = String(Int((part * 100).rounded(.down)))
+                let text = String(localized: "Importing \(file) · \(pct)%")
+                flash(text)
+                importNotice = (job, text)
             }
             if let phase = JobPhase(p), jobs[job]?.phase != phase {
                 jobs[job]?.phase = phase
@@ -278,6 +329,11 @@ extension AppModel {
         case "job.finished", "job.failed", "job.cancelled":
             let wasDownload = ev.job.flatMap { jobs[$0]?.purpose }
                 == "download"
+            // Its import's progress no longer stands in the notice.
+            if let shown = importNotice, shown.job == ev.job {
+                importNotice = nil
+                if notice?.text == shown.text { dismissNotice() }
+            }
             finish(ev)
             if wasDownload { modelsRevision &+= 1 }
         default:
@@ -349,6 +405,11 @@ extension AppModel {
         jobs[job]?.phase = nil
         if !tasks.isEmpty || taskContexts[job] != nil { reloadTasks() }
         if state == "finished" { jobs[job]?.progress = 1 }
+        // A generation landed in this project: saved, where it says so.
+        if state == "finished", let j = jobs[job], j.purpose == "build",
+           j.project == projectId, document.autosave == "generation" {
+            autoSaveSoon()
+        }
         // Links checked: an original found missing writes nothing.
         if jobs[job]?.purpose == "refresh-links" { reloadAssets(force: true) }
         // A download ended -- stopped as asked, or not: its row is itself
@@ -993,6 +1054,12 @@ extension AppModel {
         // and stays with this as the queue goes on.
         followsQueue = false
         unwatchTask()
+        // A 3-D composition, a mesh or a cloud: the viewport.
+        if isSceneAsset(asset) {
+            putSceneOnStage(asset)
+            return
+        }
+        scene3D.close()
         if asset.kind == "video" || asset.kind == "audio",
            let url = clipURL(asset) {
             finishClip(asset, url)

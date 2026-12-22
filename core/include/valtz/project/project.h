@@ -70,6 +70,12 @@ bool links_in_place(Placement, media::MediaType);
 struct ImportOptions {
   Placement   placement = Placement::Auto;
   std::string name;  // defaults to the file name
+  // Its bytes hashed (and copied) so far, of all there are to do: a big
+  // file's import told as it goes.
+  ByteProgress progress;
+  // Where it came from, when `src` is a stand-in for it (a Matroska's
+  // streams copied into a QuickTime file): recorded as its source.
+  std::filesystem::path origin;
 };
 
 enum class LinkState : std::uint8_t {

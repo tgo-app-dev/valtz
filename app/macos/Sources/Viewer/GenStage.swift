@@ -37,6 +37,12 @@ struct GenStage: View {
                 } else if items.isEmpty {
                     GenEmptyStage(model: model)
                         .frame(width: g.size.width, height: g.size.height)
+                } else if items.count == 1,
+                          model.isSceneAsset(items[0]) {
+                    // A 3-D composition alone: the viewport, the whole
+                    // room (DESIGN §6c).
+                    GenStageItem(model: model, asset: items[0])
+                        .frame(width: g.size.width, height: g.size.height)
                 } else if items.count == 1, model.genZoomable,
                           let px = model.genZoomPixels {
                     // One picture or clip: zoomed and panned as the
@@ -58,6 +64,9 @@ struct GenStage: View {
             }
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: {
                 stageWidth = $0
+            }
+            .onGeometryChange(for: CGSize.self) { $0.size } action: {
+                model.genPlayback.stageRoom = $0
             }
             // Another picture, or another pair: fitted again.
             .onChange(of: model.genZoomKey) {
@@ -117,6 +126,13 @@ struct GenStage: View {
                 }
                 .frame(height: Self.bar)
                 .transition(.opacity)
+            }
+            // A 3-D item alone: its transport and Grab View, in this row
+            // as a clip's (not inside the item: its edge band rims the
+            // viewport alone).
+            if !model.genCompareShown, items.count == 1,
+               model.isSceneAsset(items[0]) {
+                SceneTransport(model: model)
             }
             // The editor's: the scrubber over the transport -- Loop, the
             // sound, |< << ◁| ▶ |▷ >> >| -- and, one picture or clip
@@ -201,22 +217,14 @@ struct GenStage: View {
         let size = CGSize(width: max(1, room.width - 2 * Self.shadowRoom),
                           height: max(1, room.height - 2 * Self.shadowRoom))
         let n = items.count
-        let aspect = items.map(aspect(of:)).reduce(0, +) / Double(max(1, n))
-        var best = (cols: 1, side: CGFloat(0))
-        for c in 1...max(1, n) {
-            let rows = Int((Double(n) / Double(c)).rounded(.up))
-            let w = (size.width - Self.gap * CGFloat(c - 1)) / CGFloat(c)
-            let h = (size.height - Self.gap * CGFloat(rows - 1))
-                / CGFloat(rows)
-            let side = min(w, h * aspect)
-            if side > best.side { best = (c, side) }
-        }
-        let cols = best.cols
+        let shape = Self.gridShape(items.map(aspect(of:)), in: size,
+                                   gap: Self.gap)
+        let cols = shape.cols
         let rows = Int((Double(n) / Double(cols)).rounded(.up))
         // Each cell the size the items come out at -- packed together,
         // the gap between them, the grid centred in the room.
-        let w = max(1, best.side)
-        let h = max(1, best.side / CGFloat(aspect))
+        let w = shape.cell.width
+        let h = shape.cell.height
         return VStack(spacing: Self.gap) {
             ForEach(0..<rows, id: \.self) { r in
                 HStack(spacing: Self.gap) {
@@ -230,6 +238,33 @@ struct GenStage: View {
             }
         }
         .frame(width: room.width, height: room.height)
+    }
+
+    /// The grid the stage lays `aspects.count` items in, in `size`: the
+    /// columns that make them largest, each cell their average shape --
+    /// the mute button's little stage laid by it too.
+    static func gridShape(_ aspects: [Double], in size: CGSize,
+                          gap: CGFloat) -> (cols: Int, cell: CGSize) {
+        let n = aspects.count
+        let aspect = aspects.reduce(0, +) / Double(max(1, n))
+        var best = (cols: 1, side: CGFloat(0))
+        for c in 1...max(1, n) {
+            let rows = Int((Double(n) / Double(c)).rounded(.up))
+            let w = (size.width - gap * CGFloat(c - 1)) / CGFloat(c)
+            let h = (size.height - gap * CGFloat(rows - 1)) / CGFloat(rows)
+            let side = min(w, h * aspect)
+            if side > best.side { best = (c, side) }
+        }
+        return (best.cols, CGSize(width: max(1, best.side),
+                                  height: max(1, best.side
+                                                 / CGFloat(aspect))))
+    }
+
+    static func aspect(of a: AssetDTO) -> Double {
+        guard let f = a.info?.frame, f.w > 0, f.h > 0 else {
+            return a.kind == "audio" ? 2.5 : 16.0 / 9
+        }
+        return Double(f.w) / Double(f.h)
     }
 
     private func aspect(of a: AssetDTO) -> Double {
@@ -315,11 +350,22 @@ private struct GenStageItem: View {
     /// Cropped: the crop's own marks alone over it.
     private var cropping: Bool { model.genCropShown?.asset == asset.id }
 
+    /// A 3-D composition, a mesh or a cloud ALONE on the stage: the
+    /// viewport, the stage's whole room (DESIGN §6c); among others a tile.
+    private var sceneAlone: Bool {
+        model.isSceneAsset(asset) && model.genStageAssets.count == 1
+    }
+
     var body: some View {
-        ZStack {
-            content
+        Group {
+            if sceneAlone {
+                // The viewport takes the room it is given: no shape.
+                content
+            } else {
+                ZStack { content }
+                    .aspectRatio(aspect, contentMode: .fit)
+            }
         }
-        .aspectRatio(aspect, contentMode: .fit)
         // Its edge dragged: into the prompt box, a reference (as the
         // editor's stage's edge).
         .overlay {
@@ -328,8 +374,9 @@ private struct GenStageItem: View {
             }
         }
         .overlay(alignment: .bottomLeading) {
-            // Being made, its progress lies there instead.
-            if !making, !cropping {
+            // Being made, its progress lies there instead; a viewport's
+            // corner is its transport's.
+            if !making, !cropping, !sceneAlone {
             Text(verbatim: asset.name)
                 .font(.system(size: 10, weight: .medium))
                 .foregroundStyle(.white)
@@ -338,6 +385,38 @@ private struct GenStageItem: View {
                 .padding(.vertical, 3)
                 .background(Capsule().fill(.black.opacity(0.45)))
                 .padding(8)
+            }
+        }
+        // Several on the stage: the one HEARD says so, and while the mute
+        // button's popover is open each its number there.
+        .overlay(alignment: .bottomTrailing) {
+            let pb = model.genPlayback
+            let sounding = model.genStageAssets.filter {
+                pb.players[$0.id] != nil
+            }
+            if pb.choosing, !making, !cropping,
+               let at = sounding.firstIndex(where: { $0.id == asset.id }),
+               pb.heard == asset.id || pb.soundMenuOpen {
+                HStack(spacing: 4) {
+                    if pb.soundMenuOpen {
+                        Text(String(at + 1))
+                            .font(.system(size: 11, weight: .semibold,
+                                          design: .rounded))
+                    }
+                    if pb.heard == asset.id {
+                        Image(systemName: "speaker.wave.2.fill")
+                            .font(.system(size: 10))
+                    }
+                }
+                .foregroundStyle(.white)
+                .padding(.horizontal, 7)
+                .frame(height: 20)
+                .background(Capsule().fill(pb.heard == asset.id
+                                           ? Color.accentColor
+                                           : .black.opacity(0.55)))
+                .padding(8)
+                .allowsHitTesting(false)
+                .transition(.opacity)
             }
         }
         // Its size -- a clip's rate after it -- in the buttons' row, at
@@ -440,6 +519,52 @@ private struct GenStageItem: View {
 
     @ViewBuilder
     private var made: some View {
+        if sceneAlone {
+            // Its view controls below the buttons' row.
+            SceneStage(model: model, topClear: 38, transport: false)
+                .task(id: "\(asset.id)-\(asset.head)") {
+                    if model.scene3D.asset != asset.id {
+                        model.scene3D.load(model, asset: asset.id)
+                    }
+                }
+                // The stage going from several to one lays the item out
+                // anew: the new viewport appears BEFORE the old one goes,
+                // and the old one's close emptied the scene the new one
+                // had just loaded. Closed only when the last one goes.
+                .onAppear { model.scene3D.holders += 1 }
+                .onDisappear {
+                    model.scene3D.holders -= 1
+                    if model.scene3D.holders <= 0,
+                       model.scene3D.asset == asset.id {
+                        model.scene3D.holders = 0
+                        model.scene3D.close()
+                    }
+                }
+        } else if model.isSceneAsset(asset) {
+            ZStack {
+                RoundedRectangle(cornerRadius: corner, style: .continuous)
+                    .fill(Color.primary.opacity(0.06))
+                if asset.head > 0,
+                   let img = SceneThumbnails.shared.image(for: asset,
+                                                          model: model) {
+                    Image(decorative: img, scale: 1)
+                        .resizable().aspectRatio(contentMode: .fit)
+                        .clipShape(RoundedRectangle(cornerRadius: corner,
+                                                    style: .continuous))
+                } else {
+                    Image(systemName: asset.kind == "gaussians"
+                          ? "circle.hexagongrid" : "cube")
+                        .font(.system(size: 40, weight: .light))
+                        .foregroundStyle(.secondary)
+                }
+            }
+        } else {
+            flat
+        }
+    }
+
+    @ViewBuilder
+    private var flat: some View {
         switch asset.kind {
         case "video":
             ZStack {
@@ -629,9 +754,9 @@ private struct GenCompareCanvas: View {
 
 /// A tool of the one picture or clip on the stage, in the row under it.
 enum GenTool: Hashable {
-    case trim, crop, grabFrame, interpolate, useAsAudio, separate,
-         separateLead, editImage, beginning, end, reference, continueClip,
-         guideExtraction, superResolution
+    case trim, crop, grabFrame, interpolate, writePlan, useAsAudio,
+         separate, separateLead, editImage, beginning, end, reference,
+         continueClip, guideExtraction, superResolution, to3D
 }
 
 /// The tools of the one picture or clip on the stage, in the row under
@@ -668,7 +793,7 @@ private struct GenAssetTools: View {
         if model.genCanCrop { t.append(.crop) }
         if asset.kind == "video" {
             if model.genCanTrim { t.append(.trim) }
-            t += [.grabFrame, .interpolate]
+            t += [.grabFrame, .interpolate, .writePlan]
         }
         if asset.kind == "audio" {
             // A clip made to it: MiniMax H3 FL2VA's audio guide.
@@ -683,7 +808,11 @@ private struct GenAssetTools: View {
             }
         }
         if continues { t.append(.continueClip) }
-        return t + [.guideExtraction, .superResolution]
+        // A picture's object made 3-D, or a scene from a picture or a
+        // clip (DESIGN §6c).
+        let to3D: [GenTool] = asset.kind == "image" || asset.kind == "video"
+            ? [.to3D] : []
+        return t + [.guideExtraction] + to3D + [.superResolution]
     }
 
     /// A tool's width before it was laid out: its glyph and words.
@@ -749,6 +878,12 @@ private struct GenAssetTools: View {
                         model.genGuideOpen = false
                     }
                 })
+                .overlay(Color.clear.popover(
+                    isPresented: folded.contains(.to3D)
+                        ? $model.to3DOpen : .constant(false),
+                    arrowEdge: .top) {
+                    To3DPanel(model: model)
+                })
             }
         }
         .fixedSize()
@@ -760,6 +895,7 @@ private struct GenAssetTools: View {
         case .crop: "crop"
         case .grabFrame: "camera.viewfinder"
         case .interpolate: "film.stack"
+        case .writePlan: "list.bullet.rectangle"
         case .useAsAudio: "waveform.and.mic"
         case .separate: "person.wave.2"
         case .separateLead: "music.mic"
@@ -770,6 +906,7 @@ private struct GenAssetTools: View {
         case .continueClip: "arrow.right.to.line"
         case .guideExtraction: "figure.walk.motion"
         case .superResolution: "arrow.up.left.and.arrow.down.right"
+        case .to3D: "cube.transparent"
         }
     }
 
@@ -780,6 +917,7 @@ private struct GenAssetTools: View {
         case .crop: String(localized: "Crop")
         case .grabFrame: String(localized: "Grab Frame")
         case .interpolate: String(localized: "Interpolate")
+        case .writePlan: String(localized: "Write Plan")
         case .useAsAudio: String(localized: "Use as Audio")
         case .separate: String(localized: "Vocals and Accompaniment")
         case .separateLead: String(localized: "Lead and Backing Vocals")
@@ -790,6 +928,7 @@ private struct GenAssetTools: View {
         case .continueClip: String(localized: "Continue")
         case .guideExtraction: String(localized: "Guide Extraction")
         case .superResolution: String(localized: "Super Resolution")
+        case .to3D: String(localized: "To 3D")
         }
     }
 
@@ -810,6 +949,8 @@ private struct GenAssetTools: View {
             model.genCanInterpolate
                 ? "The clip at twice its frame rate, its frames between made by RIFE, into the Scratch Tray"
                 : "Interpolate: download a RIFE in Settings › Temporal Resampling"
+        case .writePlan:
+            "A multi-shot plan written from this clip — its shots and camera, what is said and heard, what each shot shows — into the Scratch Tray, opened in the planner"
         case .useAsAudio:
             "The sound the clip is made to — its picture follows it, lips with a voice — kept as its sound: MiniMax H3 FL2VA"
         case .separate:
@@ -839,6 +980,8 @@ private struct GenAssetTools: View {
             "Its depth, its people's poses or its edges, drawn as a guide a clip can follow — MiniMax H3 FL2VA's ControlNet — into the Scratch Tray"
         case .superResolution:
             "Restore it larger, into the Scratch Tray"
+        case .to3D:
+            "Make it 3-D — a picture's object as a textured mesh or a cloud of 3-D Gaussians, or the scene a picture or a clip shows — into the Scratch Tray"
         }
     }
 
@@ -857,6 +1000,7 @@ private struct GenAssetTools: View {
         case .crop: model.beginGenCrop()
         case .grabFrame: model.genGrabFrame()
         case .interpolate: model.genInterpolate()
+        case .writePlan: model.genWritePlan()
         case .useAsAudio: model.genUseAsAudio()
         case .separate: model.genSeparate("separate")
         case .separateLead: model.genSeparate("separate-lead")
@@ -868,6 +1012,7 @@ private struct GenAssetTools: View {
             GenContinueButton.popUp(model: model, from: moreAnchor)
         case .guideExtraction: model.genGuideOpen.toggle()
         case .superResolution: model.genResolveOpen.toggle()
+        case .to3D: model.to3DOpen.toggle()
         }
     }
 
@@ -875,6 +1020,8 @@ private struct GenAssetTools: View {
         switch t {
         case .continueClip:
             GenContinueButton(model: model)
+        case .to3D:
+            To3DButton(model: model)
         case .guideExtraction:
             TitleBarButton(symbol: symbol(t), title: key(t), help: help(t),
                            on: model.genGuideOpen, labeled: true) {
@@ -915,7 +1062,7 @@ private struct GenAssetTools: View {
                     moreOpen = false
                     // A popover or a menu of its own: once the panel goes.
                     if t == .continueClip || t == .superResolution
-                        || t == .guideExtraction {
+                        || t == .guideExtraction || t == .to3D {
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
                             act(t)
                         }
@@ -1059,6 +1206,8 @@ struct GuideExtractionPanel: View {
     // Set by the person, else the model's own (RTMW's on; Sapiens' on a
     // picture, off on a clip, where it doubles the work).
     @State private var flipTest: Bool?
+    // A dancer and their mirror: one figure kept, its reflection mending it.
+    @State private var mirror = false
     @State private var confidence = 0.3
     // Edges' (Canny, OpenCV's scale: ControlNet's annotator's 100 / 200).
     @State private var lowThreshold = 100.0
@@ -1067,78 +1216,122 @@ struct GuideExtractionPanel: View {
     @State private var l2 = false
     @State private var luma = false
     @State private var invert = false
+    // Clay's: what it is of (nil: people where a normal model is here,
+    // else the scene), its light, the depth model.
+    @State private var claySubject: String?
+    @State private var clayLight = "left"
+    @State private var depthChoice: String?
+
+    // The rows' segments, menus and sliders one width; the labels' too.
+    @State private var rowWidth: CGFloat = Self.rowWidth
+    @State private var kindWidth: CGFloat = 0
+    @State private var labelWidth: CGFloat = 0
+    private static let rowWidth: CGFloat = 280
 
     private var clip: Bool { asset.kind == "video" }
     private var kind: GuideKind { model.genGuideKind }
 
     var body: some View {
         let models = model.genGuideModels(kind)
-        VStack(alignment: .leading, spacing: 14) {
-            Text("Guide Extraction")
-                .font(.headline)
-            Picker("Guide", selection: $model.genGuideKind) {
-                ForEach(GuideKind.allCases) { k in
-                    Text(verbatim: k.title).tag(k)
-                }
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            if kind == .edges {
-                if model.genGuideRuns(.edges) {
-                    Text("Canny, as ControlNet's annotator draws edges: no model to download.")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                    settings
-                } else {
-                    Text("This engine has no edge detector: update Valtz for a newer vpipe.")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            } else if models.isEmpty {
-                Text(kind == .depth
-                     ? "No depth model here: download Depth Pro 2 in Settings › Capabilities › Depth Estimation."
-                     : "No pose model here: download Sapiens or RTMW, and the YOLOX person detector beside it, in Settings › Capabilities › Pose Estimation.")
-                    .font(.callout)
+        VStack(alignment: .leading, spacing: 12) {
+            FilledSegments(items: GuideKind.allCases.map {
+                               (tag: $0, label: $0.title) },
+                           selection: bound($model.genGuideKind),
+                           width: $kindWidth)
+                .fixedSize()
+                .frame(maxWidth: .infinity)
+            if let note = note(models) {
+                Text(note)
+                    .font(.caption)
                     .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .frame(width: Self.rowWidth + 80)
                     .fixedSize(horizontal: false, vertical: true)
-            } else {
-                Picker("Model", selection: Binding(
-                    get: { chosen[kind] ?? models.first?.model ?? "" },
-                    set: { chosen[kind] = $0 })) {
-                    ForEach(models, id: \.model) { m in
-                        Text(verbatim: m.name).tag(m.model)
-                    }
-                }
-                .pickerStyle(.menu)
-                settings
+            }
+            if kind == .edges ? model.genGuideRuns(.edges)
+                : kind == .clay ? model.genGuideRuns(.clay)
+                    && (!models.isEmpty || !depthModels.isEmpty)
+                : !models.isEmpty {
+                rows(models)
             }
             HStack {
                 Spacer()
-                Button {
+                Button("Extract") {
                     model.genExtractGuide(kind, model: modelId(models),
                                           options: options)
                     done()
-                } label: {
-                    Text("Extract").padding(.horizontal, 8)
                 }
                 .buttonStyle(.borderedProminent)
-                .buttonBorderShape(.capsule)
                 .keyboardShortcut(.defaultAction)
-                .disabled((kind != .edges && models.isEmpty)
-                          || !model.genGuideRuns(kind))
+                .disabled(!ready(models) || !model.genGuideRuns(kind))
             }
         }
         .padding(16)
-        .frame(width: 360)
+        .fixedSize()
+        .capsuleControls()
+        .tint(.accentColor)
         .onAppear {
             shortSide = clip ? 768 : 0
         }
     }
 
+    /// What the kind is, or why it cannot run here.
+    private func note(_ models: [ModelOption]) -> String? {
+        switch kind {
+        case .edges:
+            model.genGuideRuns(.edges)
+                ? String(localized: "Canny, as ControlNet's annotator draws edges: no model to download.")
+                : String(localized: "This engine has no edge detector: update Valtz for a newer vpipe.")
+        case .depth:
+            models.isEmpty
+                ? String(localized: "No depth model here: download Depth Pro 2 in Settings › Capabilities › Depth Estimation.")
+                : nil
+        case .pose:
+            models.isEmpty
+                ? String(localized: "No pose model here: download Sapiens or RTMW, and the YOLOX person detector beside it, in Settings › Capabilities › Pose Estimation.")
+                : nil
+        case .clay:
+            !model.genGuideRuns(.clay)
+                ? String(localized: "This engine draws no clay model: update Valtz for a newer one.")
+                : models.isEmpty && depthModels.isEmpty
+                ? String(localized: "No model here: download Sapiens 2 Normal (people) in Settings › Capabilities › Surface Normals, or Depth Pro 2 (the scene) in Depth Estimation.")
+                : subject != "scene" && models.isEmpty
+                ? String(localized: "People need Sapiens 2 Normal: download it in Settings › Capabilities › Surface Normals.")
+                : subject != "people" && depthModels.isEmpty
+                ? String(localized: "The scene needs a depth model: download Depth Pro 2 in Settings › Capabilities › Depth Estimation.")
+                : String(localized: "Grey clay under one light: people from Sapiens 2's normals, where Vision finds them; the rest from a depth model's depth.")
+        }
+    }
+
+    /// Whether Extract can run: the models its kind -- and clay's subject
+    /// -- needs are here.
+    private func ready(_ models: [ModelOption]) -> Bool {
+        switch kind {
+        case .edges: true
+        case .clay:
+            (subject == "scene" || !models.isEmpty)
+                && (subject == "people" || !depthModels.isEmpty)
+        default: !models.isEmpty
+        }
+    }
+
+    /// Clay's subject: as chosen, else people where a normal model is
+    /// here, else the scene.
+    private var subject: String {
+        claySubject
+            ?? (model.genGuideModels(.clay).isEmpty ? "scene" : "people")
+    }
+
+    private var depthModels: [ModelOption] { model.genGuideModels(.depth) }
+
+    private var depthId: String {
+        depthChoice ?? depthModels.first?.model ?? ""
+    }
+
     private func modelId(_ models: [ModelOption]) -> String {
-        kind == .edges ? "" : chosen[kind] ?? models.first?.model ?? ""
+        if kind == .clay && subject == "scene" { return depthId }
+        return kind == .edges ? ""
+            : chosen[kind] ?? models.first?.model ?? ""
     }
 
     /// The chosen model's family: RTMW's flip test is cheap, Sapiens'
@@ -1149,49 +1342,121 @@ struct GuideExtractionPanel: View {
 
     private var flips: Bool { flipTest ?? (rtmw || !clip) }
 
-    private func threshold(_ title: LocalizedStringKey,
-                           _ v: Binding<Double>) -> some View {
-        HStack(spacing: 10) {
-            Text(title)
-                .frame(width: 40, alignment: .leading)
-            // No step: a step of 5 draws a hundred ticks under it.
+    private func bound<T>(_ b: Binding<T>) -> Binding<T?> {
+        Binding { b.wrappedValue } set: { if let v = $0 { b.wrappedValue = v } }
+    }
+
+    private func label(_ s: LocalizedStringKey) -> some View {
+        Text(s)
+            .foregroundStyle(.secondary)
+            .fixedSize()
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: {
+                if $0 > labelWidth { labelWidth = $0 }
+            }
+            .frame(minWidth: labelWidth, alignment: .trailing)
+            .gridColumnAlignment(.trailing)
+    }
+
+    private func segments<T: Hashable>(_ items: [(T, String)],
+                                       _ b: Binding<T>) -> some View {
+        FilledSegments(items: items.map { (tag: $0.0, label: $0.1) },
+                       selection: bound(b), width: $rowWidth)
+            .fixedSize()
+            .gridColumnAlignment(.leading)
+    }
+
+    /// A slider the rows' width, its value after it.
+    private func slider(_ v: Binding<Double>, in range: ClosedRange<Double>,
+                        step: Double, format: String) -> some View {
+        HStack(spacing: 8) {
             Slider(value: Binding(get: { v.wrappedValue },
-                                  set: { v.wrappedValue = ($0 / 5).rounded() * 5 }),
-                   in: 0...500)
-                .frame(width: 200)
-            Text(verbatim: String(Int(v.wrappedValue)))
+                                  set: { v.wrappedValue =
+                                             ($0 / step).rounded() * step }),
+                   in: range)
+            Text(verbatim: String(format: format, v.wrappedValue))
                 .font(.caption.monospacedDigit())
                 .foregroundStyle(.secondary)
-                .frame(width: 32, alignment: .trailing)
+                .frame(width: 34, alignment: .trailing)
+        }
+        .frame(width: rowWidth)
+    }
+
+    private func rows(_ models: [ModelOption]) -> some View {
+        Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 8) {
+            if kind == .clay {
+                GridRow {
+                    label("Subject")
+                    segments([("people", String(localized: "People")),
+                              ("scene", String(localized: "Scene")),
+                              ("both", String(localized: "Both"))],
+                             Binding(get: { subject },
+                                     set: { claySubject = $0 }))
+                        .help("People: drawn from Sapiens 2's normals where Vision finds a person, the rest black. Scene: everything from a depth model's depth. Both: people from their normals over the scene from its depth")
+                }
+            }
+            if kind != .edges && (kind != .clay || subject != "scene") {
+                GridRow {
+                    label("Model")
+                    CapsuleMenu(title: String(localized: "Model"),
+                                items: models.map {
+                                    CapsuleMenu.Item(value: $0.model,
+                                                     label: $0.name)
+                                },
+                                selection: modelId(models),
+                                width: rowWidth) { chosen[kind] = $0 }
+                }
+            }
+            if kind == .clay && subject != "people" {
+                GridRow {
+                    label("Depth Model")
+                    CapsuleMenu(title: String(localized: "Depth Model"),
+                                items: depthModels.map {
+                                    CapsuleMenu.Item(value: $0.model,
+                                                     label: $0.name)
+                                },
+                                selection: depthId,
+                                width: rowWidth) { depthChoice = $0 }
+                }
+            }
+            GridRow {
+                label("Read at")
+                segments([(0, String(localized: "Own")), (512, "512"),
+                          (768, "768"), (1080, "1080")], $shortSide)
+                    .help("Its short side at most, in pixels: a clip it is to guide is fitted to its frame anyway, and smaller is faster")
+            }
+            switch kind {
+            case .edges: edgeRows
+            case .depth: depthRows
+            case .pose: poseRows
+            case .clay: clayRows
+            }
         }
     }
 
-    @ViewBuilder private var settings: some View {
-        Picker("Read at", selection: $shortSide) {
-            Text("Its Own Size").tag(0)
-            Text(verbatim: "512").tag(512)
-            Text(verbatim: "768").tag(768)
-            Text(verbatim: "1080").tag(1080)
-        }
-        .pickerStyle(.menu)
-        .help("Its short side at most, in pixels: a clip it is to guide is fitted to its frame anyway, and smaller is faster")
-        if kind == .edges {
-            threshold("Low", $lowThreshold)
+    @ViewBuilder private var edgeRows: some View {
+        GridRow {
+            label("Low")
+            slider($lowThreshold, in: 0...500, step: 5, format: "%.0f")
                 .help("A gradient past this is an edge where it joins a strong one: lower finds more texture")
-            threshold("High", $highThreshold)
+        }
+        GridRow {
+            label("High")
+            slider($highThreshold, in: 0...500, step: 5, format: "%.0f")
                 .help("A gradient past this is a strong edge: ControlNet's examples use 100 and 200")
-            Picker("Sobel", selection: $sobel5) {
-                Text(verbatim: "3 × 3").tag(false)
-                Text(verbatim: "5 × 5").tag(true)
-            }
-            .pickerStyle(.segmented)
-            .help("The derivative's size: 5 × 5 gives gradients four to eight times larger, so it wants higher thresholds")
-            Picker("Read", selection: $luma) {
-                Text("Every Colour").tag(false)
-                Text("Brightness").tag(true)
-            }
-            .pickerStyle(.segmented)
-            .help("Every colour: each pixel's strongest channel, as cv2.Canny reads a colour picture. Brightness alone loses edges between colours of one brightness")
+        }
+        GridRow {
+            label("Sobel")
+            segments([(false, "3 × 3"), (true, "5 × 5")], $sobel5)
+                .help("The derivative's size: 5 × 5 gives gradients four to eight times larger, so it wants higher thresholds")
+        }
+        GridRow {
+            label("Read")
+            segments([(false, String(localized: "Every Colour")),
+                      (true, String(localized: "Brightness"))], $luma)
+                .help("Every colour: each pixel's strongest channel, as cv2.Canny reads a colour picture. Brightness alone loses edges between colours of one brightness")
+        }
+        GridRow {
+            label("Options")
             HStack(spacing: 12) {
                 Toggle("L2 Magnitude", isOn: $l2)
                     .help("The gradient's length, √(dx² + dy²), in place of |dx| + |dy|")
@@ -1199,33 +1464,55 @@ struct GuideExtractionPanel: View {
                     .help("Black edges on white: a ControlNet reads white on black")
             }
             .toggleStyle(.checkbox)
-        } else if kind == .depth {
-            Picker("Look", selection: $gray) {
-                Text("Grey (for ControlNet)").tag(true)
-                Text("Colour").tag(false)
+        }
+    }
+
+    @ViewBuilder private var depthRows: some View {
+        GridRow {
+            label("Look")
+            segments([(true, String(localized: "Grey (for ControlNet)")),
+                      (false, String(localized: "Colour"))], $gray)
+                .help("Grey, near light and far dark, is what a depth ControlNet reads; colour is to look at")
+        }
+        if clip {
+            GridRow {
+                label("Frames")
+                segments([(true, String(localized: "Steadier")),
+                          (false, String(localized: "As They Come"))],
+                         $buffered)
+                    .help("Steadier: each frame sees the frames after it too, in overlapping windows. As They Come: from the frames before alone")
             }
-            .pickerStyle(.segmented)
-            .help("Grey, near light and far dark, is what a depth ControlNet reads; colour is to look at")
-            if clip {
-                Picker("Frames", selection: $buffered) {
-                    Text("Steadier").tag(true)
-                    Text("As They Come").tag(false)
-                }
-                .pickerStyle(.segmented)
-                .help("Steadier: each frame sees the frames after it too, in overlapping windows. As They Come: from the frames before alone")
-                Stepper(value: $window, in: 4...64, step: 4) {
-                    Text("Window: \(String(window)) frames")
-                }
-                .help("Frames read together: more is steadier and holds more memory")
+            GridRow {
+                label("Window")
+                segments([(8, "8"), (16, "16"), (32, "32"), (64, "64")],
+                         $window)
+                    .help("Frames read together: more is steadier and holds more memory")
             }
-        } else {
-            Picker("Style", selection: $openpose) {
-                Text("OpenPose").tag(true)
-                Text("Model's Skeleton").tag(false)
-            }
-            .pickerStyle(.segmented)
-            .help("OpenPose is drawn as DWPose draws it: what pose ControlNets were trained on")
-            if openpose {
+        }
+    }
+
+    @ViewBuilder private var clayRows: some View {
+        GridRow {
+            label("Light")
+            segments([("left", String(localized: "Left")),
+                      ("right", String(localized: "Right")),
+                      ("top", String(localized: "Top")),
+                      ("front", String(localized: "Front"))], $clayLight)
+                .help("Where the key light comes from: from above at the left or the right, from above, or from the camera")
+        }
+    }
+
+    @ViewBuilder private var poseRows: some View {
+        GridRow {
+            label("Style")
+            segments([(true, "OpenPose"),
+                      (false, String(localized: "Model's Skeleton"))],
+                     $openpose)
+                .help("OpenPose is drawn as DWPose draws it: what pose ControlNets were trained on")
+        }
+        if openpose {
+            GridRow {
+                label("Parts")
                 HStack(spacing: 12) {
                     Toggle("Body", isOn: $body_)
                     Toggle("Hands", isOn: $hands)
@@ -1234,25 +1521,34 @@ struct GuideExtractionPanel: View {
                 }
                 .toggleStyle(.checkbox)
             }
-            Picker("Drawn on", selection: $overPicture) {
-                Text("Black").tag(false)
-                Text("The Picture").tag(true)
-            }
-            .pickerStyle(.segmented)
-            HStack(spacing: 10) {
-                Text("Find people at")
-                Slider(value: $confidence, in: 0.1...0.9, step: 0.05)
-                    .frame(width: 140)
-                Text(verbatim: String(format: "%.2f", confidence))
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
-            }
-            .help("The person detector's confidence: lower finds more people, and more that are not")
-            Toggle("Flip Test", isOn: Binding(
+        }
+        GridRow {
+            label("Drawn on")
+            segments([(false, String(localized: "Black")),
+                      (true, String(localized: "The Picture"))],
+                     $overPicture)
+        }
+        GridRow {
+            label("Find people at")
+            slider($confidence, in: 0.1...0.9, step: 0.05, format: "%.2f")
+                .help("The person detector's confidence: lower finds more people, and more that are not")
+        }
+        GridRow {
+            label("Flip Test")
+            Toggle("Read Mirrored Too", isOn: Binding(
                 get: { flips },
                 set: { flipTest = $0 }))
+                .toggleStyle(.checkbox)
                 .help(rtmw ? "Each person also read mirrored and the two averaged: steadier, and cheap with RTMW"
                            : "Each person also read mirrored and the two averaged: steadier, twice the work with Sapiens")
+        }
+        GridRow {
+            label("Mirror")
+            Toggle("A Dancer and Their Reflection", isOn: $mirror)
+                .toggleStyle(.checkbox)
+                // Every pose model's layout has its left and right known:
+                // RTMW's COCO-WholeBody, Sapiens 2's Goliath.
+                .help("A dancer and their reflection in a mirror read as one: the one facing the camera kept, the other filling in what it missed and steadying it")
         }
     }
 
@@ -1272,6 +1568,11 @@ struct GuideExtractionPanel: View {
             o["over"] = overPicture ? "picture" : "black"
             o["flip_test"] = flips
             o["confidence"] = confidence
+            if mirror { o["mirror"] = true }
+        case .clay:
+            o["subject"] = subject
+            o["light"] = clayLight
+            if subject != "people" { o["depth_model"] = depthId }
         case .edges:
             o["low_threshold"] = lowThreshold
             o["high_threshold"] = highThreshold
@@ -1449,7 +1750,7 @@ struct GenTransport: View {
             .background {
                 ZStack {
                     ForEach(0..<3, id: \.self) { l in
-                        form(l)
+                        form(l, measured: true)
                             .fixedSize()
                             .onGeometryChange(for: CGFloat.self) {
                                 $0.size.width
@@ -1463,10 +1764,12 @@ struct GenTransport: View {
             }
     }
 
-    private func form(_ l: Int) -> some View {
-        // Two clips or more play muted: the sound shown off.
-        let allClips = playback.clipsMuted
-            && playback.clips.count == playback.players.count
+    /// `measured`: a copy laid out out of sight for its width alone --
+    /// its mute button with no menu: bound to the same flag, its popover
+    /// and the one shown presented and dismissed each other, the menu
+    /// opening and closing as it liked.
+    private func form(_ l: Int, measured: Bool = false) -> some View {
+        let menu = !measured && l == 0
         return HStack(spacing: 10) {
             if l == 0 {
                 TitleBarButton(symbol: "repeat", title: "Loop",
@@ -1478,9 +1781,16 @@ struct GenTransport: View {
             }
             TransportButtons(
                 rate: playback.rate,
-                muted: playback.muted || allClips,
+                muted: playback.silent,
                 sound: model.genFrameRate.isMilliseconds, events: false,
                 compact: l == 1, minimal: l == 2,
+                // Several on the stage: which one is heard, chosen.
+                muteMenu: playback.choosing && menu
+                    ? AnyView(GenSoundChooser(model: model,
+                                              playback: playback))
+                    : nil,
+                muteMenuShown: menu ? $playback.soundMenuOpen
+                                    : .constant(false),
                 act: .init(
                     mute: { playback.muted.toggle() },
                     // |< >|: a trim's marks first, then the ends.
@@ -1494,6 +1804,105 @@ struct GenTransport: View {
                     stepForward: { model.genStep(1) },
                     forward: { playback.fastForward() },
                     next: { model.genNext() }))
+        }
+    }
+}
+
+/// The mute button's popover where several items are on the stage: the
+/// stage in little -- laid as its grid lays them -- each clip and sound
+/// numbered in order, the one heard lit; a click hears it (the others
+/// muted), Mute All under them hears none. Pictures stand as they lie,
+/// faint, no number.
+struct GenSoundChooser: View {
+    @Bindable var model: AppModel
+    @Bindable var playback: GenPlayback
+
+    /// The little stage's width at most.
+    private static let width: CGFloat = 260
+
+    var body: some View {
+        let items = model.genStageAssets
+        let sounding = items.filter { playback.players[$0.id] != nil }
+        let room = playback.stageRoom.width > 0 && playback.stageRoom.height > 0
+            ? playback.stageRoom : CGSize(width: 16, height: 9)
+        // The stage scaled to the popover: its shape kept, its grid laid
+        // in it as the stage lays it.
+        let scale = Self.width / room.width
+        let little = CGSize(width: Self.width,
+                            height: min(220, room.height * scale))
+        let gap = GenStage.gap * scale
+        let shape = GenStage.gridShape(items.map(GenStage.aspect(of:)),
+                                       in: little, gap: max(3, gap))
+        let cols = shape.cols
+        let rows = Int((Double(items.count) / Double(cols)).rounded(.up))
+        VStack(spacing: 12) {
+            Text("Hear")
+                .font(.headline)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            VStack(spacing: max(3, gap)) {
+                ForEach(0..<rows, id: \.self) { r in
+                    HStack(spacing: max(3, gap)) {
+                        ForEach(items[(r * cols)..<min(items.count,
+                                                      (r + 1) * cols)]) { a in
+                            cell(a, number: sounding.firstIndex {
+                                $0.id == a.id
+                            }.map { $0 + 1 })
+                            .frame(width: shape.cell.width,
+                                   height: shape.cell.height)
+                        }
+                    }
+                }
+            }
+            .frame(width: little.width, height: little.height)
+            Button {
+                playback.heard = nil
+            } label: {
+                Label("Mute All", systemImage: "speaker.slash.fill")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.bordered)
+            .buttonBorderShape(.capsule)
+            .controlSize(.large)
+            .tint(playback.heard == nil ? .accentColor : nil)
+            .help("No clip or sound heard")
+        }
+        .padding(14)
+        .frame(width: Self.width + 28)
+    }
+
+    @ViewBuilder
+    private func cell(_ a: AssetDTO, number: Int?) -> some View {
+        let heard = playback.heard == a.id
+        let shape = RoundedRectangle(cornerRadius: 5, style: .continuous)
+        if let number {
+            Button {
+                playback.heard = a.id
+            } label: {
+                ZStack {
+                    shape.fill(heard ? Color.accentColor
+                                     : Color.secondary.opacity(0.22))
+                    VStack(spacing: 2) {
+                        Text(String(number))
+                            .font(.system(size: 17, weight: .semibold,
+                                          design: .rounded))
+                        Image(systemName: heard
+                            ? "speaker.wave.2.fill"
+                            : a.kind == "audio" ? "waveform" : "film")
+                            .font(.system(size: 10))
+                    }
+                    .foregroundStyle(heard ? Color.white : Color.primary)
+                }
+                .contentShape(shape)
+            }
+            .buttonStyle(.plain)
+            .help(heard ? String(localized: "\(a.name) is heard")
+                        : String(localized: "Hear \(a.name)"))
+        } else {
+            // A picture: where it lies, not heard.
+            shape.fill(Color.secondary.opacity(0.08))
+                .overlay(Image(systemName: "photo")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.tertiary))
         }
     }
 }

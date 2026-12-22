@@ -178,6 +178,13 @@ struct RootView: View {
                             } action: { model.editorToolbarBottom = $0 }
                             .transition(.move(edge: .top)
                                 .combined(with: .opacity))
+                    } else if model.markupOpen && !model.viewOnly
+                                && model.sceneOnStage {
+                        // A 3-D composition alone on the stage: the
+                        // markup toolbar edits it in 3-D (DESIGN §6c).
+                        Scene3DToolbar(model: model)
+                            .transition(.move(edge: .top)
+                                .combined(with: .opacity))
                     } else if model.markupOpen && !model.viewOnly {
                         MarkupBar(model: model)
                             .tourTarget("markup.bar")
@@ -411,6 +418,121 @@ struct EdgeGrip: NSViewRepresentable {
 
         /// The cursor it shows now (the hooks).
         var cursorShown: Bool { NSCursor.current == NSCursor.columnResize }
+    }
+}
+
+/// A HAIRLINE at `seam` (points from its left) that fades in as the
+/// pointer nears it within the view's bounds -- 0 at its edges, 1 at the
+/// seam -- and out as it leaves. It takes no click or hover of anyone's:
+/// its tracking area hears the pointer beside the views under it.
+struct SeamHint: NSViewRepresentable {
+    let seam: CGFloat
+
+    func makeNSView(context: Context) -> HintView {
+        let v = HintView()
+        v.seam = seam
+        return v
+    }
+
+    func updateNSView(_ v: HintView, context: Context) {
+        v.seam = seam
+        v.place()
+    }
+
+    final class HintView: NSView {
+        var seam: CGFloat = 0
+        /// Clear at its ends, strongest at its middle: it fades out before
+        /// the toolbar above and the status bar below.
+        private let line = CAGradientLayer()
+        /// What it leaves bare at either end, points.
+        static let endMargin: CGFloat = 16
+        /// How near the pointer is, 0...1 (the hooks).
+        private(set) var nearness: CGFloat = 0
+        nonisolated(unsafe) static weak var shown: HintView?
+
+        override init(frame: NSRect) {
+            super.init(frame: frame)
+            wantsLayer = true
+            line.opacity = 0
+            layer?.addSublayer(line)
+        }
+
+        required init?(coder: NSCoder) { fatalError() }
+
+        override var isFlipped: Bool { true }
+        // Never a click's target: the rail's tabs and the grip under it
+        // keep theirs.
+        override func hitTest(_ p: NSPoint) -> NSView? { nil }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if window != nil { Self.shown = self }
+        }
+
+        override func updateTrackingAreas() {
+            super.updateTrackingAreas()
+            trackingAreas.forEach(removeTrackingArea)
+            addTrackingArea(NSTrackingArea(
+                rect: bounds,
+                options: [.mouseEnteredAndExited, .mouseMoved,
+                          .activeInKeyWindow],
+                owner: self))
+        }
+
+        override func setFrameSize(_ s: NSSize) {
+            super.setFrameSize(s)
+            updateTrackingAreas()
+            place()
+        }
+
+        override func viewDidChangeEffectiveAppearance() {
+            super.viewDidChangeEffectiveAppearance()
+            place()
+        }
+
+        func place() {
+            let scale = window?.backingScaleFactor ?? 2
+            let w = 1 / scale
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            // Clear of the toolbar and the status bar by a margin, then
+            // faded in over most of its length to the middle.
+            let margin = min(Self.endMargin, bounds.height / 4)
+            line.frame = CGRect(x: (seam * scale).rounded() / scale - w / 2,
+                                y: margin, width: w,
+                                height: max(0, bounds.height - 2 * margin))
+            effectiveAppearance.performAsCurrentDrawingAppearance {
+                let c = NSColor.labelColor.withAlphaComponent(0.45)
+                line.colors = [c.withAlphaComponent(0).cgColor,
+                               c.cgColor,
+                               c.withAlphaComponent(0).cgColor]
+            }
+            line.locations = [0, 0.5, 1]
+            line.startPoint = CGPoint(x: 0.5, y: 0)
+            line.endPoint = CGPoint(x: 0.5, y: 1)
+            CATransaction.commit()
+        }
+
+        override func mouseEntered(with e: NSEvent) { follow(e) }
+        override func mouseMoved(with e: NSEvent) { follow(e) }
+        override func mouseExited(with e: NSEvent) { show(0) }
+
+        private func follow(_ e: NSEvent) {
+            let p = convert(e.locationInWindow, from: nil)
+            guard bounds.contains(p) else { return show(0) }
+            // Linear from each edge of the area to the seam.
+            let reach = p.x < seam ? max(1, seam) : max(1, bounds.width - seam)
+            show(max(0, min(1, 1 - abs(p.x - seam) / reach)))
+        }
+
+        /// The hairline at `n` (eased in and out, a short fade).
+        func show(_ n: CGFloat) {
+            nearness = n
+            CATransaction.begin()
+            CATransaction.setAnimationDuration(0.18)
+            line.opacity = Float(n)
+            CATransaction.commit()
+        }
     }
 }
 

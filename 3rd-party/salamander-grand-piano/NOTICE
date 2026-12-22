@@ -1,0 +1,15 @@
+"Salamander Grand Piano V3" is by Alexander Holm: a Yamaha C5 recorded at
+48 kHz, 24 bits (https://archive.org/details/SalamanderGrandPianoV3),
+published under the Creative Commons Attribution 3.0 Unported license
+(LICENSE, beside this file, as published in
+https://github.com/sfzinstruments/SalamanderGrandPiano, commit
+3382bf9496bba2486f5ab0de55a264d1dfc38404, where the recordings used here
+were taken from).
+
+Valtz does not include the instrument. Its sonic logo
+(core/resources/valtz-sonic-logo.m4a, compiled into Valtz: what File >
+Insert Valtz Mark plays) is a piece of four seconds played on six of its
+recordings -- A3v11, D#4v9, F#4v10, A3v6, D#4v7, F#4v8 -- which changes
+them: four are played a semitone up or down, each is trimmed at its
+start, set at a level, damped or faded, and all are mixed, equalized and
+set in a hall. tools/valtz-mark/sonic-logo.mm is how.

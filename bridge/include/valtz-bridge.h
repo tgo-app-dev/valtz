@@ -447,7 +447,9 @@ public:
   // "filter" (its step's name in a chain), "balance_reach", "strength"}.
   std::string color_grade() const;
   // {"model", "preference", "edit"?, "tuning"?: {Custom's values},
-  // "continues"?: a clip continued} -> {"ok", "family", "preference",
+  // "continues"?: a clip continued, "width"?, "height"?: a clip's size
+  // (past its model's trained size its two passes are a refiner's),
+  // "regenerate"?: false, none by itself there} -> {"ok", "family", "preference",
   // "values", "options": [...]}: Favor's options for the model
   // (models/tuning.h) -- what the preference settles, with Custom's laid
   // on; each option's range and whether this Mac can have it.

@@ -62,6 +62,7 @@ set(VALTZ_APP_SOURCES
   Sources/Snapshot/FakeDrag.swift
   Sources/Snapshot/Script+Agent.swift
   Sources/Snapshot/Script+Assets.swift
+  Sources/Snapshot/Script+Scene3D.swift
   Sources/Snapshot/Script+Atlas.swift
   Sources/Snapshot/Script+Layers.swift
   Sources/Snapshot/Script+Looks.swift
@@ -89,6 +90,7 @@ set(VALTZ_APP_SOURCES
   Sources/Model/AppModel+Adjustments.swift
   Sources/Model/AppModel+Anonymous.swift
   Sources/Model/AppModel+Bookmarks.swift
+  Sources/Model/AppModel+VideoPlan.swift
   Sources/Model/AppModel+Document.swift
   Sources/Model/AppModel+Events.swift
   Sources/Model/AppModel+Generation.swift
@@ -97,6 +99,7 @@ set(VALTZ_APP_SOURCES
   Sources/Model/AppModel+Machine.swift
   Sources/Model/AppModel+Memory.swift
   Sources/Model/AppModel+Projects.swift
+  Sources/Model/AppModel+Scene3D.swift
   Sources/Model/AppModel+References.swift
   Sources/Model/AppModel+Stage.swift
   Sources/Model/AppModel+StagedMedia.swift
@@ -178,6 +181,7 @@ set(VALTZ_APP_SOURCES
   Sources/Simple/PlannerBlockEditor.swift
   Sources/Simple/PlannerTimeline.swift
   Sources/Simple/PlannerView.swift
+  Sources/Simple/PlanAttention.swift
   Sources/Simple/PlanReel.swift
   Sources/Simple/EditorSections.swift
   Sources/Simple/BatchMenu.swift
@@ -203,6 +207,15 @@ set(VALTZ_APP_SOURCES
   Sources/Viewer/AudioWaveform.swift
   Sources/Viewer/GenCrop.swift
   Sources/Viewer/GenStage.swift
+  Sources/Viewer/Scene3D/SceneCamera.swift
+  Sources/Viewer/Scene3D/SceneMetalView.swift
+  Sources/Viewer/Scene3D/ScenePlan.swift
+  Sources/Viewer/Scene3D/SceneRenderer.swift
+  Sources/Viewer/Scene3D/SceneShaded.swift
+  Sources/Viewer/Scene3D/SceneShaders.swift
+  Sources/Viewer/Scene3D/SceneThumbnails.swift
+  Sources/Viewer/Scene3D/SceneViewState.swift
+  Sources/Viewer/Scene3D/SceneViewport.swift
   Sources/Viewer/GenTrim.swift
   Sources/Viewer/GenContinue.swift
   Sources/Viewer/MotionViews.swift
@@ -355,6 +368,14 @@ set(VALTZ_DRAMA3_LICENSE
 set_source_files_properties(${VALTZ_DRAMA3_LICENSE} PROPERTIES
   MACOSX_PACKAGE_LOCATION Resources/Licenses/Fish-Audio-Drama-3)
 list(APPEND VALTZ_APP_RESOURCES ${VALTZ_DRAMA3_LICENSE})
+# The piano the sonic logo is played on (CC BY 3.0,
+# 3rd-party/salamander-grand-piano).
+set(VALTZ_PIANO_LICENSE
+  "${PROJECT_SOURCE_DIR}/3rd-party/salamander-grand-piano/LICENSE"
+  "${PROJECT_SOURCE_DIR}/3rd-party/salamander-grand-piano/NOTICE")
+set_source_files_properties(${VALTZ_PIANO_LICENSE} PROPERTIES
+  MACOSX_PACKAGE_LOCATION Resources/Licenses/Salamander-Grand-Piano)
+list(APPEND VALTZ_APP_RESOURCES ${VALTZ_PIANO_LICENSE})
 
 # The libraries the programs Valtz draws are served (DESIGN §4t), each
 # with its license and notice: three.js (MIT), Babylon.js (Apache-2.0).
@@ -371,6 +392,18 @@ set(VALTZ_BABYLON_LICENSE
 set_source_files_properties(${VALTZ_BABYLON_LICENSE} PROPERTIES
   MACOSX_PACKAGE_LOCATION Resources/Licenses/Babylon.js)
 list(APPEND VALTZ_APP_RESOURCES ${VALTZ_BABYLON_LICENSE})
+# Compiled into the core (a program's shaders made Metal, DESIGN §6c):
+# glslang (BSD-3-Clause, Apache-2.0, MIT and others, its file names each)
+# and SPIRV-Cross (Apache-2.0).
+set(VALTZ_GLSLANG_LICENSE "${PROJECT_SOURCE_DIR}/extern/glslang/LICENSE.txt")
+set_source_files_properties(${VALTZ_GLSLANG_LICENSE} PROPERTIES
+  MACOSX_PACKAGE_LOCATION Resources/Licenses/glslang)
+list(APPEND VALTZ_APP_RESOURCES ${VALTZ_GLSLANG_LICENSE})
+set(VALTZ_SPIRV_CROSS_LICENSE
+  "${PROJECT_SOURCE_DIR}/extern/SPIRV-Cross/LICENSE")
+set_source_files_properties(${VALTZ_SPIRV_CROSS_LICENSE} PROPERTIES
+  MACOSX_PACKAGE_LOCATION Resources/Licenses/SPIRV-Cross)
+list(APPEND VALTZ_APP_RESOURCES ${VALTZ_SPIRV_CROSS_LICENSE})
 
 # ---- Localization (DESIGN §10b) ------------------------------------------
 #

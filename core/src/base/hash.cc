@@ -2,6 +2,7 @@
 
 #include <CommonCrypto/CommonDigest.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <format>
 #include <vector>
@@ -106,19 +107,29 @@ ContentHash::short_hex() const
 }
 
 Result<ContentHash>
-hash_file(const std::filesystem::path& path)
+hash_file(const std::filesystem::path& path, const ByteProgress& progress)
 {
   std::FILE* f = std::fopen(path.c_str(), "rb");
   if (!f) {
     return make_error(Code::NotFound,
                       std::format("cannot open {}", path.string()));
   }
+  std::error_code ec;
+  const std::uint64_t total =
+      progress ? static_cast<std::uint64_t>(
+                     std::filesystem::file_size(path, ec))
+               : 0;
+  std::uint64_t done = 0;
   Hasher h;
   std::vector<std::uint8_t> buf(std::size_t{4} << 20);
   for (;;) {
     std::size_t n = std::fread(buf.data(), 1, buf.size(), f);
     if (n > 0) {
       h.update(buf.data(), n);
+      done += n;
+      if (progress) {
+        progress(done, std::max(total, done));
+      }
     }
     if (n < buf.size()) {
       break;

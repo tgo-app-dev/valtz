@@ -214,6 +214,51 @@ extension AppDelegate {
                         m.setActive(a)
                     }
                 case "stage": m.dropAssetOnStage(arg)
+                // WRITE PLAN FROM VIDEO (DESIGN §4ab): "planvideo:<id|
+                // newest-video>[:tray]" -- the menu's item (":tray" Gen's
+                // tool, the plan to the Scratch Tray), waited for until
+                // the plan opens or fails (`snapshot: planvideo run=
+                // plan= planner= tracks= segments= notice=`).
+                case "planvideo":
+                    var id = arg
+                    if id == "newest-video",
+                       let v = m.assets.filter({ $0.kind == "video" })
+                           .max(by: { $0.created < $1.created }) {
+                        id = v.id
+                    }
+                    let offered = m.asset(id: id).map {
+                        m.operations(for: $0).contains { $0.name == "shots" }
+                    } ?? false
+                    m.writePlanFromVideo(id, scratch: p.count > 2
+                                         && p[2] == "tray")
+                    let asked = !m.videoPlanRuns.isEmpty
+                    // Each DRAFT as it lands (`snapshot: planvideo-draft
+                    // at=<s> writing= waiting= tracks=`), the first drawn
+                    // to <snapshot>-draft.png.
+                    var lastSeen = ""
+                    let began = Date()
+                    for _ in 0..<3000 where !m.videoPlanRuns.isEmpty {
+                        try? await Task.sleep(for: .milliseconds(100))
+                        guard let d = m.planner.doc, d.writing else { continue }
+                        let t = "act\(d.actions.count)+cam\(d.camera.count)+dlg\(d.sound[.dialogue]?.count ?? 0)+subj\(d.subjects.count)+light\(d.lighting.count)"
+                        let now = t + m.videoPlanWaiting.joined(separator: ",")
+                        if now != lastSeen {
+                            if lastSeen.isEmpty,
+                               let out = ProcessInfo.processInfo
+                                   .environment["VALTZ_SNAPSHOT"] {
+                                try? await Task.sleep(for: .milliseconds(600))
+                                AppDelegate.drawWindow(to: out.replacingOccurrences(of: ".png", with: "-draft.png"))
+                            }
+                            lastSeen = now
+                            print("snapshot: planvideo-draft at=\(String(format: "%.1f", Date().timeIntervalSince(began))) writing=\(d.writing) planner=\(m.isPlanner) immersive=\(m.promptImmersive) waiting=\(m.videoPlanWaiting.joined(separator: ",")) tracks=\(t)")
+                        }
+                    }
+                    try? await Task.sleep(for: .milliseconds(800))
+                    let d = m.planner.doc
+                    let tracks = d.map { d in
+                        "act\(d.actions.count)+cam\(d.camera.count)+dlg\(d.sound[.dialogue]?.count ?? 0)+subj\(d.subjects.count)+light\(d.lighting.count)"
+                    } ?? "-"
+                    print("snapshot: planvideo offered=\(offered) asked=\(asked) left=\(m.videoPlanRuns.count) plan=\(d?.name.replacingOccurrences(of: " ", with: "_") ?? "-") scratch=\(d?.scratch ?? false) planner=\(m.isPlanner) immersive=\(m.promptImmersive) tracks=\(tracks) segments=\(d?.segments.count ?? 0) size=\(d.map { "\($0.width)x\($0.height)" } ?? "-") notice=\(m.banner ?? "-")")
                 // An ASSET OPERATION from the row's menu (DESIGN
                 // §4j): "transcribe:<id>", "summarize:<id>",
                 // "separate:<id>", "separate-lead:<id>", "beats:<id>"

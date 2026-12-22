@@ -151,7 +151,7 @@ extension AppModel {
     var trayItems: [AssetDTO] {
         traySort.sorted(assets.filter {
             $0.inTray && (["image", "video", "audio"].contains($0.kind)
-                          || isPlanAsset($0))
+                          || isSceneAsset($0) || isPlanAsset($0))
         })
     }
 
@@ -198,7 +198,7 @@ extension AppModel {
     var libraryItems: [AssetDTO] {
         let media = assets.filter {
             !$0.isHidden && (["image", "video", "audio"].contains($0.kind)
-                             || isPlanAsset($0))
+                             || isSceneAsset($0) || isPlanAsset($0))
                 && ($0.head > 0 || $0.isComposition
                     || task(of: $0.id) != nil)
         }
@@ -463,9 +463,18 @@ extension AppModel {
             .filter { !batchStopped.contains($0.id) }
     }
 
-    /// The stage slot shows a stage: the Gen stage's, or the editor's.
+    /// The stage slot shows a stage: the Gen stage's, or the editor's --
+    /// on Gen too while its full editor previews a reference.
     var editorStageShown: Bool {
-        genMode ? genStageShown : stageVisible
+        genMode ? genStageShown || genReferencePreview : stageVisible
+    }
+
+    /// Gen's full editor previewing a reference (a click on the row): its
+    /// column shows the editor's stage, which holds it, in Gen's stage's
+    /// place until the reference is let go -- Gen's items untouched.
+    var genReferencePreview: Bool {
+        genMode && promptImmersive && focusedReference != nil
+            && stageVisible
     }
 
     /// What the Gen stage shows, as the assets they are.
@@ -479,7 +488,8 @@ extension AppModel {
     /// Tiles sent to the stage together -- a drag of several, a drop.
     func sendToGenStage(_ ids: [String]) {
         for id in ids where asset(id: id).map({
-            ["image", "video", "audio"].contains($0.kind)
+            ["image", "video", "audio", "scene", "mesh", "gaussians"]
+                .contains($0.kind)
         }) == true {
             sendToGenStage(id)
         }
@@ -938,9 +948,16 @@ extension AppModel {
     }
 
     /// The title bar's Markup can be pressed: a picture, or a clip.
-    var genMarkupOffered: Bool { canGenMarkup || genMarkupOnClip }
+    var genMarkupOffered: Bool {
+        canGenMarkup || genMarkupOnClip || sceneOnStage
+    }
 
     func toggleGenMarkup() {
+        // A 3-D composition alone: the 3-D toolbar (DESIGN §6c).
+        if sceneOnStage {
+            withAnimation(Self.motion) { markupOpen.toggle() }
+            return
+        }
         if genMarkupOnClip {
             flash(String(localized: "To mark up a clip, use Edit: there markup goes on a layer of a timeline, without changing the clip. Gen has no layers or timeline."),
                   level: .info)
@@ -1186,6 +1203,19 @@ extension AppModel {
         stageToolResult(r, from: a, kind: a.kind == "video" ? .video : .image)
     }
 
+    /// TO 3D (DESIGN §6c): the picture alone on the stage made a mesh or
+    /// a cloud of Gaussians -- a task whose result goes to the Scratch
+    /// Tray and the stage, the 3-D viewport showing it alone.
+    func genMakeTo3D(_ op: String, model: String? = nil,
+                     options: [String: Any]) {
+        guard let a = genToolAsset, a.kind == "image" || a.kind == "video"
+        else { return }
+        guard let r = runOperation(op, on: a.id, model: model,
+                                   options: options), r.ok
+        else { return }
+        stageToolResult(r, from: a, kind: .image)
+    }
+
     /// The models that extract `kind`'s guide here, downloaded and fit
     /// for this Mac, best first.
     func genGuideModels(_ kind: GuideKind) -> [ModelOption] {
@@ -1264,12 +1294,17 @@ extension AppModel {
     /// through Save…'s panel and formats (as the Atlas's Export), several
     /// as their own files into a folder chosen.
     var canExportGenStage: Bool {
-        !genStageAssets.isEmpty && genStageAssets.allSatisfy {
+        if sceneOnStage { return true }
+        return !genStageAssets.isEmpty && genStageAssets.allSatisfy {
             $0.head > 0 && $0.missing == nil && $0.url != nil
         }
     }
 
     func exportGenStage() {
+        if sceneOnStage {
+            exportScene()
+            return
+        }
         let items = genStageAssets
         guard canExportGenStage else { return }
         if items.count == 1, let one = items.first {
@@ -1369,7 +1404,11 @@ extension AppModel {
     /// The editor's transport keys on Gen's clips and sounds: Space, ←
     /// → (⇧ ten), ⌘← ⌘→ and Home / End the start and the end.
     func genTransportKey(_ e: NSEvent) -> Bool {
+        // The planner's page shown: its movie's keys (planKey), never the
+        // clip left on Gen's stage beneath it -- whose sound played under
+        // the plan's still picture.
         guard genMode, screen == .editor, !genPlayback.isEmpty,
+              !planOwnsPlayback,
               let w = e.window, !(w is NSPanel),
               editorWindow == nil || w === editorWindow else { return false }
         let fr = w.firstResponder
@@ -1405,9 +1444,10 @@ extension AppModel {
 
 /// The Gen stage's clips and sounds played IN STEP: one clock -- play,
 /// pause, a seek -- for all, each held on its last frame past its end;
-/// the whole looped at the longest's end. Two clips or more play MUTED
-/// (their soundtracks would talk over each other); a sound beside them is
-/// heard as the mute button says.
+/// the whole looped at the longest's end. One item alone is heard as the
+/// mute button says; two or more -- clips, sounds -- would talk over each
+/// other, so ONE of them is heard, the one the person picks from the mute
+/// button's popover (`heard`), or none (all muted, as they start).
 @MainActor @Observable
 final class GenPlayback {
     private(set) var players: [String: AVPlayer] = [:]
@@ -1426,8 +1466,29 @@ final class GenPlayback {
     }
     /// The clips among the players (the rest sounds).
     private(set) var clips: Set<String> = []
-    /// Two clips or more: theirs muted, whatever the button says.
-    var clipsMuted: Bool { clips.count >= 2 }
+    /// Two items or more: one of them heard -- `heard` -- the rest muted.
+    var choosing: Bool { players.count >= 2 }
+    /// The mute button's popover open (several items: the one heard).
+    var soundMenuOpen = false
+    /// The stage's room, as its grid lays the items in it: the popover's
+    /// little stage laid alike.
+    var stageRoom: CGSize = .zero
+    /// The one heard among several (an asset's id); nil none: all muted.
+    var heard: String? {
+        didSet { applyMute() }
+    }
+    /// Nothing heard: one item muted by the button, or several with none
+    /// picked.
+    var silent: Bool { choosing ? heard == nil : muted }
+    /// Two clips or more and none of them heard (the snapshot's line).
+    var clipsMuted: Bool {
+        clips.count >= 2 && !(heard.map(clips.contains) ?? false)
+    }
+    /// The mute button: one item, its sound off or on; several, nothing
+    /// heard (none picked to hear, the popover's Mute All).
+    func muteAll() {
+        if choosing { heard = nil } else { muted = true }
+    }
     @ObservationIgnored private var ticker: Timer?
     @ObservationIgnored private var started: (host: Double, at: Double)?
     /// Rewinding: the players held past their ends, started as the clock
@@ -1474,6 +1535,8 @@ final class GenPlayback {
                 Task { @MainActor [weak self] in self?.joined(id, p) }
             }
         }
+        // The one heard gone from the stage: none heard.
+        if let h = heard, players[h] == nil { heard = nil }
         applyMute()
         if players.isEmpty {
             pause()
@@ -1503,9 +1566,9 @@ final class GenPlayback {
     }
 
     private func applyMute() {
-        let both = clipsMuted
+        let several = choosing
         for (id, p) in players {
-            p.isMuted = muted || (both && clips.contains(id))
+            p.isMuted = several ? id != heard : muted
         }
     }
 
@@ -1664,10 +1727,10 @@ final class GenPlayback {
 }
 
 /// What a GUIDE is of (DESIGN §4e Guides): the depth of a picture or a
-/// clip, its people's poses, or its edges (Canny: no model). Each the
-/// asset operation of its name.
+/// clip, its people's poses, its edges (Canny: no model), or a 2-D clay
+/// model of it. Each the asset operation of its name.
 enum GuideKind: String, CaseIterable, Identifiable {
-    case depth, pose, edges
+    case depth, pose, edges, clay
     var id: String { rawValue }
 
     /// The capability its models have (Edges: none -- no model).
@@ -1676,6 +1739,8 @@ enum GuideKind: String, CaseIterable, Identifiable {
         case .depth: "depth-estimate"
         case .pose: "pose-estimate"
         case .edges: nil
+        // Its people's: the normal models (the scene's are depth's).
+        case .clay: "normal-estimate"
         }
     }
 
@@ -1685,6 +1750,7 @@ enum GuideKind: String, CaseIterable, Identifiable {
         case .depth: String(localized: "guide.depth", defaultValue: "Depth")
         case .pose: String(localized: "guide.pose", defaultValue: "Pose")
         case .edges: String(localized: "guide.edges", defaultValue: "Edges")
+        case .clay: String(localized: "guide.clay", defaultValue: "Clay")
         }
     }
 }

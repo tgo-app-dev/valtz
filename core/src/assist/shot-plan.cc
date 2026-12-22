@@ -3,6 +3,7 @@
 #include "valtz/assist/shot-plan.h"
 
 #include "valtz/assist/assistant.h"
+#include "valtz/assist/attention-map.h"
 #include "valtz/base/hash.h"
 #include "valtz/base/message.h"
 #include "valtz/base/text.h"
@@ -142,14 +143,17 @@ keep_apart(Json& blocks)
 
 // The tracks that are ONE track each, their blocks in sequence -- one
 // made longer or taken out moves those after it -- by the name an op gives
-// them, and their blocks' id prefix. The last four are the plan's SOUND.
+// them, and their blocks' id prefix. Dialogue to music are the plan's
+// SOUND; SUBTITLES (a plan written from a clip: the words burned into it,
+// where they show) are told to no model -- a remake's are its own.
 struct Sequence {
   const char* track;
   const char* prefix;
 };
-constexpr std::array<Sequence, 7> kSequences = {{
+constexpr std::array<Sequence, 8> kSequences = {{
     {"actions", "a"}, {"camera", "c"}, {"lighting", "l"},
-    {"dialogue", "d"}, {"foley", "f"}, {"ambience", "e"}, {"music", "m"}}};
+    {"dialogue", "d"}, {"foley", "f"}, {"ambience", "e"}, {"music", "m"},
+    {"subtitles", "t"}}};
 
 const Sequence*
 sequence_of(std::string_view track)
@@ -370,6 +374,7 @@ new_plan(Rational fps, int width, int height)
             {"foley", Json::array()},
             {"ambience", Json::array()},
             {"music", Json::array()},
+            {"subtitles", Json::array()},
             {"segments", Json::array()},
             {"guides", Json::array()},
             {"pins", Json::array()},
@@ -457,7 +462,8 @@ normalize_plan(Json doc)
   doc["next"] = std::max<I64>(1, geti(doc, "next", 1));
   for (const char* k :
        {"refs", "subjects", "actions", "camera", "lighting", "dialogue",
-        "foley", "ambience", "music", "segments", "guides", "pins"}) {
+        "foley", "ambience", "music", "subtitles", "segments", "guides",
+        "pins"}) {
     if (!doc[k].is_array()) {
       doc[k] = Json::array();
     }
@@ -1136,11 +1142,39 @@ edit_plan(Json doc, const Json& op, const PlanModels& models)
     if (op.contains("regenerate")) {
       (*s)["regenerate"] = op["regenerate"];
     }
+    // Its ATTENTION MAP (attention-map.h): as edited, or null -- dense.
+    if (op.contains("attention")) {
+      const Json a = normalize_attention(
+          op["attention"], static_cast<int>(geti(*s, "end") -
+                                            geti(*s, "start")));
+      if (a.is_null()) {
+        s->erase("attention");
+      } else {
+        (*s)["attention"] = a;
+      }
+    }
     if (op.contains("continue") && op["continue"].is_object()) {
       (*s)["continue"] = op["continue"];
       resnap = true;
     }
-    if (op.contains("end")) {
+    // The SEAM between it and the next moved (a drag on the timeline, as
+    // two blocks back to back share their edge): the next's end kept,
+    // its length taking the change -- each snapped to its model, so a
+    // seam between two MiniMax H3 segments moves 17 frames at a time.
+    Json& segs = doc["segments"];
+    if (op.contains("end") && jget(op, "seam", false) &&
+        i + 1 < segs.size()) {
+      Json& n = segs[i + 1];
+      const I64 far = geti(n, "end");
+      (*s)["end"] = std::clamp<I64>(geti(op, "end"), geti(*s, "start") + 1,
+                                    std::max<I64>(geti(*s, "start") + 1,
+                                                  far - 1));
+      snap(*s, models);
+      n["start"] = geti(*s, "end");
+      n["end"] = std::max<I64>(geti(n, "start") + 1, far);
+      snap(n, models);
+      resnap = false;
+    } else if (op.contains("end")) {
       (*s)["end"] = std::max<I64>(geti(*s, "start") + 1, geti(op, "end"));
       resnap = true;
     }
@@ -1154,6 +1188,42 @@ edit_plan(Json doc, const Json& op, const PlanModels& models)
       snap(*s, models);
     }
     lay_segments(doc["segments"]);
+  } else if (what == "attention_preset") {
+    // A pseudo multi-segment: the segment made in ONE pass as `chunks`
+    // continued one from another -- near-equal, or cut where its shots
+    // begin ("by": "shots") -- each pair sharing `guide` frames both ways,
+    // the first chunk's `opening` frames read by every later one.
+    Json* s = find_segment(doc, gets(op, "segment"));
+    if (!s) {
+      return nothing_there(op, "segment");
+    }
+    const I64 start = geti(*s, "start");
+    const int frames = static_cast<int>(geti(*s, "end") - start);
+    std::vector<int> cuts;
+    if (gets(op, "by") == "shots") {
+      for (const auto& sh : plan_shots(doc)) {
+        const I64 at = geti(sh, "start") - start;
+        if (at > 0 && at < frames) {
+          cuts.push_back(static_cast<int>(at));
+        }
+      }
+    }
+    const int chunks = static_cast<int>(geti(op, "chunks", 3));
+    if (gets(op, "by") != "shots" && chunks < 2) {
+      s->erase("attention");
+    } else {
+      Json a = attention_preset(frames, chunks,
+                                static_cast<int>(geti(op, "guide", 24)),
+                                static_cast<int>(geti(op, "opening", 0)),
+                                cuts);
+      a["pins"] = gets(op, "pins") == "chunk" ? "chunk" : "all";
+      a = normalize_attention(std::move(a), frames);
+      if (a.is_null()) {
+        s->erase("attention");
+      } else {
+        (*s)["attention"] = std::move(a);
+      }
+    }
   } else if (what == "remove_segment") {
     std::size_t i = 0;
     Json* s = find_segment(doc, gets(op, "segment"), &i);
@@ -1752,6 +1822,12 @@ segment_settings_digest(const Json& doc, const std::string& segment,
   // again once the next segment needs them.
   if (!jget(*seg, "keep_latents", true)) {
     slice["keep_latents"] = false;
+  }
+  // Its attention map, where it has one: groups, map, pins.
+  if (const Json a = obj(*seg, "attention"); !a.empty()) {
+    slice["attention"] = {{"groups", a.value("groups", Json::array())},
+                          {"map", a.value("map", Json::array())},
+                          {"pins", a.value("pins", "all")}};
   }
   return text_digest(to_text(slice));
 }

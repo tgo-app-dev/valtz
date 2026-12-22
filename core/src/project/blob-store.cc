@@ -2,9 +2,11 @@
 
 #include <sys/clonefile.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <format>
 #include <fstream>
+#include <vector>
 
 namespace valtz::project {
 
@@ -95,9 +97,10 @@ BlobStore::make_tmp_path(std::string_view ext) const
 }
 
 Result<BlobRef>
-BlobStore::adopt_file(const fs::path& tmp_file, std::string_view ext)
+BlobStore::adopt_file(const fs::path& tmp_file, std::string_view ext,
+                      const ByteProgress& progress)
 {
-  VALTZ_ASSIGN(ContentHash h, hash_file(tmp_file));
+  VALTZ_ASSIGN(ContentHash h, hash_file(tmp_file, progress));
   std::error_code ec;
   auto size = fs::file_size(tmp_file, ec);
   if (ec) {
@@ -120,7 +123,7 @@ BlobStore::adopt_file(const fs::path& tmp_file, std::string_view ext)
 }
 
 Result<BlobRef>
-BlobStore::ingest_file(const fs::path& src)
+BlobStore::ingest_file(const fs::path& src, const ByteProgress& progress)
 {
   std::error_code ec;
   fs::create_directories(tmp_dir(), ec);
@@ -128,14 +131,52 @@ BlobStore::ingest_file(const fs::path& src)
   fs::path tmp = make_tmp_path(ext);
   // Clone first (APFS, same volume): O(1), and shares blocks until one
   // side is written. A cross-volume source falls back to a real copy.
-  if (clonefile(src.c_str(), tmp.c_str(), CLONE_NOFOLLOW) != 0) {
+  if (clonefile(src.c_str(), tmp.c_str(), CLONE_NOFOLLOW) == 0) {
+    return adopt_file(tmp, ext, progress);
+  }
+  if (!progress) {
     fs::copy_file(src, tmp, ec);
     if (ec) {
       return make_error(Code::Io, std::format("copy {}: {}",
                                               src.string(), ec.message()));
     }
+    return adopt_file(tmp, ext);
   }
-  return adopt_file(tmp, ext);
+  // Copied a piece at a time, told: the copy the first half, the hash
+  // the second.
+  const auto size = static_cast<std::uint64_t>(fs::file_size(src, ec));
+  {
+    std::ifstream in(src, std::ios::binary);
+    std::ofstream out(tmp, std::ios::binary);
+    if (!in || !out) {
+      fs::remove(tmp, ec);
+      return make_error(Code::Io, std::format("copy {}", src.string()));
+    }
+    std::vector<char> buf(std::size_t{4} << 20);
+    std::uint64_t done = 0;
+    while (in) {
+      in.read(buf.data(), static_cast<std::streamsize>(buf.size()));
+      const auto n = in.gcount();
+      if (n <= 0) {
+        break;
+      }
+      out.write(buf.data(), n);
+      if (!out) {
+        break;
+      }
+      done += static_cast<std::uint64_t>(n);
+      progress(done, 2 * std::max(size, done));
+    }
+    if (!out || in.bad()) {
+      out.close();
+      fs::remove(tmp, ec);
+      return make_error(Code::Io, std::format("copy {}", src.string()));
+    }
+  }
+  return adopt_file(tmp, ext,
+                    [&](std::uint64_t d, std::uint64_t t) {
+                      progress(t + d, 2 * t);
+                    });
 }
 
 Status

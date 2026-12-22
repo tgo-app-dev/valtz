@@ -141,6 +141,8 @@ extension AppModel {
         case "separate": String(localized: "Separate Vocals and Accompaniment")
         case "separate-lead": String(localized: "Separate Lead and Backing Vocals")
         case "beats": String(localized: "Detect Beats")
+        case "shots": String(localized: "Detect Shots")
+        case "plan.from-video": String(localized: "Write Plan from Video")
         case "beats.attach": String(localized: "Attach Beats")
         case "bookmarks.attach": String(localized: "Attach Bookmarks")
         case "upscale": String(localized: "Render Upscaled")
@@ -148,6 +150,20 @@ extension AppModel {
         case "depth": String(localized: "Extract Depth")
         case "pose": String(localized: "Extract Pose")
         case "edges": String(localized: "Extract Edges")
+        case "clay": String(localized: "Extract Clay")
+        case "mesh": String(localized: "Make a Textured Mesh")
+        case "gaussians": String(localized: "Make 3-D Gaussians")
+        case "scene.new": String(localized: "New 3D Scene")
+        case "scene.add": String(localized: "Insert Object")
+        case "scene.remove": String(localized: "Delete Object")
+        case "scene.duplicate": String(localized: "Duplicate Object")
+        case "scene.place": String(localized: "Move Object")
+        case "scene.set": String(localized: "Change Object")
+        case "scene.key": String(localized: "Add Key")
+        case "scene.unkey": String(localized: "Remove Key")
+        case "scene.camera": String(localized: "Set Active Camera")
+        case "scene.length": String(localized: "Scene Length")
+        case "scene.background": String(localized: "Scene Background")
         case "layer.group": String(localized: "Group Layers")
         case "layer.ungroup": String(localized: "Ungroup Layers")
         case "layer.folder-rename": String(localized: "Rename Layer Folder")
@@ -363,6 +379,8 @@ extension AppModel {
     /// or clip -- and one of markups alone has none: its export was greyed
     /// (2026-10-15), though the core draws it as any other.
     var canExportStage: Bool {
+        // A 3-D composition: GLB or PLY (DESIGN §6c).
+        if sceneOnStage { return true }
         guard let a = currentAsset else { return false }
         return a.url != nil || a.isComposition
     }

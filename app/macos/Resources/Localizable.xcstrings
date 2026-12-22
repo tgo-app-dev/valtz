@@ -173,6 +173,16 @@
         }
       }
     },
+    "%@ is heard" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "正在播放 %@ 的声音"
+          }
+        }
+      }
+    },
     "%@ MB/s" : {
       "localizations" : {
         "zh-Hans" : {
@@ -957,6 +967,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "%@ 运行前需要以下各项："
+          }
+        }
+      }
+    },
+    "%@ objects" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "%@ 个对象"
           }
         }
       }
@@ -2868,6 +2888,26 @@
         }
       }
     },
+    "3-D Gaussians" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "3D 高斯"
+          }
+        }
+      }
+    },
+    "3-D Scene" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "3D 场景"
+          }
+        }
+      }
+    },
     "3-step streaming method; its cache on disk" : {
       "localizations" : {
         "zh-Hans" : {
@@ -3130,12 +3170,52 @@
         }
       }
     },
+    "%@ starts it: the last steps of its own grid" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "%@ 决定起点：从它自己网格的最后几步开始"
+          }
+        }
+      }
+    },
     "A %@-bit copy beside the original: choose which one runs, and which one to keep" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "%@ 位副本与原模型并存：选择使用哪一个，以及保留哪一个"
+          }
+        }
+      }
+    },
+    "A 3-D scene: a three.js program's scene taken as a 3-D composition the viewport draws, not pictures" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "3D 场景：将 three.js 程序的场景作为 3D 合成，由视口绘制，而不是图片"
+          }
+        }
+      }
+    },
+    "A Dancer and Their Reflection" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "舞者与镜中倒影"
+          }
+        }
+      }
+    },
+    "A dancer and their reflection in a mirror read as one: the one facing the camera kept, the other filling in what it missed and steadying it" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "把舞者和镜中倒影当作同一人来读：保留面向镜头的那一个，另一个补上它漏读的关键点并让它更稳"
           }
         }
       }
@@ -3672,6 +3752,26 @@
         }
       }
     },
+    "A multi-shot plan laid on this clip's shots and their camera, what is said and heard in it, and what each shot shows -- each read as a task of its own -- opened in the planner" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "按此片段的镜头及其运镜、其中的对白与声音、每个镜头所呈现的内容（各自作为一项任务读取）写成多镜头规划，并在规划器中打开"
+          }
+        }
+      }
+    },
+    "A multi-shot plan written from this clip — its shots and camera, what is said and heard, what each shot shows — into the Scratch Tray, opened in the planner" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "根据此片段写出多镜头规划——镜头与运镜、对白与声音、每个镜头呈现的内容——放入暂存托盘，并在规划器中打开"
+          }
+        }
+      }
+    },
     "A new action before this one, what follows moved later (a click: a second long)" : {
       "localizations" : {
         "zh-Hans" : {
@@ -3752,6 +3852,16 @@
         }
       }
     },
+    "A new subtitle before this one, what follows moved later (a click: a second long)" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "在此之前插入一条新字幕，其后的内容后移（单击：一秒长）"
+          }
+        }
+      }
+    },
     "A new, blank asset: a composition (a timeline), a still composition, or audio to record into" : {
       "localizations" : {
         "zh-Hans" : {
@@ -3798,6 +3908,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "用相机拍摄的照片或视频：提示词的回形针 › 拍摄照片或视频…。"
+          }
+        }
+      }
+    },
+    "A picture as any other" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "与其他图片一样"
           }
         }
       }
@@ -3914,6 +4034,16 @@
         }
       }
     },
+    "A share of the clip's, or its short side in pixels" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "原尺寸的比例，或短边的像素数"
+          }
+        }
+      }
+    },
     "A shorter clip" : {
       "localizations" : {
         "zh-Hans" : {
@@ -4015,6 +4145,16 @@
         }
       }
     },
+    "A three.js program's scene is taken as a 3-D composition of Valtz's own -- meshes, cameras, lights and their motion -- and drawn by the viewport, not as pictures. Programs run in a sandboxed page with no network and no files." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "three.js 程序的场景被转为 Valtz 自己的 3D 合成——网格、相机、灯光及其运动——由视口绘制，而不是图片。程序在沙盒页面中运行，无法访问网络和文件。"
+          }
+        }
+      }
+    },
     "A to Z" : {
       "localizations" : {
         "zh-Hans" : {
@@ -4102,6 +4242,403 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "环境音"
+          }
+        }
+      }
+    },
+    "Choose which one is heard" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "选择要听哪一个"
+          }
+        }
+      }
+    },
+    "core.clay_needs_engine" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This engine draws no clay model: update Valtz for a newer one."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "这个引擎不能绘制黏土模型：请更新 Valtz。"
+          }
+        }
+      }
+    },
+    "core.mirror_needs_twins" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "{model}'s keypoints have no mirror twins Valtz holds: a mirror's two readouts are read as one with RTMW or Sapiens 2."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "{model} 的关键点没有 Valtz 已知的镜像对应表：要把镜子里的两个读数合为一个，请用 RTMW 或 Sapiens 2。"
+          }
+        }
+      }
+    },
+    "core.no_normal_model" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No surface-normal model is here for people's clay: get Sapiens 2 Normal in Settings › Capabilities › Surface Normals, or make the scene's clay from its depth alone."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "这里没有用于人物黏土模型的表面法线模型：请在“设置 › 功能 › 表面法线”中下载 Sapiens 2 Normal，或只用深度为整个画面做黏土模型。"
+          }
+        }
+      }
+    },
+    "core.picture_only_model" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "{model} makes one picture's 3-D cloud; {name} is a clip: use Depth Anything 3 Giant or NoPo4D for a clip."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "{model} 只为一张图片生成 3D 点云；{name} 是片段：片段请用 Depth Anything 3 Giant 或 NoPo4D。"
+          }
+        }
+      }
+    },
+    "Depth Anything 3 for one picture: its depth — in metres by Metric — placed through the photo's own lens (its EXIF, else a standard one), each pixel in the photo's own colour, the sky left out. Seconds on an M5." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Depth Anything 3 单图模型：图片的深度（Metric 以米为单位）按照片自己的镜头（EXIF，没有则用标准镜头）展开，每个像素保留照片本身的颜色，去掉天空。在 M5 上只需几秒。"
+          }
+        }
+      }
+    },
+    "Depth Anything 3: the scene a picture shows — or a clip walks round — rebuilt in 3-D from its depth, read whole (nothing cut out): each pixel in the photo's own colour, or the model's own Gaussians. It opens as the photo was taken. Seconds on an M5." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Depth Anything 3：根据深度将图片所示的场景——或片段环绕拍摄的场景——重建为 3D，整体读取（不抠图）：每个像素保留照片本身的颜色，或使用模型自己的高斯。打开时视角与拍摄时一致。在 M5 上只需几秒。"
+          }
+        }
+      }
+    },
+    "Depth Kept" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "保留深度"
+          }
+        }
+      }
+    },
+    "Depth Model" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "深度模型"
+          }
+        }
+      }
+    },
+    "Depth Pro 2: one picture's depth in metres, sharp at hair and leaves, placed through the photo's own lens (its EXIF, else its focal-length estimator, else a standard lens), each pixel in the photo's own colour. Seconds on an M5." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Depth Pro 2：一张图片以米为单位的深度，发丝和树叶边缘清晰，按照片自己的镜头展开（EXIF，没有则用其焦距估计器，再没有则用标准镜头），每个像素保留照片本身的颜色。在 M5 上只需几秒。"
+          }
+        }
+      }
+    },
+    "Download NoPo4D — a clip made moving — or Depth Anything 3 Giant — the scene it walks round — in Settings › Capabilities › To 3D." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "请在“设置 › 功能 › 转为 3D”中下载 NoPo4D（把片段做成运动的高斯）或 Depth Anything 3 Giant（重建片段环绕的场景）。"
+          }
+        }
+      }
+    },
+    "Extract Clay" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "提取黏土模型"
+          }
+        }
+      }
+    },
+    "From the Photo" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "取自照片"
+          }
+        }
+      }
+    },
+    "From the Photo: the focal length its camera recorded (its EXIF), so the depth is laid out through the lens that took it; a standard lens, 55° across, where it recorded none. Standard Lens: always 55° across" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "取自照片：使用相机记录的焦距（EXIF），按拍摄所用的镜头展开深度；没有记录时使用水平视角 55° 的标准镜头。标准镜头：始终为 55°"
+          }
+        }
+      }
+    },
+    "From the Photo: the focal length its camera recorded (its EXIF), so the depth is laid out through the lens that took it; the model's guess where it recorded none. Model's Guess: always the model's" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "取自照片：使用相机记录的焦距（EXIF），按拍摄所用的镜头展开深度；没有记录时使用模型估计。模型估计：始终使用模型的估计"
+          }
+        }
+      }
+    },
+    "Front" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "正面"
+          }
+        }
+      }
+    },
+    "Grey clay under one light: people from Sapiens 2's normals, where Vision finds them; the rest from a depth model's depth." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "单一光源下的灰色黏土：人物来自 Sapiens 2 的法线（由 Vision 找到人物的位置），其余来自深度模型的深度。"
+          }
+        }
+      }
+    },
+    "guide.clay" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Clay"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "黏土"
+          }
+        }
+      }
+    },
+    "Hear" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "收听"
+          }
+        }
+      }
+    },
+    "Hear %@" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "收听 %@"
+          }
+        }
+      }
+    },
+    "How many of the clip's frames, spread over it, its moving Gaussians are made from" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "从片段中均匀选取多少帧来生成运动的高斯"
+          }
+        }
+      }
+    },
+    "How much of each view the model is least sure of is left out — its blurred edges and the gaps between objects. Depth Anything 3's own exporter drops 40%" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "每个视角中模型最不确定的部分舍弃多少——模糊的边缘和物体之间的空隙。Depth Anything 3 自带的导出工具舍弃 40%"
+          }
+        }
+      }
+    },
+    "How much of each view's depth is kept, nearest first: less leaves out the far, stretched end" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "每个视角保留多少深度，由近及远：保留越少，越能去掉远处被拉伸的部分"
+          }
+        }
+      }
+    },
+    "It as a 2-D clay model, grey under one light: people from Sapiens 2's normals, the rest from a depth model" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "把它做成二维黏土模型，单一光源下的灰色：人物来自 Sapiens 2 的法线，其余来自深度模型"
+          }
+        }
+      }
+    },
+    "Its three.js scene taken as a 3-D composition of Valtz's own -- meshes, cameras, lights and their motion -- the viewport drawing it natively." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "其 three.js 场景被转为 Valtz 自己的 3D 合成——网格、相机、灯光及其运动——由视口原生绘制。"
+          }
+        }
+      }
+    },
+    "Least Sure Dropped" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "舍弃最不确定"
+          }
+        }
+      }
+    },
+    "Makes" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "生成"
+          }
+        }
+      }
+    },
+    "Making a clay model of %@: it goes to Assets." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Making a clay model of %@: it goes to Assets."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "正在为 %@ 制作黏土模型：完成后放入素材。"
+          }
+        }
+      }
+    },
+    "Mirror" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "镜子"
+          }
+        }
+      }
+    },
+    "Model Gaussians" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "模型高斯"
+          }
+        }
+      }
+    },
+    "Model's Guess" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "模型估计"
+          }
+        }
+      }
+    },
+    "Moving" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "运动"
+          }
+        }
+      }
+    },
+    "Mute All" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "全部静音"
+          }
+        }
+      }
+    },
+    "No clip or sound heard" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "不播放任何视频或声音的声音"
+          }
+        }
+      }
+    },
+    "No model here: download Sapiens 2 Normal (people) in Settings › Capabilities › Surface Normals, or Depth Pro 2 (the scene) in Depth Estimation." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "这里没有模型：请在“设置 › 功能 › 表面法线”中下载 Sapiens 2 Normal（人物），或在“深度估计”中下载 Depth Pro 2（场景）。"
+          }
+        }
+      }
+    },
+    "NoPo4D: the clip rebuilt as MOVING 3-D Gaussians — each with its own moment, how long it lasts and how it moves — kept moving and played over the clip's length in a 3-D scene; an export bakes a PLY a frame. Seconds on an M5." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "NoPo4D：把片段重建为运动的 3D 高斯——每个高斯有自己的时刻、持续时长和运动方式——在 3D 场景中保持运动，按片段时长播放；导出时每帧烘焙为一个 PLY。在 M5 上只需数秒。"
           }
         }
       }
@@ -4754,6 +5291,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "添加水平参考线"
+          }
+        }
+      }
+    },
+    "Add Key" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "添加关键帧"
           }
         }
       }
@@ -5644,6 +6191,16 @@
         }
       }
     },
+    "Always on" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "始终开启"
+          }
+        }
+      }
+    },
     "An agent" : {
       "localizations" : {
         "zh-Hans" : {
@@ -5670,6 +6227,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "一个已被移除的素材"
+          }
+        }
+      }
+    },
+    "An empty scene: insert objects from the 3-D toolbar, or drag meshes and Gaussians in." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "空场景：从 3D 工具栏插入对象，或将网格和高斯拖入。"
           }
         }
       }
@@ -6031,6 +6598,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "与你上次使用 Valtz 时的外观相同：灯泡最后留下的浅色或深色，否则为它打开时的外观。"
+          }
+        }
+      }
+    },
+    "As Video Summary (%@)" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "同视频摘要（%@）"
           }
         }
       }
@@ -6832,6 +7409,16 @@
         }
       }
     },
+    "Auto (two of the shortest shot)" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "自动（最短镜头取两帧）"
+          }
+        }
+      }
+    },
     "Auto captions" : {
       "localizations" : {
         "zh-Hans" : {
@@ -6889,6 +7476,56 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "自动：已下载 VOSR 2.0 时运行它。RelayVSR 把图片当作只有一帧的片段来修复——正好放大到读入尺寸的四倍，用其 2 倍模型时为两倍——在此选中，或只下载了它时运行。"
+          }
+        }
+      }
+    },
+    "Auto Save" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "自动存储"
+          }
+        }
+      }
+    },
+    "Auto Save is off" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "自动存储已关闭"
+          }
+        }
+      }
+    },
+    "Auto Save: every 5 minutes" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "自动存储：每 5 分钟"
+          }
+        }
+      }
+    },
+    "Auto Save: every minute" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "自动存储：每分钟"
+          }
+        }
+      }
+    },
+    "Auto Save: with every new generation" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "自动存储：每次新生成后"
           }
         }
       }
@@ -7237,6 +7874,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "背景"
+          }
+        }
+      }
+    },
+    "Baked" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "烘焙"
           }
         }
       }
@@ -8095,6 +8742,16 @@
         }
       }
     },
+    "Capsule" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "胶囊体"
+          }
+        }
+      }
+    },
     "Caption" : {
       "localizations" : {
         "zh-Hans" : {
@@ -8344,6 +9001,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "更改位置…"
+          }
+        }
+      }
+    },
+    "Change Object" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "更改对象"
           }
         }
       }
@@ -8825,6 +9492,37 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "Claude Code"
+          }
+        }
+      }
+    },
+    "Clay" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "黏土"
+          }
+        }
+      }
+    },
+    "Clean Up" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "清理"
+          }
+        }
+      }
+    },
+    "Clean Up First" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "先清理"
           }
         }
       }
@@ -10099,6 +10797,16 @@
         }
       }
     },
+    "Cone" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "圆锥"
+          }
+        }
+      }
+    },
     "Configuration only · weights about %@" : {
       "localizations" : {
         "zh-Hans" : {
@@ -10682,6 +11390,23 @@
         }
       }
     },
+    "core.moving_needs_clip" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "{model} makes moving 3-D Gaussians from a clip; {name} is a picture."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "{model} 从片段生成运动的 3D 高斯；{name} 是一张图片。"
+          }
+        }
+      }
+    },
     "core.split_two_pass" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -11076,6 +11801,16 @@
         }
       }
     },
+    "Cube" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "立方体"
+          }
+        }
+      }
+    },
     "Current" : {
       "localizations" : {
         "zh-Hans" : {
@@ -11187,6 +11922,26 @@
         }
       }
     },
+    "Cuts, dissolves, fades and the camera's moves, by this Mac" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "切换、叠化、淡入淡出与镜头运动，由本机完成"
+          }
+        }
+      }
+    },
+    "Cylinder" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "圆柱"
+          }
+        }
+      }
+    },
     "DFlash 2 · 4-bit (about %@ more)" : {
       "localizations" : {
         "zh-Hans" : {
@@ -11275,6 +12030,22 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "草稿尺寸"
+          }
+        }
+      }
+    },
+    "Drafted at %@ × %@, then regenerated at %@ × %@. Tune's Two Passes choose the refiner and the draft's size" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Drafted at %1$@ × %2$@, then regenerated at %3$@ × %4$@. Tune's Two Passes choose the refiner and the draft's size"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "先以 %1$@ × %2$@ 生成草稿，再以 %3$@ × %4$@ 重新生成。在“自定义”的“两遍生成”中选择精修模型和草稿尺寸"
           }
         }
       }
@@ -11641,6 +12412,16 @@
         }
       }
     },
+    "Delete (X)" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "删除 (X)"
+          }
+        }
+      }
+    },
     "Delete Drawing" : {
       "localizations" : {
         "zh-Hans" : {
@@ -11667,6 +12448,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "删除"
+          }
+        }
+      }
+    },
+    "Delete Object" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "删除对象"
           }
         }
       }
@@ -11737,6 +12528,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "删除此灯光"
+          }
+        }
+      }
+    },
+    "Delete this subtitle" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "删除这条字幕"
           }
         }
       }
@@ -11964,12 +12765,43 @@
         }
       }
     },
+    "Deselect (⌥A)" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "取消选择 (⌥A)"
+          }
+        }
+      }
+    },
+    "Detail" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "细节"
+          }
+        }
+      }
+    },
     "Detect Beats" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "检测节拍"
+          }
+        }
+      }
+    },
+    "Detect Shots" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "检测镜头"
           }
         }
       }
@@ -12011,6 +12843,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "Dial"
+          }
+        }
+      }
+    },
+    "Dialogue and sounds" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "对白与声音"
           }
         }
       }
@@ -12415,6 +13257,17 @@
         }
       }
     },
+    "Download Depth Anything 3 Giant in Settings › Capabilities › To 3D: it rebuilds the scene a clip walks round." : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "请在“设置 › 功能 › 转为 3D”中下载 Depth Anything 3 Giant：它能重建片段环绕拍摄的场景。"
+          }
+        }
+      }
+    },
     "Download Depth Pro 2 in Settings › Capabilities › Depth Estimation to extract depth" : {
       "localizations" : {
         "zh-Hans" : {
@@ -12481,6 +13334,57 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "下载所选"
+          }
+        }
+      }
+    },
+    "Download TRELLIS.2 in Settings › Capabilities › To 3D to make a mesh" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "在“设置 › 能力 › 转 3D”中下载 TRELLIS.2 以生成网格"
+          }
+        }
+      }
+    },
+    "Download TRELLIS.2 or Pixal3D — with DINOv3, gated: accept Meta's licence on Hugging Face — in Settings › Capabilities › To 3D." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "在“设置 › 能力 › 转 3D”中下载 TRELLIS.2 或 Pixal3D（连同受限的 DINOv3：需在 Hugging Face 上接受 Meta 的许可）。"
+          }
+        }
+      }
+    },
+    "Download TRELLIS.2 — with DINOv3, gated: accept Meta's licence on Hugging Face — in Settings › Capabilities › To 3D." : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "在“设置 › 能力 › 转 3D”中下载 TRELLIS.2（连同受限的 DINOv3：需在 Hugging Face 上接受 Meta 的许可）。"
+          }
+        }
+      }
+    },
+    "Download TripoSplat in Settings › Capabilities › To 3D to make 3-D Gaussians" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "在“设置 › 能力 › 转 3D”中下载 TripoSplat 以生成 3D 高斯"
+          }
+        }
+      }
+    },
+    "Download TripoSplat in Settings › Capabilities › To 3D." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "在“设置 › 能力 › 转 3D”中下载 TripoSplat。"
           }
         }
       }
@@ -12703,6 +13607,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "草稿"
+          }
+        }
+      }
+    },
+    "Draft (512)" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "草稿 (512)"
           }
         }
       }
@@ -13029,6 +13943,16 @@
         }
       }
     },
+    "Drag to turn the view; click an axis to look along it" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "拖动以旋转视图；点按轴以沿该轴观看"
+          }
+        }
+      }
+    },
     "Draw With a Program" : {
       "localizations" : {
         "zh-Hans" : {
@@ -13319,12 +14243,32 @@
         }
       }
     },
+    "Duplicate (⌘D)" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "复制 (⌘D)"
+          }
+        }
+      }
+    },
     "Duplicate Layer" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "复制图层"
+          }
+        }
+      }
+    },
+    "Duplicate Object" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "复制对象"
           }
         }
       }
@@ -13473,6 +14417,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "优化后提示词的语言"
+          }
+        }
+      }
+    },
+    "Enhancing…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "正在优化…"
           }
         }
       }
@@ -13649,6 +14603,16 @@
         }
       }
     },
+    "Each person found, followed and told apart across the clip, their clearest face their picture" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "找出每个人物，在整段片中跟踪并区分，以其最清晰的面部作为参考图"
+          }
+        }
+      }
+    },
     "Each picture also encoded flipped left to right" : {
       "localizations" : {
         "zh-Hans" : {
@@ -13685,6 +14649,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "每个没有描述的新样本都会由智能体的模型自动写描述；你输入的描述不会被替换"
+          }
+        }
+      }
+    },
+    "Each shot described to be filmed again, and its light" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "描述每个镜头以便重拍，并写出其光线"
           }
         }
       }
@@ -13868,6 +14842,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "在“%@”面板中编辑"
+          }
+        }
+      }
+    },
+    "Edit the 3-D scene: select, insert, move, rotate, scale" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "编辑 3D 场景：选择、插入、移动、旋转、缩放"
           }
         }
       }
@@ -14519,12 +15503,52 @@
         }
       }
     },
+    "Every 2 frames" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "每 2 帧"
+          }
+        }
+      }
+    },
     "Every 3×3 convolution: faster, less exact" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "全部 3×3 卷积：更快，略欠精确"
+          }
+        }
+      }
+    },
+    "Every 4 frames" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "每 4 帧"
+          }
+        }
+      }
+    },
+    "Every 5 Minutes" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "每 5 分钟"
+          }
+        }
+      }
+    },
+    "Every 8 frames" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "每 8 帧"
           }
         }
       }
@@ -14585,6 +15609,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "所有成员共享舰队的密钥（至少 8 个字符），成员之间的每个连接都靠它建立。Valtz 只保存由它生成的密钥，从不保存密钥本身。"
+          }
+        }
+      }
+    },
+    "Every Minute" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "每分钟"
           }
         }
       }
@@ -15333,12 +16367,32 @@
         }
       }
     },
+    "Finding shots" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "正在查找镜头"
+          }
+        }
+      }
+    },
     "Finding the beats of %@: they go to Assets, attached to it." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "正在检测 %@ 的节拍：结果放入素材，并附加到它。"
+          }
+        }
+      }
+    },
+    "Finding the shots of %@: they go to Assets, attached to it as bookmarks." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "正在查找 %@ 的镜头：结果放入素材，并作为书签附加到它上面。"
           }
         }
       }
@@ -16199,6 +17253,16 @@
         }
       }
     },
+    "Frame Everything (Home)" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "框显全部 (Home)"
+          }
+        }
+      }
+    },
     "Frame Interpolation" : {
       "localizations" : {
         "zh-Hans" : {
@@ -16401,6 +17465,16 @@
         }
       }
     },
+    "From Assets" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "来自素材"
+          }
+        }
+      }
+    },
     "From ComfyUI (%@): %@. Its configs and tokenizer are laid in Valtz's models folder." : {
       "localizations" : {
         "en" : {
@@ -16593,6 +17667,16 @@
         }
       }
     },
+    "Full (1024)" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "完整 (1024)"
+          }
+        }
+      }
+    },
     "Full Streaming" : {
       "localizations" : {
         "zh-Hans" : {
@@ -16609,6 +17693,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "完整参考"
+          }
+        }
+      }
+    },
+    "GLB keeps meshes, primitives, cameras, lights and animation; PLY keeps the Gaussians. Type the extension to choose." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "GLB 保留网格、基本体、相机、灯光和动画；PLY 保留高斯。输入扩展名以选择。"
           }
         }
       }
@@ -16741,6 +17835,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "需授权：请在“设置 › 能力”中下载"
+          }
+        }
+      }
+    },
+    "Gaussians" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "高斯数"
           }
         }
       }
@@ -17314,12 +18419,32 @@
         }
       }
     },
+    "Grab View" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "截取视图"
+          }
+        }
+      }
+    },
     "Grab a Frame" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "截取一帧"
+          }
+        }
+      }
+    },
+    "Grab the view as a picture, without the view's controls" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "将视图截取为图片，不含视图控件"
           }
         }
       }
@@ -17340,6 +18465,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "已抓取到素材中"
+          }
+        }
+      }
+    },
+    "Grabbed the view into Assets" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "已将视图截取到素材"
           }
         }
       }
@@ -17495,6 +18630,7 @@
       }
     },
     "Guide" : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -17999,16 +19135,6 @@
         }
       }
     },
-    "High resolution pass" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "needs_review",
-            "value" : "高分辨率阶段"
-          }
-        }
-      }
-    },
     "High-Res Pass With" : {
       "localizations" : {
         "zh-Hans" : {
@@ -18045,6 +19171,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "越高保留的块越少；填列表则逐步设定"
+          }
+        }
+      }
+    },
+    "Highest" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "最高"
           }
         }
       }
@@ -18409,6 +19545,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "静态图在时间线上显示的时长"
+          }
+        }
+      }
+    },
+    "How many of the clip's frames, spread over it, the scene is rebuilt from" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "从片段中均匀取多少帧来重建场景"
           }
         }
       }
@@ -18804,6 +19950,16 @@
         }
       }
     },
+    "Importing %@ · %@%%" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "正在导入 %1$@ · %2$@%%"
+          }
+        }
+      }
+    },
     "In ComfyUI's Models…" : {
       "localizations" : {
         "zh-Hans" : {
@@ -19095,6 +20251,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "插入提及"
+          }
+        }
+      }
+    },
+    "Insert Object" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "插入对象"
           }
         }
       }
@@ -19567,6 +20733,16 @@
         }
       }
     },
+    "Its short side, in pixels" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "短边的像素数"
+          }
+        }
+      }
+    },
     "Its VAE-decoded adapter: the clip decoded as usual" : {
       "localizations" : {
         "zh-Hans" : {
@@ -19806,6 +20982,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "它在参考行同类媒体中的编号"
+          }
+        }
+      }
+    },
+    "Its object cut out and made a cloud of 3-D Gaussians by TripoSplat, into an asset a 3-D scene can hold" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "抠出其中的物体，由 TripoSplat 生成 3D 高斯点云，成为 3D 场景可容纳的素材"
+          }
+        }
+      }
+    },
+    "Its object cut out and made a textured 3-D mesh by TRELLIS.2, into a mesh asset a 3-D scene can hold" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "抠出其中的物体，由 TRELLIS.2 生成带纹理的 3D 网格，成为 3D 场景可容纳的网格素材"
           }
         }
       }
@@ -20757,6 +21953,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "上次播放"
+          }
+        }
+      }
+    },
+    "last saved at %@" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "上次存储于 %@"
           }
         }
       }
@@ -22249,6 +23455,16 @@
         }
       }
     },
+    "Make 3-D Gaussians" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "生成 3D 高斯"
+          }
+        }
+      }
+    },
     "Make Inpaint Mask" : {
       "localizations" : {
         "zh-Hans" : {
@@ -22349,6 +23565,16 @@
         }
       }
     },
+    "Make a Textured Mesh" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "生成带纹理网格"
+          }
+        }
+      }
+    },
     "Make a flat copy of what the layer shows -- one picture or clip, as it is drawn -- and show it in its place; then Render Upscaled" : {
       "localizations" : {
         "zh-Hans" : {
@@ -22395,6 +23621,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "制作重绘遮罩"
+          }
+        }
+      }
+    },
+    "Make it 3-D — a picture's object as a textured mesh or a cloud of 3-D Gaussians, or the scene a picture or a clip shows — into the Scratch Tray" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "转为 3D——将图片中的物体转为带纹理的网格或 3D 高斯点云，或重建图片或片段所示的场景——放入草稿托盘"
           }
         }
       }
@@ -22460,6 +23696,27 @@
         }
       }
     },
+    "Make the picture's object 3-D: a textured mesh or a cloud of 3-D Gaussians, its background removed first" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "将图片中的物体转为 3D：带纹理网格或 3D 高斯点云，先去除其背景"
+          }
+        }
+      }
+    },
+    "Make the picture's object 3-D: a textured mesh or a cloud of 3-D Gaussians, its background removed first, into the Scratch Tray" : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "将图片中的物体转为 3D：带纹理网格或 3D 高斯点云，先去除其背景，放入草稿托盘"
+          }
+        }
+      }
+    },
     "Make the project this composition, set up as shown" : {
       "localizations" : {
         "zh-Hans" : {
@@ -22517,6 +23774,26 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "每一帧都正好放大到读入尺寸的四倍：一个单步 5B 模型每隔几帧写一个关键帧，一个小解码器参照前后的关键帧生成每一帧。其 8.4 GB 权重在整个片段期间保持加载，另有一块随读入帧尺寸增长的工作内存。在上方选为图片的放大器时，它也把图片当作只有一帧的片段来修复。下载了 RelayVSR 2x 后，其“模型倍数”可在图层放大 2 倍以内时运行 2 倍模型。"
+          }
+        }
+      }
+    },
+    "Making %@ 3-D Gaussians: they go to Assets." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "正在将 %@ 生成 3D 高斯：将放入素材。"
+          }
+        }
+      }
+    },
+    "Making %@ a textured mesh: it goes to Assets." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "正在将 %@ 生成带纹理网格：将放入素材。"
           }
         }
       }
@@ -22985,6 +24262,16 @@
         }
       }
     },
+    "Mesh" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "网格"
+          }
+        }
+      }
+    },
     "Metadata:" : {
       "localizations" : {
         "zh-Hans" : {
@@ -23437,6 +24724,16 @@
         }
       }
     },
+    "Move Object" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "移动对象"
+          }
+        }
+      }
+    },
     "Move Texts and Shapes" : {
       "localizations" : {
         "zh-Hans" : {
@@ -23525,6 +24822,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "上移所选图层"
+          }
+        }
+      }
+    },
+    "Move the view: drag" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "移动视图：拖动"
           }
         }
       }
@@ -23629,6 +24936,16 @@
         }
       }
     },
+    "Multi-shot plan" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "多镜头规划"
+          }
+        }
+      }
+    },
     "Multi-spot" : {
       "localizations" : {
         "zh-Hans" : {
@@ -23675,6 +24992,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "音乐生成"
+          }
+        }
+      }
+    },
+    "Music tempo" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "音乐速度"
           }
         }
       }
@@ -24002,6 +25329,16 @@
         }
       }
     },
+    "No larger than its draft: made in one pass" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "不比草稿大：一遍生成"
+          }
+        }
+      }
+    },
     "Not a schedule: no sigma is above 1" : {
       "localizations" : {
         "zh-Hans" : {
@@ -24028,6 +25365,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "不适用于续接的视频"
+          }
+        }
+      }
+    },
+    "Not with HyperFlow H3 Flash: its DiT is not the one it was trained on" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "不能与 HyperFlow H3 Flash 同用：它的 DiT 不是精修模型训练时所用的"
           }
         }
       }
@@ -24162,6 +25509,27 @@
         }
       }
     },
+    "Needs %@" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "需要 %@"
+          }
+        }
+      }
+    },
+    "Needs Qwen-Image 2.1 or its Turbo. Without it the object is lifted off its background as it is." : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "需要 Qwen-Image 2.1 或其 Turbo。没有它时，物体按原样从背景中抠出。"
+          }
+        }
+      }
+    },
     "Needs a DiT: choose one in Custom" : {
       "localizations" : {
         "zh-Hans" : {
@@ -24233,6 +25601,16 @@
         }
       }
     },
+    "Neither: block top-k on plain means, the baseline" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "两者都不用：按普通块均值取 top-k，即基线"
+          }
+        }
+      }
+    },
     "Neural Engine" : {
       "localizations" : {
         "zh-Hans" : {
@@ -24259,6 +25637,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "新"
+          }
+        }
+      }
+    },
+    "New 3D Scene" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "新建 3D 场景"
           }
         }
       }
@@ -24732,6 +26120,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "还没有素材"
+          }
+        }
+      }
+    },
+    "No camera in the scene" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "场景中没有相机"
           }
         }
       }
@@ -25977,6 +27375,16 @@
         }
       }
     },
+    "NVIDIA's refiner, three steps on FL2VA" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "NVIDIA 的精修模型，在 FL2VA 上运行三步"
+          }
+        }
+      }
+    },
     "Of the clip's width and height" : {
       "localizations" : {
         "zh-Hans" : {
@@ -26477,6 +27885,16 @@
         }
       }
     },
+    "One Pose" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "单一姿态"
+          }
+        }
+      }
+    },
     "One row fewer" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -26555,6 +27973,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "仅在第 %@ 页"
+          }
+        }
+      }
+    },
+    "Opaque" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "不透明"
           }
         }
       }
@@ -26810,6 +28238,7 @@
       }
     },
     "OpenPose" : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -26845,6 +28274,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "优化器"
+          }
+        }
+      }
+    },
+    "Optional: %@" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "可选：%@"
           }
         }
       }
@@ -26935,6 +28374,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "原始文件（%@）"
+          }
+        }
+      }
+    },
+    "Orthographic: click for perspective" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "正交：点按切换为透视"
           }
         }
       }
@@ -27061,7 +28510,6 @@
       }
     },
     "Output" : {
-      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -27077,6 +28525,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "使用 RDMA"
+          }
+        }
+      }
+    },
+    "Own" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "原尺寸"
           }
         }
       }
@@ -27107,6 +28565,66 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "PDF（保留矢量）"
+          }
+        }
+      }
+    },
+    "People" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "人物"
+          }
+        }
+      }
+    },
+    "People need Sapiens 2 Normal: download it in Settings › Capabilities › Surface Normals." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "人物需要 Sapiens 2 Normal：请在“设置 › 功能 › 表面法线”中下载。"
+          }
+        }
+      }
+    },
+    "People: drawn from Sapiens 2's normals where Vision finds a person, the rest black. Scene: everything from a depth model's depth. Both: people from their normals over the scene from its depth" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "人物：在 Vision 找到人物的地方用 Sapiens 2 的法线绘制，其余为黑色。场景：全部来自深度模型的深度。两者：人物用法线，叠在用深度绘制的场景之上"
+          }
+        }
+      }
+    },
+    "Photo" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "照片"
+          }
+        }
+      }
+    },
+    "Photo: each pixel placed at its depth in the picture's own colour. Model Gaussians: the model's own 3-D Gaussians." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "照片：每个像素按其深度放置，保留图片本身的颜色。模型高斯：模型自己生成的 3D 高斯。"
+          }
+        }
+      }
+    },
+    "Picture or Clip" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "图片或片段"
           }
         }
       }
@@ -27299,6 +28817,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "部分按引擎加载模型的方式读取，部分作为普通文件读取"
+          }
+        }
+      }
+    },
+    "Parts" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "部位"
           }
         }
       }
@@ -27540,6 +29068,16 @@
         }
       }
     },
+    "Perspective: click for orthographic" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "透视：点按切换为正交"
+          }
+        }
+      }
+    },
     "Pick a seed" : {
       "localizations" : {
         "zh-Hans" : {
@@ -27600,12 +29138,32 @@
         }
       }
     },
+    "Picture to 3-D Gaussians" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "图片转 3D 高斯"
+          }
+        }
+      }
+    },
     "Picture to Edit" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "设为要编辑的图片"
+          }
+        }
+      }
+    },
+    "Picture to mesh" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "图片转网格"
           }
         }
       }
@@ -27801,6 +29359,16 @@
         }
       }
     },
+    "Pixal3D: TRELLIS.2's cascade reading the picture where each voxel projects -- closer to the picture -- triangles with base colour and metal / roughness textures, a GLB." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Pixal3D：TRELLIS.2 的级联在每个体素投影处读取图片——更贴近原图——生成带基础色与金属度 / 粗糙度纹理的三角网格，存为 GLB。"
+          }
+        }
+      }
+    },
     "Pixel" : {
       "localizations" : {
         "zh-Hans" : {
@@ -27928,6 +29496,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "占位符"
+          }
+        }
+      }
+    },
+    "Plan Writing" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "计划撰写"
           }
         }
       }
@@ -28119,6 +29697,36 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "只播放一次"
+          }
+        }
+      }
+    },
+    "Play the clip this plan was written from in the made takes' place, at the same times" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "在已生成片段的位置播放撰写此方案所依据的原片，时间一致"
+          }
+        }
+      }
+    },
+    "Play the scene again and again" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "循环播放场景"
+          }
+        }
+      }
+    },
+    "Play the scene once" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "场景只播放一次"
           }
         }
       }
@@ -29201,6 +30809,27 @@
         }
       }
     },
+    "Qwen-Image 2.1 keeps the object alone on a transparent background — whole, nothing in front of it — before it is made 3-D. Else its background is lifted off as it is." : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "在转为 3D 之前，由 Qwen-Image 2.1 只保留物体本身，置于透明背景上——完整、前方无遮挡。否则按原样抠去其背景。"
+          }
+        }
+      }
+    },
+    "Qwen-Image 2.1 keeps the object alone on a transparent background — whole, nothing in front of it — before it is made 3-D: slower, cleaner" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "在转为 3D 之前，由 Qwen-Image 2.1 只保留物体本身，置于透明背景上——完整、前方无遮挡：较慢，更干净"
+          }
+        }
+      }
+    },
     "R" : {
       "localizations" : {
         "zh-Hans" : {
@@ -29221,12 +30850,62 @@
         }
       }
     },
+    "Ratio" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "比例"
+          }
+        }
+      }
+    },
     "RDMA" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "RDMA"
+          }
+        }
+      }
+    },
+    "Read Mirrored Too" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "同时读取镜像"
+          }
+        }
+      }
+    },
+    "Reading %@: its shots first, then what is said and what each shot shows -- the plan opens as soon as its shots are in, and fills in." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "正在读取 %@：先读镜头，再读对白与每个镜头的内容——镜头一读完计划就会打开，并逐步填充。"
+          }
+        }
+      }
+    },
+    "Regenerate 2K" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "2K 重新生成"
+          }
+        }
+      }
+    },
+    "Regenerate 2K in Context" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "上下文 2K 重新生成"
           }
         }
       }
@@ -29460,6 +31139,17 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "工作期间只读：可以随意浏览；更改要等它完成或被停止之后。"
+          }
+        }
+      }
+    },
+    "Reading %@: its shots, what is said, what each shot shows. The plan opens once it is written." : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "正在读取 %@：镜头、对白、每个镜头呈现的内容。规划写好后会打开。"
           }
         }
       }
@@ -30089,6 +31779,16 @@
         }
       }
     },
+    "Remove Key" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "删除关键帧"
+          }
+        }
+      }
+    },
     "Remove Layer" : {
       "localizations" : {
         "zh-Hans" : {
@@ -30576,6 +32276,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "重新渲染“%@”"
+          }
+        }
+      }
+    },
+    "Rendered" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "渲染"
           }
         }
       }
@@ -31072,6 +32782,16 @@
         }
       }
     },
+    "Reweight Only" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "仅重加权"
+          }
+        }
+      }
+    },
     "Rewrite the prompt with the on-device assistant" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -31180,6 +32900,26 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "保留最新的 16,384 行"
+          }
+        }
+      }
+    },
+    "Rows regrouped, each other block its plain mean" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "行重新分组，其余各块取普通均值"
+          }
+        }
+      }
+    },
+    "Rows regrouped, the other blocks reweighted: the release's" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "行重新分组，其余块重加权：官方发布的做法"
           }
         }
       }
@@ -31646,6 +33386,16 @@
         }
       }
     },
+    "Save the 3-D Scene" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "存储 3D 场景"
+          }
+        }
+      }
+    },
     "Save the project first." : {
       "localizations" : {
         "zh-Hans" : {
@@ -31698,6 +33448,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "已存储 %1$@ 个页面，从 %2$@ 起"
+          }
+        }
+      }
+    },
+    "Saved %@: %@ objects GLB cannot carry were left out (Gaussians save as PLY)" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "已存储 %@：%@ 个 GLB 无法承载的对象被略去（高斯请存为 PLY）"
           }
         }
       }
@@ -31778,6 +33538,36 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "缩放以适合画布"
+          }
+        }
+      }
+    },
+    "Scene" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "场景"
+          }
+        }
+      }
+    },
+    "Scene Background" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "场景背景"
+          }
+        }
+      }
+    },
+    "Scene Length" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "场景长度"
           }
         }
       }
@@ -32038,6 +33828,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "第二遍"
+          }
+        }
+      }
+    },
+    "Second pass by" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "第二遍使用"
           }
         }
       }
@@ -32588,6 +34388,16 @@
         }
       }
     },
+    "Set Active Camera" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "设置活动摄像机"
+          }
+        }
+      }
+    },
     "Set Up" : {
       "localizations" : {
         "zh-Hans" : {
@@ -32660,6 +34470,7 @@
       }
     },
     "Set by the plan" : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -32901,6 +34712,16 @@
         }
       }
     },
+    "Share of key blocks kept exact: lower is faster, less exact" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "精确保留的键块比例：越低越快，越不精确"
+          }
+        }
+      }
+    },
     "Shared Capabilities" : {
       "localizations" : {
         "zh-Hans" : {
@@ -32951,6 +34772,16 @@
         }
       }
     },
+    "Short Edge" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "短边"
+          }
+        }
+      }
+    },
     "Shot" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -32978,6 +34809,36 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "镜头"
+          }
+        }
+      }
+    },
+    "Shots and camera" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "镜头与运镜"
+          }
+        }
+      }
+    },
+    "Shots are found by Valtz's own plugin: start the engine to find them" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "镜头由 Valtz 自带的插件查找：请启动引擎"
+          }
+        }
+      }
+    },
+    "Shots found %@" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "镜头已找到 %@"
           }
         }
       }
@@ -33169,6 +35030,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "显示导航"
+          }
+        }
+      }
+    },
+    "Show Shots as Bookmarks" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "将镜头显示为书签"
           }
         }
       }
@@ -33657,6 +35528,26 @@
         }
       }
     },
+    "Signs and titles in the picture, read by this Mac" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "画面中的标牌与标题，由本机识别"
+          }
+        }
+      }
+    },
+    "Simplified Chinese" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "简体中文"
+          }
+        }
+      }
+    },
     "Six, four for speed, eight for quality" : {
       "localizations" : {
         "zh-Hans" : {
@@ -33995,6 +35886,16 @@
         }
       }
     },
+    "Sol's alternative: rows regrouped, a share of blocks exact" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Sol 的替代方案：行重新分组，部分块精确计算"
+          }
+        }
+      }
+    },
     "Solid" : {
       "localizations" : {
         "zh-Hans" : {
@@ -34198,6 +36099,16 @@
         }
       }
     },
+    "Source Clip" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "原片"
+          }
+        }
+      }
+    },
     "Sources" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -34225,6 +36136,46 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "西班牙语"
+          }
+        }
+      }
+    },
+    "Spark mode" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Spark 模式"
+          }
+        }
+      }
+    },
+    "Spark top-k" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Spark top-k"
+          }
+        }
+      }
+    },
+    "Spark-Attn" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Spark-Attn"
+          }
+        }
+      }
+    },
+    "Spark-H3's training-free sparse attention, an alternative to Sol-Attn (one or the other). For each head it regroups the video's queries and keys so that a block holds rows that attend alike, attends a share of the key blocks exactly, and stands in for every other block with one term weighted around the block's mean query. The prompt's and soundtrack's rows stay exact, as do the first fifth of the steps; a forward under 8,192 rows stays dense (a picture under about 8 MP). It takes memory Sol does not: about 1.1 GB at 832 x 480 for 5 s. SageAttention runs on its exact half. Measured by vpipe on a 2K refine of 15 s: its attention about 6x faster than dense at 10%, 8x with SageAttention's QK and P·V. Not split across two Macs yet." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Spark-H3 的免训练稀疏注意力，是 Sol-Attn 的替代方案（二者择一）。它对每个注意力头把视频的查询和键重新分组，使一个块中的行关注方式相近；对一部分键块做精确注意力，其余每个块用一个以该块平均查询为中心加权的项代替。提示词和音轨的行保持精确，前五分之一的步数也保持精确；少于 8,192 行的前向保持稠密（约 8 MP 以下的图片）。它比 Sol 多占内存：832 x 480、5 秒约 1.1 GB。SageAttention 在其精确部分上运行。vpipe 在 15 秒的 2K 精修上测得：10% 时注意力比稠密快约 6 倍，加上 SageAttention 的 QK 和 P·V 约 8 倍。暂不支持在两台 Mac 之间拆分。"
           }
         }
       }
@@ -34325,6 +36276,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "速度"
+          }
+        }
+      }
+    },
+    "Sphere" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "球体"
           }
         }
       }
@@ -34466,6 +36427,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "标准（576 × 320）"
+          }
+        }
+      }
+    },
+    "Standard Lens" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "标准镜头"
           }
         }
       }
@@ -35342,6 +37313,36 @@
         }
       }
     },
+    "Subjects and their pictures" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "主体及其参考图"
+          }
+        }
+      }
+    },
+    "Subtitle %lld" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "字幕 %lld"
+          }
+        }
+      }
+    },
+    "Subtitles" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "字幕"
+          }
+        }
+      }
+    },
     "Suggested prompt" : {
       "localizations" : {
         "zh-Hans" : {
@@ -35544,6 +37545,16 @@
         }
       }
     },
+    "Take the music out first" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "先去除音乐"
+          }
+        }
+      }
+    },
     "Template" : {
       "localizations" : {
         "zh-Hans" : {
@@ -35560,6 +37571,66 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "TFLOPS"
+          }
+        }
+      }
+    },
+    "The language of the plan's subjects and places, actions, camera and lighting. What is said in the clip -- its dialogue, subtitles, words on screen -- stays as said." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "计划中主体与场景、动作、镜头和光线所用的语言。视频里说出和写出的内容——对白、字幕、画面文字——保持原样。"
+          }
+        }
+      }
+    },
+    "The scene needs a depth model: download Depth Pro 2 in Settings › Capabilities › Depth Estimation." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "场景需要深度模型：请在“设置 › 功能 › 深度估计”中下载 Depth Pro 2。"
+          }
+        }
+      }
+    },
+    "This engine draws no clay model: update Valtz for a newer one." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "这个引擎不能绘制黏土模型：请更新 Valtz。"
+          }
+        }
+      }
+    },
+    "TRELLIS.2: the object as triangles with base colour and metal / roughness textures, a GLB. About a minute on an M5 Max at Fast." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "TRELLIS.2：物体生成为三角网格，带基础色与金属度 / 粗糙度纹理，存为 GLB。在 M5 Max 上以“快”约需一分钟。"
+          }
+        }
+      }
+    },
+    "Texture" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "纹理"
+          }
+        }
+      }
+    },
+    "Textured Mesh" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "带纹理网格"
           }
         }
       }
@@ -35584,12 +37655,12 @@
         }
       }
     },
-    "The draft's width and height, as a share of the clip's, from 0.4 to 1. Smaller is quicker, and leaves more for the second pass to draw." : {
+    "The draft held as a reference, on Ref2VA: slower, truer to it" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "needs_review",
-            "value" : "草稿的宽和高占成片的比例，0.4 到 1。越小越快，留给第二遍绘制的也越多。"
+            "value" : "在 Ref2VA 上以草稿为参考：较慢，更忠于草稿"
           }
         }
       }
@@ -35684,6 +37755,16 @@
         }
       }
     },
+    "The refiner's own pass: its three steps, its latent upscaler and its decoder. Out of Custom its Sol, Sage and int8 are Favor's preset's, the rest as Settings › Upscaling sets it." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "精修模型自己的一遍：它的三步、潜空间放大模型和解码器。不用“自定义”时，Sol、Sage 和 int8 取自所选偏好的预设，其余取自“设置”›“放大”。"
+          }
+        }
+      }
+    },
     "The score: instruments, tempo, how it grows or fades" : {
       "localizations" : {
         "zh-Hans" : {
@@ -35714,12 +37795,32 @@
         }
       }
     },
+    "The size the first pass makes: a share of the clip's width and height, or the length of its short side in pixels -- 768, the size MiniMax H3 was trained at, for a clip regenerated at 2K. Smaller is quicker, and leaves more for the second pass to draw." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "第一遍的尺寸：成片宽高的比例，或短边的像素长度。以 2K 重新生成时用 768，即 MiniMax H3 的训练尺寸。越小越快，留给第二遍补画的也越多。"
+          }
+        }
+      }
+    },
     "The sounds of what is seen: footsteps, a door, cloth" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "画面中的声音：脚步声、关门声、衣物摩擦声"
+          }
+        }
+      }
+    },
+    "This Model" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "此模型"
           }
         }
       }
@@ -37550,6 +39651,16 @@
         }
       }
     },
+    "The music's beats, by this Mac" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "音乐的节拍，由本机分析"
+          }
+        }
+      }
+    },
     "The navigation bar is hidden. ☰ in the title bar shows it again (⌃⌘N): Edit, View, Atlas and Settings down the window's left. Click it." : {
       "localizations" : {
         "zh-Hans" : {
@@ -37617,6 +39728,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "下一分段从此分段的潜变量续接：它们会被保留"
+          }
+        }
+      }
+    },
+    "The object lifted off its background by macOS's Vision framework: fast, the picture's own transparency kept where it has one" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "由 macOS 的 Vision 框架将物体从背景中抠出：速度快，图片自带透明度时保留其透明度"
           }
         }
       }
@@ -37727,6 +39848,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "人物检测器的置信度：越低找到的人越多，误检也越多"
+          }
+        }
+      }
+    },
+    "The picture as it is, nothing cut out: best for one already on a clear or plain background" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "按原样使用图片，不抠图：适合已是透明或纯色背景的图片"
           }
         }
       }
@@ -37884,6 +40015,46 @@
         }
       }
     },
+    "The plan is still being written from its clip" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "计划仍在根据片段编写"
+          }
+        }
+      }
+    },
+    "The plan is still being written from its clip: it can be edited once it is done." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "计划仍在根据片段撰写中：完成后即可编辑。"
+          }
+        }
+      }
+    },
+    "The plan is written from the clip's shots." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "已根据片段的镜头写好规划。"
+          }
+        }
+      }
+    },
+    "The plan is written, with less to go on: %@" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "规划已写好，但可依据的信息较少：%@"
+          }
+        }
+      }
+    },
     "The plan was not put together: a segment failed" : {
       "localizations" : {
         "zh-Hans" : {
@@ -37895,6 +40066,7 @@
       }
     },
     "The plan's length: its actions and segments set it" : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -38031,16 +40203,6 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "服务商的（%@）"
-          }
-        }
-      }
-    },
-    "The refine at the size asked, after the draft: Open-H3-Regenerate-2K's three steps, its latent upscaler and its decoder. Out of Custom its Sol, Sage and int8 are Favor's preset's, the rest as Settings › Upscaling sets it." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "needs_review",
-            "value" : "草稿之后按所要求的尺寸进行的精修：Open-H3-Regenerate-2K 的三步、其潜空间放大器和解码器。不在“自定义”时，其 Sol、Sage 和 int8 取“侧重”预设的设置，其余按“设置 › 放大”中的设置运行。"
           }
         }
       }
@@ -38206,6 +40368,16 @@
         }
       }
     },
+    "The sequence's own blocks, the others reweighted" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "沿用序列原有分块，其余块重加权"
+          }
+        }
+      }
+    },
     "The server is not available in this build." : {
       "localizations" : {
         "zh-Hans" : {
@@ -38222,6 +40394,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "设置已存入记忆 %lld。"
+          }
+        }
+      }
+    },
+    "The share of the video's key blocks each query block attends exactly, from 0.01 to 1. 0.1 is the release's setting. The exact half's cost grows with it." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "每个查询块精确关注的视频键块比例，0.01 到 1。0.1 为官方设置。精确部分的开销随之增长。"
           }
         }
       }
@@ -38406,6 +40588,46 @@
         }
       }
     },
+    "The subject alone, its background clear -- a PNG with transparency, an object ready for To 3D" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "仅主体，背景透明——带透明度的 PNG，可直接用于转 3D 的物体"
+          }
+        }
+      }
+    },
+    "The subtitle after" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "下一条字幕"
+          }
+        }
+      }
+    },
+    "The subtitle before" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "上一条字幕"
+          }
+        }
+      }
+    },
+    "The subtitles over the picture, where each shows, read by this Mac" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "画面上的字幕及每条出现的时间，由本机识别"
+          }
+        }
+      }
+    },
     "The system is throttling hard and may suspend work. Let it cool before starting another run." : {
       "localizations" : {
         "zh-Hans" : {
@@ -38516,6 +40738,26 @@
         }
       }
     },
+    "The view could not be drawn." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "无法绘制视图。"
+          }
+        }
+      }
+    },
+    "The voice taken out of the music before the speech is heard, so a line over a score is heard right; the sounds still heard in the whole" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "在识别语音前先把人声从音乐中分离，配乐下的台词也能听清；环境声仍从完整音轨中识别"
+          }
+        }
+      }
+    },
     "The web's and most displays' space: a picture looks the same nearly everywhere." : {
       "localizations" : {
         "zh-Hans" : {
@@ -38602,6 +40844,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "生成它所用的提示词和种子，写入文件的描述和注释。“预览”在“工具” › “显示检查器” › “更多信息”中显示它们。"
+          }
+        }
+      }
+    },
+    "The words shown at the foot of the picture (no model reads them)" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "显示在画面底部的文字（不会交给模型）"
           }
         }
       }
@@ -39298,6 +41550,16 @@
         }
       }
     },
+    "To 3D" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "转 3D"
+          }
+        }
+      }
+    },
     "To Multi-shot Plan: the agent sets up a plan from this prompt -- it needs a model to think with (Settings › Agentic Helper)" : {
       "localizations" : {
         "zh-Hans" : {
@@ -39394,6 +41656,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "转为多镜头规划：助手根据此提示词设置规划——主体、动作、镜头、灯光、声音和分段——采用卡片的尺寸、帧率和时长；在你开始之前不会生成任何内容"
+          }
+        }
+      }
+    },
+    "To name them: %@" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "用于命名：%@"
           }
         }
       }
@@ -39500,6 +41772,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "右上"
+          }
+        }
+      }
+    },
+    "Top-k" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Top-k"
           }
         }
       }
@@ -39774,6 +42056,16 @@
         }
       }
     },
+    "Transparent" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "透明"
+          }
+        }
+      }
+    },
     "Transparent output" : {
       "localizations" : {
         "zh-Hans" : {
@@ -39900,6 +42192,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "修剪：两个标记之间的部分成为新的素材，放入草稿盘并放上舞台"
+          }
+        }
+      }
+    },
+    "TripoSplat: the object as up to 262,144 3-D Gaussians, its unseen sides invented, a PLY. Seconds on an M5." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "TripoSplat：物体生成为最多 262,144 个 3D 高斯，看不见的侧面由模型补全，存为 PLY。在 M5 上只需数秒。"
           }
         }
       }
@@ -40042,6 +42344,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "两遍生成"
+          }
+        }
+      }
+    },
+    "Two passes: a smaller draft, enlarged and then refined at the size -- by the model itself, by NVIDIA's 2K refiners, or by DWD UltraFrame." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "两遍生成：先生成较小的草稿，放大后再按目标尺寸精修——由模型自己、NVIDIA 的 2K 精修模型或 DWD UltraFrame 完成。"
           }
         }
       }
@@ -40375,6 +42687,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "解锁后才能更改，或者复制一份来更改副本。"
+          }
+        }
+      }
+    },
+    "Unlock it to save it by itself." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "解锁后才能自动存储。"
           }
         }
       }
@@ -41152,6 +43474,16 @@
         }
       }
     },
+    "Vertex Colours" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "顶点颜色"
+          }
+        }
+      }
+    },
     "Vertical guide" : {
       "localizations" : {
         "zh-Hans" : {
@@ -41433,6 +43765,16 @@
         }
       }
     },
+    "View through the scene's camera" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "通过场景的相机观看"
+          }
+        }
+      }
+    },
     "View: the stage alone, nothing to change — to look at the work or show it (Tab)" : {
       "localizations" : {
         "zh-Hans" : {
@@ -41449,6 +43791,26 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "正在查看 %@"
+          }
+        }
+      }
+    },
+    "Views" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "视角"
+          }
+        }
+      }
+    },
+    "Vision Framework" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "Vision 框架"
           }
         }
       }
@@ -41795,6 +44157,16 @@
         }
       }
     },
+    "What draws the enlarged draft's detail" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "由谁补画放大后草稿的细节"
+          }
+        }
+      }
+    },
     "What enlarges the draft before the second pass. Latent enlarges its latent: the fastest. Pixel decodes its frames, enlarges each with the upscaler picked, and encodes them back: steadier and closer to the draft, slower." : {
       "localizations" : {
         "zh-Hans" : {
@@ -41811,6 +44183,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "始终能听到的声音：风声、车流声、室内底噪"
+          }
+        }
+      }
+    },
+    "What refines the enlarged draft. This Model: MiniMax H3 itself, with the noise, steps and LoRAs set here -- at any size. Regenerate 2K: NVIDIA's Open-H3-Regenerate-2K, three steps under a LoRA made for this, on FL2VA; what a clip past 768P gets by itself. Regenerate 2K in Context: its IC version on Ref2VA, which holds the draft beside the clip as a reference -- faces, mouths and lettering kept, slower. The refiners make their best from a 768 draft, and draw no sound: the draft's is the clip's." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "由谁精修放大后的草稿。此模型：MiniMax H3 自己，使用此处设置的噪声、步数和 LoRA，任何尺寸均可。2K 重新生成：NVIDIA 的 Open-H3-Regenerate-2K，在 FL2VA 上用专为此训练的 LoRA 运行三步；超过 768P 的视频默认使用它。上下文 2K 重新生成：它在 Ref2VA 上的 IC 版本，以草稿为参考，保留面孔、口型和文字，较慢。精修模型配合 768 的草稿效果最好，且不生成声音：成片使用草稿的声音。"
           }
         }
       }
@@ -41875,6 +44257,16 @@
         }
       }
     },
+    "What each shot shows" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "每个镜头的内容"
+          }
+        }
+      }
+    },
     "What enlarges UltraFrame's draft before it is refined. Latent, the release's way, enlarges its latent: the fastest. A pixel upscaler enlarges its FRAMES instead -- decoded by the adapter's pixel head, restored by the upscaler as Settings › Upscaling has it run, encoded back to a latent by MiniMax H3's VAE -- so the refine starts from a cleaner, sharper clip and keeps the draft's lettering, faces and layout. RelayVSR reads neighbouring frames together; Kandinsky and 4x-UltraSharp restore each frame by itself, the refine evening out what changes from frame to frame. Upscaling and encoding take time and memory of their own." : {
       "localizations" : {
         "zh-Hans" : {
@@ -41932,6 +44324,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "保留的部分：首帧、末帧及其时长"
+          }
+        }
+      }
+    },
+    "What is said and heard, where" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "说了什么、听到什么，以及在何处"
           }
         }
       }
@@ -42192,6 +44594,16 @@
         }
       }
     },
+    "Where the key light comes from: from above at the left or the right, from above, or from the camera" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "主光从哪里来：左上方或右上方、正上方，或从相机方向"
+          }
+        }
+      }
+    },
     "Where Valtz keeps its cache: moved there, left or deleted" : {
       "localizations" : {
         "zh-Hans" : {
@@ -42238,6 +44650,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "小于 400 万像素的尺寸在何处生成"
+          }
+        }
+      }
+    },
+    "Where each shot begins -- a cut, a dissolve, a fade -- and how the camera moves in it, into a text asset attached to it as bookmarks" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "每个镜头从哪里开始——硬切、叠化、淡入淡出——以及其中的运镜，写成文本素材并作为书签附加到片段上"
           }
         }
       }
@@ -42511,6 +44933,16 @@
         }
       }
     },
+    "Which of Spark-Attn's parts run. Full: rows regrouped and the other blocks reweighted, the release's. Reblock Only: regrouped, each other block its plain mean. Reweight Only: the sequence's own blocks, reweighted. Top-k Only: neither, block top-k on plain means -- the baseline the release compares against." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "运行 Spark-Attn 的哪些部分。完整：行重新分组且其余块重加权，即官方做法。仅重分块：重新分组，其余各块取普通均值。仅重加权：沿用序列原有分块并重加权。仅 top-k：两者都不用，按普通均值取块 top-k——官方用作对比的基线。"
+          }
+        }
+      }
+    },
     "Which of the two prompts Start uses" : {
       "localizations" : {
         "zh-Hans" : {
@@ -42662,6 +45094,7 @@
       }
     },
     "Window: %@ frames" : {
+      "extractionState" : "stale",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -42731,6 +45164,16 @@
         }
       }
     },
+    "Wireframe" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "线框"
+          }
+        }
+      }
+    },
     "With %@ on" : {
       "localizations" : {
         "zh-Hans" : {
@@ -42747,6 +45190,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "需在上方选择“像素”"
+          }
+        }
+      }
+    },
+    "With the noise, steps and LoRAs set here" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "使用此处设置的噪声、步数和 LoRA"
           }
         }
       }
@@ -42787,6 +45240,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "两项都打开时，相同的请求和种子会在这台 Mac 上再次生成完全相同的图片、片段或声音。只有在“自定义”的 ANE 选项下，以及 M5 之前的 Mac 上的“快速”和“均衡”时，神经网络引擎才分担计算。"
+          }
+        }
+      }
+    },
+    "With Every New Generation" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "每次新生成后"
           }
         }
       }
@@ -42847,6 +45310,26 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "只有文字：没有 Valtz 工具，因此它的上下文全部留给对话。你附加的图片仍会展示给它。"
+          }
+        }
+      }
+    },
+    "Words on screen" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "画面文字"
+          }
+        }
+      }
+    },
+    "Working" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "进行中"
           }
         }
       }
@@ -42931,6 +45414,46 @@
         }
       }
     },
+    "Write Multi-shot Plan from Video" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "根据视频写多镜头规划"
+          }
+        }
+      }
+    },
+    "Write Plan" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "写规划"
+          }
+        }
+      }
+    },
+    "Write Plan from Video" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "根据视频写规划"
+          }
+        }
+      }
+    },
+    "Write Plan from Video lays a multi-shot plan on a clip's shots, then adds what each part below reads of it. A part turned off, or not ready here, is left out of the plan, and the plan says so." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "“从视频撰写计划”按片段的镜头铺出多镜头计划，再加入下列各部分读出的内容。关闭或本机不可用的部分不会写入计划，计划中会注明。"
+          }
+        }
+      }
+    },
     "Write a clip's words for its 2K pass" : {
       "localizations" : {
         "zh-Hans" : {
@@ -42987,6 +45510,26 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "正在编写程序 · %@ 行"
+          }
+        }
+      }
+    },
+    "Writing the plan from its clip, still reading %@…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "正在根据片段撰写计划，仍在读取%@…"
+          }
+        }
+      }
+    },
+    "Writing the plan from its clip…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "正在根据片段撰写计划…"
           }
         }
       }
@@ -43057,6 +45600,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "写给"
+          }
+        }
+      }
+    },
+    "Written In" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "撰写语言"
           }
         }
       }
@@ -43381,6 +45934,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "缩放至适合大小，并保持适合 (⌘9)"
+          }
+        }
+      }
+    },
+    "Zoom: drag up or down" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "缩放：上下拖动"
           }
         }
       }
@@ -46752,6 +49315,57 @@
         }
       }
     },
+    "core.import_needs_remux" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "{name} cannot be imported: its {container} streams are read by copying them into a QuickTime file, which needs a newer engine."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "无法导入 {name}：其 {container} 流需先复制到 QuickTime 文件中才能读取，这需要更新的引擎。"
+          }
+        }
+      }
+    },
+    "core.import_not_copied" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "{name} cannot be imported: its streams could not be copied out of the {container} file ({why})."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "无法导入 {name}：无法从 {container} 文件中复制出其流（{why}）。"
+          }
+        }
+      }
+    },
+    "core.import_not_decodable" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "{name} cannot be imported: its streams were copied out of the {container} file, but macOS cannot decode them ({why})."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "无法导入 {name}：其流已从 {container} 文件中复制出来，但 macOS 无法解码（{why}）。"
+          }
+        }
+      }
+    },
     "core.inpaint_mask_kind" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -47517,6 +50131,23 @@
         }
       }
     },
+    "core.no_clean_up_model" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cleaning the picture up first needs Qwen-Image 2.1 (or its Turbo): download one, or make it 3-D without cleaning up."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "先清理图片需要 Qwen-Image 2.1（或其 Turbo）：请下载其一，或不清理直接转为 3D。"
+          }
+        }
+      }
+    },
     "core.no_depth_model" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -47598,6 +50229,23 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "没有引擎，无法下载模型。"
+          }
+        }
+      }
+    },
+    "core.no_gaussians_model" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No model here makes 3-D Gaussians from a picture: download TripoSplat in Settings › Capabilities › To 3D."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "这台 Mac 上没有能从图片生成 3D 高斯的模型：请在“设置 › 功能 › 转为 3D”中下载 TripoSplat。"
           }
         }
       }
@@ -47687,6 +50335,23 @@
         }
       }
     },
+    "core.no_mesh_model" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No model here makes a mesh from a picture: download TRELLIS.2 in Settings › Capabilities › To 3D."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "这台 Mac 上没有能从图片生成网格的模型：请在“设置 › 功能 › 转为 3D”中下载 TRELLIS.2。"
+          }
+        }
+      }
+    },
     "core.no_micro_agent" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -47755,6 +50420,23 @@
         }
       }
     },
+    "core.no_scene_model" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "3-D Gaussians from a clip need a model that rebuilds a scene from its frames: download NoPo4D or Depth Anything 3 Giant in Settings › Capabilities › To 3D."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "从片段生成 3D 高斯需要能从其帧重建场景的模型：请在“设置 › 功能 › 转为 3D”中下载 NoPo4D 或 Depth Anything 3 Giant。"
+          }
+        }
+      }
+    },
     "core.no_separator" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -47789,6 +50471,23 @@
         }
       }
     },
+    "core.no_subject" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No object stands out in “{name}” to cut out: try Clean Up First, or a picture with its background already removed."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "“{name}” 中没有可抠出的突出对象：请尝试“先清理”，或使用已去除背景的图片。"
+          }
+        }
+      }
+    },
     "core.no_such_page" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -47819,6 +50518,23 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "未安装语音识别模型：请在“设置 › 能力 › Listening”中下载 Qwen3-ASR 和 Silero VAD。"
+          }
+        }
+      }
+    },
+    "core.no_transparency" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "{model} makes no transparent background: Qwen-Image 2.1 (or its Turbo) does."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "{model} 无法生成透明背景：Qwen-Image 2.1（或其 Turbo）可以。"
           }
         }
       }
@@ -47982,13 +50698,13 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "{name} holds no bookmarks: a transcript or a video summary makes them."
+            "value" : "{name} holds no bookmarks: a transcript, a video summary or Detect Shots makes them."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "needs_review",
-            "value" : "{name} 不含书签：转写或视频概括会生成书签。"
+            "value" : "{name} 不含书签：转写、视频概括或检测镜头会生成书签。"
           }
         }
       }
@@ -48074,6 +50790,23 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "{model} 不是通过量化制作的。"
+          }
+        }
+      }
+    },
+    "core.not_scene" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“{name}” is not a 3-D composition."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "“{name}” 不是 3D 合成。"
           }
         }
       }
@@ -48193,6 +50926,40 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "规划无法执行“{op}”。"
+          }
+        }
+      }
+    },
+    "core.plan_from_video_needs_clip" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "{name} is not a clip: a multi-shot plan is written from a clip."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "{name} 不是片段：多镜头规划要根据片段来写。"
+          }
+        }
+      }
+    },
+    "core.plan_from_video_no_shots" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No plan was written from {name}: its shots were not found ({why})."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "未能根据 {name} 写出规划：没有找到它的镜头（{why}）。"
           }
         }
       }
@@ -48758,6 +51525,142 @@
         }
       }
     },
+    "core.scene_export_format" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A 3-D scene is saved as GLB (meshes, cameras, lights) or PLY (Gaussians)."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "3D 场景存储为 GLB（网格、相机、灯光）或 PLY（高斯）。"
+          }
+        }
+      }
+    },
+    "core.scene_file_unreadable" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“{name}” cannot be read as 3-D: {why}"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "“{name}” 无法作为 3D 读取：{why}"
+          }
+        }
+      }
+    },
+    "core.scene_glb_empty" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“{name}” holds nothing GLB can carry (its Gaussians save as a PLY)."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "“{name}” 中没有 GLB 能承载的内容（其高斯请存为 PLY）。"
+          }
+        }
+      }
+    },
+    "core.scene_object_missing" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“{name}” holds no object {id}."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "“{name}” 中没有对象 {id}。"
+          }
+        }
+      }
+    },
+    "core.scene_op_unknown" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A 3-D scene has no operation “{op}”."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "3D 场景没有操作“{op}”。"
+          }
+        }
+      }
+    },
+    "core.scene_parent_loop" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "An object cannot be put under itself or one of its children."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "对象不能放在自身或其子对象之下。"
+          }
+        }
+      }
+    },
+    "core.scene_ply_empty" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“{name}” holds no Gaussians to save as a PLY: save it as GLB."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "“{name}” 中没有可存为 PLY 的高斯：请存为 GLB。"
+          }
+        }
+      }
+    },
+    "core.scene_source" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“{name}” cannot go into a 3-D scene: only meshes and Gaussians can."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "“{name}” 不能放入 3D 场景：只有网格和高斯可以。"
+          }
+        }
+      }
+    },
     "core.scratch_is_projects" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -48805,6 +51708,23 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "此引擎一次只能跟随一个控制片段。请更新 Valtz 以同时跟随多个（如深度和姿态）。"
+          }
+        }
+      }
+    },
+    "core.shots_need_picture" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "{name} has no picture to find shots in: a clip does."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "{name} 没有画面可查找镜头：片段才有。"
           }
         }
       }
@@ -49502,6 +52422,23 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "时间线太长。"
+          }
+        }
+      }
+    },
+    "core.to3d_kind" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“{name}” cannot be made 3-D: To 3D takes one picture, or a clip for 3-D Gaussians."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "“{name}” 无法转为 3D：转为 3D 只接受一张图片，或用于 3D 高斯的一个片段。"
           }
         }
       }
@@ -50616,6 +53553,16 @@
         }
       }
     },
+    "its shots and camera" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "它的镜头与运镜"
+          }
+        }
+      }
+    },
     "keeps its latents" : {
       "localizations" : {
         "zh-Hans" : {
@@ -51321,6 +54268,16 @@
         }
       }
     },
+    "named by %@" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "由 %@ 命名"
+          }
+        }
+      }
+    },
     "nav.agent" : {
       "extractionState" : "extracted_with_value",
       "localizations" : {
@@ -51432,6 +54389,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "不保留：无人使用时释放"
+          }
+        }
+      }
+    },
+    "not ready here" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "本机尚不可用"
           }
         }
       }
@@ -51652,6 +54619,16 @@
         }
       }
     },
+    "Reblock Only" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "仅重分块"
+          }
+        }
+      }
+    },
     "redone" : {
       "localizations" : {
         "zh-Hans" : {
@@ -51719,6 +54696,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "保存于第 %@ 步"
+          }
+        }
+      }
+    },
+    "Saved by itself; undo and redo still reach past each save, until the project is closed." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "自动存储；在关闭项目之前，撤销和重做仍可越过每次存储。"
           }
         }
       }
@@ -51842,6 +54829,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "top-k %@"
+          }
+        }
+      }
+    },
+    "Top-k Only" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "仅 top-k"
           }
         }
       }
@@ -52792,6 +55789,23 @@
         }
       }
     },
+    "core.split_spark" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Made whole: a vpipe on one of the two Macs does not split a clip with Spark-Attn -- update both."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "整体生成：两台 Mac 中有一台的 vpipe 不支持拆分带 Spark-Attn 的片段——请两台都更新。"
+          }
+        }
+      }
+    },
     "Open %@'s site" : {
       "localizations" : {
         "zh-Hans" : {
@@ -52908,6 +55922,488 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "项目的图片、视频、声音和多镜头规划。"
+          }
+        }
+      }
+    },
+    "A multi-shot plan is not kept in memory: a number brings back a model's settings, leaving the plan" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "多镜头规划不会存入记忆：点数字会恢复某个模型的设置，并离开规划"
+          }
+        }
+      }
+    },
+    "fps" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "fps"
+          }
+        }
+      }
+    },
+    "Leave the Multi-shot Planner for memory %lld?" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "离开多镜头规划，改用记忆 %lld？"
+          }
+        }
+      }
+    },
+    "Leave the Plan" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "离开规划"
+          }
+        }
+      }
+    },
+    "Leave the plan for the settings kept in memory %lld" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "离开规划，改用记忆 %lld 中保存的设置"
+          }
+        }
+      }
+    },
+    "length set by the plan" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "时长由规划决定"
+          }
+        }
+      }
+    },
+    "Memory %lld holds a model's settings: the card leaves the plan for them. The plan is kept in Assets -- open it again, or choose Multi-shot Planner in the model field." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "记忆 %lld 保存的是某个模型的设置：卡片将离开规划，改用这些设置。规划仍保留在素材中——可以再次打开，或在模型栏中选择“多镜头规划”。"
+          }
+        }
+      }
+    },
+    "The plan's size, frame rate and length: set them in the plan (Edit)" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "规划的尺寸、帧率和时长：请在规划中设置（编辑）"
+          }
+        }
+      }
+    },
+    "A pinned picture attended by every chunk -- the clip may take its look from its first frame -- or only by the chunk its frame lies in, as a chunk made on its own would see it (a little slower)" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "固定的图片由所有分块关注——片段可能从第一帧起就采用它的画面——或只由它所在帧的分块关注，如同单独生成的分块所见（稍慢）"
+          }
+        }
+      }
+    },
+    "All Chunks" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "所有分块"
+          }
+        }
+      }
+    },
+    "At Shots" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "按镜头"
+          }
+        }
+      }
+    },
+    "Attends →" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "关注 →"
+          }
+        }
+      }
+    },
+    "Chunk %lld: %@" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "分块 %lld：%@"
+          }
+        }
+      }
+    },
+    "Chunks" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "分块"
+          }
+        }
+      }
+    },
+    "Dense" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "密集"
+          }
+        }
+      }
+    },
+    "Dense: every frame attends every frame. Chunks: the segment made in one pass as chunks continued one from another -- one prompt, one take, the attention's cost about halved for a long clip" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "密集：每一帧关注每一帧。分块：本段一次生成，如同多个依次续接的分块——一个提示词、一个成片，长片段的注意力开销约减半"
+          }
+        }
+      }
+    },
+    "Edited by hand" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "已手动编辑"
+          }
+        }
+      }
+    },
+    "Equal" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "均分"
+          }
+        }
+      }
+    },
+    "Equal: near-equal chunks. At Shots: a chunk wherever one of the plan's shots begins" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "均分：长度相近的分块。按镜头：规划中每个镜头开始处为一个分块"
+          }
+        }
+      }
+    },
+    "Needs a newer engine: update Valtz to make a clip in chunks in one pass" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "需要更新的引擎：请更新 Valtz 以一次生成分块片段"
+          }
+        }
+      }
+    },
+    "No shot begins inside this segment" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "本段内没有镜头开始"
+          }
+        }
+      }
+    },
+    "Only MiniMax H3 FL2VA and Ref2VA make a clip by an attention map" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "只有 MiniMax H3 FL2VA 和 Ref2VA 能按注意力图生成片段"
+          }
+        }
+      }
+    },
+    "Opening" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "开头"
+          }
+        }
+      }
+    },
+    "Pins" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "固定"
+          }
+        }
+      }
+    },
+    "Shared" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "共享"
+          }
+        }
+      }
+    },
+    "Shared by chunks %lld and %lld, both ways: %@" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "分块 %lld 与 %lld 双向共享：%@"
+          }
+        }
+      }
+    },
+    "The first chunk's opening frames, read by every later chunk as a reference to the scene and its look -- outside the frames a guide carries. 0: none" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "第一个分块的开头几帧，之后每个分块都会读取，作为场景和画面风格的参考——在引导帧之外。0：不使用"
+          }
+        }
+      }
+    },
+    "The frames two neighbouring chunks share, both ways: the next chunk attends the last of these of the one before, and they attend it back. About a second carries the story across; none, and each chunk is a cut of its own" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "相邻两个分块双向共享的帧：后一个分块关注前一个分块末尾的这些帧，这些帧也反过来关注它。约一秒即可让情节连贯过渡；为 0 时每个分块各自成一个镜头"
+          }
+        }
+      }
+    },
+    "The map as its preset makes it" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "恢复为预设生成的注意力图"
+          }
+        }
+      }
+    },
+    "The opening, read by every chunk: %@" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "开头，每个分块都会读取：%@"
+          }
+        }
+      }
+    },
+    "The segment's chunks" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "本段的分块"
+          }
+        }
+      }
+    },
+    "Their Chunk" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "所在分块"
+          }
+        }
+      }
+    },
+    "Which chunk attends which" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "哪个分块关注哪个分块"
+          }
+        }
+      }
+    },
+    "core.split_attention_map" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Made whole: a vpipe on one of the two Macs does not split a clip with an attention map -- update both."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "整体生成：两台 Mac 中有一台的 vpipe 不支持拆分带注意力图的片段——请两台都更新。"
+          }
+        }
+      }
+    },
+    "core.attention_map_empty" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The attention map has fewer than two chunks inside the clip."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "注意力图在片段内少于两个分块。"
+          }
+        }
+      }
+    },
+    "core.attention_group_short" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Part {n} of the attention map (from frame {frame}) is too short for the clip's frames: make it longer, or take fewer chunks."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "注意力图的第 {n} 部分（从第 {frame} 帧起）对片段的帧数来说太短：请加长它，或减少分块数。"
+          }
+        }
+      }
+    },
+    "core.attention_map_not_for_model" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "{model} takes no attention map: MiniMax H3 FL2VA and Ref2VA do."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "{model} 不支持注意力图：MiniMax H3 FL2VA 和 Ref2VA 支持。"
+          }
+        }
+      }
+    },
+    "core.attention_map_needs_engine" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This engine has no attention map for MiniMax H3. Update Valtz to make a clip in chunks in one pass."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "此引擎不支持 MiniMax H3 的注意力图。请更新 Valtz 以一次生成分块片段。"
+          }
+        }
+      }
+    },
+    "core.attention_map_with_option" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "{option} replaces the attention an attention map shapes: turn one of them off."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "{option} 会替换注意力图所控制的注意力：请关闭其中之一。"
+          }
+        }
+      }
+    },
+    "the music's tempo" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "音乐速度"
+          }
+        }
+      }
+    },
+    "too big for this Mac" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "对这台 Mac 来说太大"
+          }
+        }
+      }
+    },
+    "what each shot shows" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "每个镜头的内容"
+          }
+        }
+      }
+    },
+    "what is said and heard" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "对白与声音"
+          }
+        }
+      }
+    },
+    "who is in it" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "出场人物"
           }
         }
       }

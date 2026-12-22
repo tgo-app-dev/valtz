@@ -24,6 +24,7 @@
 
 #include "stages.h"
 
+#include "frame-fit.h"
 #include "scene-cut.h"
 #include "valtz-vpipe/exchange.h"
 
@@ -142,12 +143,19 @@ const ConfigKey kAttrs[] = {
   {.key = ex::kSummarySceneFrames, .type = ConfigType::Uint,
    .doc = "a scene's frames at most; a longer one goes on in the next",
    .def_uint = 24},
+  {.key = ex::kSummaryScenePixels, .type = ConfigType::Uint,
+   .doc = "a scene's frames' pixels at most, summed (cuts given): past it "
+          "each frame is shrunk alike, as Qwen3-VL's video processor "
+          "sizes a clip (0: none)", .def_uint = 0},
   {.key = ex::kSummaryMinFrames, .type = ConfigType::Uint,
    .doc = "a scene's frames at least before a cut ends it", .def_uint = 2},
   {.key = ex::kSummaryCutAt, .type = ConfigType::Real,
    .doc = "the frame distance (0..1) that may cut", .def_real = 0.1},
   {.key = ex::kSummaryMaxTokens, .type = ConfigType::Uint,
    .doc = "tokens a scene's words take at most", .def_uint = 256},
+  {.key = ex::kSummaryCuts, .type = ConfigType::Array,
+   .doc = "cuts given (seconds, in order): a scene a shot, the picture "
+          "not looked at"},
   {.key = ex::kSummaryOverall, .type = ConfigType::Bool,
    .doc = "the whole clip in a paragraph at the end", .def_bool = true},
 };
@@ -242,10 +250,21 @@ public:
     _every = attr_real(ex::kSummaryEvery);
     _scene_frames = static_cast<int>(
         std::max<std::uint64_t>(2, attr_uint(ex::kSummarySceneFrames)));
+    _scene_pixels = static_cast<std::int64_t>(
+        attr_uint(ex::kSummaryScenePixels));
     _min_frames = static_cast<int>(
         std::max<std::uint64_t>(1, attr_uint(ex::kSummaryMinFrames)));
     _cut = attr_real(ex::kSummaryCutAt);
     _cutter = SceneCutter(_cut);
+    if (const FlexData cuts = attr(ex::kSummaryCuts); cuts.is_array()) {
+      for (const auto& c : cuts.as_array()) {
+        if (c.is_real() || c.is_int() || c.is_uint()) {
+          _cuts.push_back(c.as_real(0));
+        }
+      }
+      std::ranges::sort(_cuts);
+      _given = !_cuts.empty();
+    }
     _max_tokens = static_cast<int>(
         std::max<std::uint64_t>(16, attr_uint(ex::kSummaryMaxTokens)));
     _overall = attr_bool(ex::kSummaryOverall);
@@ -357,11 +376,17 @@ public:
     _sampler = FlexData();
     _sampler_latched = false;
     _cutter = SceneCutter(_cut);
+    _next_cut = 0;
     _scenes.clear();
     _count = 0;
     _index = 0;
     _start = _last = 0;
     _carried = false;
+    _held.clear();
+    _stride = 1;
+    _seen = 0;
+    _held_last = 0;
+    _scene_every = 0;
     if (_turn) {
       _turn->clear();
     }
@@ -414,10 +439,34 @@ public:
               : static_cast<double>(_count) * _every;
     ++_count;
 
-    const bool cut = _cutter.next(signature(rgb, h, w));
+    // Cuts given: the first frame at or past each. (Half a frame of the
+    // reading's early is on time, as Valtz samples.)
+    bool cut = false;
+    if (_given) {
+      while (_next_cut < _cuts.size() &&
+             t + 0.02 >= _cuts[_next_cut]) {
+        ++_next_cut;
+        cut = true;
+      }
+    } else {
+      cut = _cutter.next(signature(rgb, h, w));
+    }
     session()->log_normal(vpipe::fmt(
         "{}('{}'): frame at {:.2f} s, distance {:.3f}{}", kTypeName,
         this->id(), t, _cutter.last_distance(), cut ? " -- a cut" : ""));
+    // Cut at given SHOTS: each shot one scene, however long -- its frames
+    // held and thinned to the most a scene takes, spread over the whole
+    // shot, and watched at its cut. (Split every `_scene_frames`, a shot
+    // read at eight a second was told in three-second pieces, and a plan
+    // took the first: each shot's action its opening alone.)
+    if (_given) {
+      if (cut && !_held.empty()) {
+        feed_held_();
+        co_await close_scene_(ctx, /*at_cut=*/true);
+      }
+      hold_(rgb, h, w, t);
+      co_return;
+    }
     // A scene carried on into another shot: the carried frame is not
     // this one's.
     if (cut && _carried && _turn->frames() == 1) {
@@ -427,7 +476,7 @@ public:
     // The scene's own frames: a carried one is the last scene's.
     const int own = _turn->frames() - (_carried ? 1 : 0);
     if (own > 0) {
-      if (cut && own >= _min_frames) {
+      if (cut && (_given || own >= _min_frames)) {
         co_await close_scene_(ctx, /*at_cut=*/true);
       } else if (own >= _scene_frames) {
         co_await close_scene_(ctx, /*at_cut=*/false);
@@ -451,12 +500,78 @@ public:
   }
 
 private:
+  // A shot's frame kept: one in `_stride` of those seen, the kept ones
+  // halved (every other) whenever they pass the most a scene takes, the
+  // stride doubled -- so a shot ends with between half that and that
+  // many, evenly spread.
+  void
+  hold_(const std::uint8_t* rgb, int h, int w, double t)
+  {
+    _held_last = t;
+    if (_held.empty()) {
+      _stride = 1;
+      _seen = 0;
+    }
+    if (_seen++ % static_cast<std::uint64_t>(_stride) != 0) {
+      return;
+    }
+    _held.push_back({std::vector<std::uint8_t>(
+                         rgb, rgb + static_cast<std::size_t>(3) * h * w),
+                     h, w, t});
+    if (_held.size() > static_cast<std::size_t>(std::max(1,
+                                                         _scene_frames))) {
+      std::vector<Held> kept;
+      for (std::size_t i = 0; i < _held.size(); i += 2) {
+        kept.push_back(std::move(_held[i]));
+      }
+      _held = std::move(kept);
+      _stride *= 2;
+    }
+  }
+
+  // The held frames given to the turn, the scene's span theirs -- each
+  // shrunk where they pass the scene's pixels (frame-fit.h).
+  void
+  feed_held_()
+  {
+    _turn->clear();
+    _carried = false;
+    const int n = static_cast<int>(_held.size());
+    std::vector<std::uint8_t> small;
+    for (const auto& f : _held) {
+      const FrameSize fit = fit_scene(n, f.h, f.w, _scene_pixels);
+      if (fit.h == f.h && fit.w == f.w) {
+        (void)_turn->add_frame(f.rgb.data(), f.h, f.w, f.t);
+        continue;
+      }
+      small.resize(static_cast<std::size_t>(3) * fit.h * fit.w);
+      shrink_planar(f.rgb.data(), 3, f.h, f.w, small.data(), fit.h, fit.w);
+      (void)_turn->add_frame(small.data(), fit.h, fit.w, f.t);
+    }
+    if (n > 0) {
+      const FrameSize fit =
+          fit_scene(n, _held.front().h, _held.front().w, _scene_pixels);
+      if (fit.h != _held.front().h || fit.w != _held.front().w) {
+        session()->log_normal(vpipe::fmt(
+            "{}('{}'): {} frames of {}x{} read at {}x{}: within {} pixels, "
+            "as the tower's processor sizes a video", kTypeName, this->id(),
+            n, _held.front().w, _held.front().h, fit.w, fit.h,
+            _scene_pixels));
+      }
+    }
+    _start = _held.front().t;
+    _last = _held_last;
+    _scene_every = _every * _stride;
+    _held.clear();
+  }
+
   // The scene's frames watched, its words sent on.
   vpipe::Job
   close_scene_(vpipe::RuntimeContext& ctx, bool at_cut)
   {
     const int frames = _turn->frames() - (_carried ? 1 : 0);
     const double start = _start;
+    // A thinned shot's frames come every so many readings.
     const double end = _last + _every;
     _carried = false;
     if (frames <= 0) {
@@ -466,11 +581,14 @@ private:
     const std::string prompt = filled(
         _scene_prompt, {{"start", clock_text(start)},
                         {"end", clock_text(end)},
-                        {"every", number_text(_every)},
+                        {"every", number_text(_scene_every > 0
+                                                  ? _scene_every
+                                                  : _every)},
                         {"language", _language}});
     std::string text = _turn->reply(
         {}, prompt, _sampler.is_object() ? &_sampler : nullptr, _max_tokens,
         [&ctx](std::string_view) { return !ctx.stop_requested(); });
+    _scene_every = 0;
     if (ctx.stop_requested()) {
       co_return;
     }
@@ -499,6 +617,9 @@ private:
   vpipe::Job
   finish_(vpipe::RuntimeContext& ctx)
   {
+    if (_turn && !_held.empty()) {
+      feed_held_();
+    }
     if (_turn && _turn->frames() > (_carried ? 1 : 0)) {
       co_await close_scene_(ctx, /*at_cut=*/false);
     }
@@ -561,6 +682,7 @@ private:
   double      _every = 1;
   int         _scene_frames = 24;
   int         _min_frames = 2;
+  std::int64_t _scene_pixels = 0;
   double      _cut = 0.1;
   int         _max_tokens = 256;
   bool        _overall = true;
@@ -573,6 +695,20 @@ private:
   FlexData                  _sampler;
   bool                      _sampler_latched = false;
   SceneCutter               _cutter;
+  std::vector<double>       _cuts;        // given
+  // A shot's frames held until its cut (cuts given), thinned.
+  struct Held {
+    std::vector<std::uint8_t> rgb;
+    int                       h = 0, w = 0;
+    double                    t = 0;
+  };
+  std::vector<Held>         _held;
+  int                       _stride = 1;
+  std::uint64_t             _seen = 0;
+  double                    _held_last = 0;
+  double                    _scene_every = 0;
+  bool                      _given = false;
+  std::size_t               _next_cut = 0;
   std::vector<Scene>        _scenes;
   std::uint64_t             _count = 0;   // frames come so far
   std::uint64_t             _index = 0;   // scenes sent so far

@@ -17,6 +17,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -58,9 +59,15 @@ private:
   std::unique_ptr<State> _s;
 };
 
+// Bytes done of a total: an import of a big file told as it goes (each
+// 4 MB read or written).
+using ByteProgress = std::function<void(std::uint64_t done,
+                                        std::uint64_t total)>;
+
 // Hash a file by streaming it (no mmap: a multi-GB video must not become
 // resident just to be named).
-Result<ContentHash> hash_file(const std::filesystem::path&);
+Result<ContentHash> hash_file(const std::filesystem::path&,
+                              const ByteProgress& progress = {});
 
 }
 

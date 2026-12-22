@@ -84,6 +84,8 @@ namespace valtz::engine::vp {
 
 // An export's writer's report (avf-save-video's `progress`).
 inline constexpr char kExportReport[] = "export";
+// A remux's (media-remux's): "remux <file name>", the bytes read.
+inline constexpr char kRemuxReportPrefix[] = "remux ";
 
 struct JobPhase {
   std::string   phase;   // kPhase*

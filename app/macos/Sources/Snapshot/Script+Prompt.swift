@@ -779,6 +779,7 @@ extension AppDelegate {
                 case "lang": m.promptLanguage = kv.last ?? "en"
                 case "form": m.promptForm = kv.last ?? "json"
                 case "original": m.setPrompt(kv.count > 1 ? kv[1] : "")
+                case "begin": m.enhance()  // not waited for
                 case "enhance", "stop":
                     m.enhance()
                     if kv[0] == "stop" {

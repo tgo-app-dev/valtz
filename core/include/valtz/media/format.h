@@ -92,6 +92,10 @@ enum class MediaType : std::uint8_t {
   Text,
   // MiniMax H3 reference latents in a .safetensors (media/refmod.h).
   RefMod,
+  // A glTF mesh (.glb, .gltf; media/mesh3d.h) and a cloud of 3-D
+  // Gaussians (a 3DGS .ply, a .splat; media/splats.h): DESIGN §6c.
+  Mesh,
+  Gaussians,
 };
 
 const char* to_str(MediaType);
@@ -127,6 +131,10 @@ struct MediaInfo {
   // A RefMod's summary (media/refmod.h, RefMod::to_json): its members,
   // their kinds, latent sizes and tokens. Null for anything else.
   Json         refmod;
+  // A mesh's or a cloud's (DESIGN §6c): {"vertices", "triangles",
+  // "parts", "gaussians", "bounds": [lo x y z, hi x y z]} in Valtz's
+  // frame. Null for anything else.
+  Json         model3d;
 };
 
 }

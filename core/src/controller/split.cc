@@ -602,6 +602,24 @@ Controller::split_plan_(const project::Recipe& r, const engine::ModelRef& ref,
       (regen && jget(rt, "vdn", false))) {
     return no(msg::kSplitVdnTaomate);
   }
+  // Spark-Attn: a rank runs it on its share's heads where both Macs'
+  // vpipe does ("h3-spark", vpipe's tensor-parallel-spark-attn/1; the
+  // member's checked below) -- one without it would run its heads dense
+  // beside one sparse, with no error.
+  const bool spark = jget(t, "spark_attn", false) ||
+                     (regen && jget(rt, "spark_attn", false));
+  if (spark && std::ranges::find(families, "h3-spark") == families.end()) {
+    return no(msg::kSplitSpark);
+  }
+  // An attention map: a rank masks its share of the heads as a whole DiT
+  // does, where both Macs' vpipe splits it ("h3-video-attention", vpipe's
+  // tensor-parallel-video-attention/1; the member's checked below) -- a
+  // rank without it would attend densely beside one masked.
+  const bool vmap = r.params.contains("video_attention");
+  if (vmap && std::ranges::find(families, "h3-video-attention") ==
+                  families.end()) {
+    return no(msg::kSplitAttentionMap);
+  }
   // TaoMate's adapter as a LoRA: where both Macs' vpipe binds it on a
   // rank ("h3-taomate-lora", vpipe's tensor-parallel-taomate-lora/1;
   // the member's checked below) -- an older one refuses it at load.
@@ -650,6 +668,13 @@ Controller::split_plan_(const project::Recipe& r, const engine::ModelRef& ref,
   if (taomate_lora &&
       !in_list(jget(self, "split_families", Json()), "h3-taomate-lora")) {
     return no(msg::kSplitTaomateLora);
+  }
+  if (spark && !in_list(jget(self, "split_families", Json()), "h3-spark")) {
+    return no(msg::kSplitSpark);
+  }
+  if (vmap &&
+      !in_list(jget(self, "split_families", Json()), "h3-video-attention")) {
+    return no(msg::kSplitAttentionMap);
   }
   if (pinned && !jget(self, "pins", false)) {
     return no(msg::kSplitPins);

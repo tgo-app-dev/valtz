@@ -51,7 +51,8 @@ extension AppModel {
     /// still being made.
     func bookmarkTexts(of a: AssetDTO) -> [AssetDTO] {
         var out = (a.bookmarks ?? []).compactMap { asset(id: $0) }
-        for wanted in [\AssetDTO.isTranscript, \AssetDTO.isVideoSummary] {
+        for wanted in [\AssetDTO.isTranscript, \AssetDTO.isVideoSummary,
+                       \AssetDTO.isShots] {
             let made = assets.filter { t in
                 t[keyPath: wanted] && t.recipe?.inputs?.contains {
                     $0.role == "source" && $0.asset == a.id } == true
@@ -145,6 +146,12 @@ extension AppModel {
 
     /// The model Start runs keeps its clip's latents when asked: the
     /// card offers the row.
+    /// The Background row: a picture model that makes transparency.
+    var offersTransparent: Bool {
+        activeModality == .image && modalityRuns
+            && runningModelInfo?.transparent == true
+    }
+
     var offersKeepLatents: Bool {
         activeModality == .video && modalityRuns
             && runningModelInfo?.keepsLatents == true

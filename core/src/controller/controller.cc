@@ -3,6 +3,7 @@
 #include "controller/agent-host.h"
 #include "controller/serve-host.h"
 
+#include "valtz/assist/attention-map.h"
 #include "valtz/assist/drama3.h"
 #include "valtz/assist/magi2.h"
 #include "valtz/assist/vidu.h"
@@ -18,6 +19,7 @@
 #include "valtz/media/layers.h"
 #include "valtz/media/model-input.h"
 #include "valtz/media/movie.h"
+#include "valtz/media/shots.h"
 #include "valtz/media/sound.h"
 #include "valtz/media/stamp.h"
 #include "valtz/media/probe.h"
@@ -36,6 +38,7 @@
 #include <fstream>
 #include <future>
 #include <iterator>
+#include <cctype>
 #include <random>
 #include <set>
 #include <sstream>
@@ -321,6 +324,33 @@ templated(const models::ModelEntry& m, std::string words)
   return t.substr(0, at) + words + t.substr(at + 8);
 }
 
+// A TRANSPARENT background asked of `m` (catalog prompting.transparent:
+// Qwen-Image 2.1's "This is an RGBA image with transparency. {prompt} The
+// image has alpha channel and the background is transparent."): the words
+// in its place, a sentence -- left as they are where they already are.
+Result<std::string>
+transparent_words(const models::ModelEntry& m, std::string words)
+{
+  const auto t = jget<std::string>(m.prompting, "transparent", "");
+  const auto at = t.find("{prompt}");
+  if (at == std::string::npos) {
+    return make_error(Code::Unsupported, msg::kNoTransparency,
+                      {{"model", m.name}});
+  }
+  if (words.find(t.substr(0, at)) != std::string::npos) {
+    return words;
+  }
+  while (!words.empty() &&
+         std::isspace(static_cast<unsigned char>(words.back()))) {
+    words.pop_back();
+  }
+  if (!words.empty() && words.back() != '.' && words.back() != '!' &&
+      words.back() != '?') {
+    words += '.';
+  }
+  return t.substr(0, at) + words + t.substr(at + 8);
+}
+
 // A tag's form with its number in ("<Picture {n}>", 2: "<Picture 2>").
 std::string
 numbered(std::string form, int n)
@@ -520,6 +550,19 @@ Controller::create(ControllerConfig cfg)
     c->_micro_names = jget(micro, "names", true);
     c->_micro_refine = jget(micro, "refine", true);
     c->_micro_enhance = jget(micro, "enhance", false);
+    const Json pw = jget(helper, "plan_writing", Json::object());
+    c->_plan_people = jget(pw, "people", true);
+    c->_plan_summary = jget(pw, "summary", true);
+    c->_plan_transcript = jget(pw, "transcript", true);
+    c->_plan_tempo = jget(pw, "tempo", true);
+    c->_plan_subtitles = jget(pw, "subtitles", true);
+    c->_plan_text = jget(pw, "text", true);
+    c->_plan_separate = jget(pw, "separate", true);
+    c->_plan_every = std::max(0.0, jget(pw, "every", 0.0));
+    c->_plan_every_frames = std::clamp(jget(pw, "every_frames", 0), 0, 64);
+    c->_plan_size = jget<std::string>(pw, "size", "");
+    c->_plan_language =
+        jget<std::string>(pw, "language", "") == "zh" ? "zh" : "en";
   }
   // VALTZ_ASSISTANT: another helper for this run only, chosen nowhere --
   // valtzctl's --assistant, for the app too (a 24 GB Mac checked on the
@@ -756,6 +799,12 @@ Controller::version() const
   return VALTZ_VERSION;
 }
 
+bool
+Controller::engine_supports(std::string_view op) const
+{
+  return _engine && _engine->supports(op);
+}
+
 std::string
 Controller::engine_description() const
 {
@@ -772,6 +821,12 @@ bool
 Controller::pins_pictures() const
 {
   return _engine && _engine->pins_pictures();
+}
+
+bool
+Controller::video_attention() const
+{
+  return _engine && _engine->video_attention();
 }
 
 bool
@@ -1571,6 +1626,8 @@ Controller::finish_job_(JobId id, JobState st, std::string message)
   release_held_(id, st);
   // A plan's Start put together once its last take is made.
   plan_job_finished_(id, st);
+  // A plan from a clip goes on with what it read.
+  video_plan_job_finished_(id, st);
 }
 
 // ---- extensions -------------------------------------------------------
@@ -1853,8 +1910,14 @@ Controller::engine_runs_(models::Capability c) const
     return _engine->supports(engine::kOpInterpolateVideo);
   case Capability::EstimateDepth:
     return _engine->supports(engine::kOpEstimateDepth);
+  case Capability::MakeMesh:
+    return _engine->supports(engine::kOpMakeMesh);
+  case Capability::MakeGaussians:
+    return _engine->supports(engine::kOpMakeGaussians);
   case Capability::EstimatePose:
     return _engine->supports(engine::kOpEstimatePose);
+  case Capability::EstimateNormals:
+    return _engine->supports(engine::kOpExtractClay);
   case Capability::PromptEnhance:
   case Capability::Intent:
   case Capability::MicroAgent:
@@ -2773,6 +2836,15 @@ does_task(const models::ModelEntry& m, std::string_view op)
   if (op == engine::kOpEstimatePose) {
     return m.has(Capability::EstimatePose);
   }
+  // The clay: its people's normals, or its depth (the scene alone).
+  if (op == engine::kOpExtractClay) {
+    return m.has(Capability::EstimateNormals) ||
+           m.has(Capability::EstimateDepth);
+  }
+  if (op == engine::kOpMakeMesh) return m.has(Capability::MakeMesh);
+  if (op == engine::kOpMakeGaussians) {
+    return m.has(Capability::MakeGaussians);
+  }
   return false;
 }
 
@@ -2976,9 +3048,12 @@ Controller::tuning_context(const models::ModelEntry& m) const
       }
     }
   }
+  // Spark-Attn, where the engine runs it (Sol's alternative, H3's).
+  c.spark = _engine && _engine->spark_attention();
   // Two passes: what can enlarge the draft here.
   if (const Json tp = jget(vp, "two_pass", Json()); tp.is_object()) {
     c.two_pass = _engine && _engine->second_passes();
+    c.two_pass_grids = _engine && _engine->second_pass_grids();
     for (const auto& id : jget(tp, "latent", std::vector<std::string>{})) {
       if (const auto* e = _catalog.find(id); e && coming_(*e)) {
         c.two_pass_upscalers.insert("latent");
@@ -3071,6 +3146,12 @@ Controller::tuning_context(const models::ModelEntry& m) const
   if (const auto* re = refiner_of_(m)) {
     c.refiner = re;
     c.refiner_values = upscale_tuning(*re);
+    c.refiner_by = refiner_by_(*re);
+    for (const auto* r : refiners_of_(m)) {
+      if (refiner_runs_(*r)) {
+        c.two_pass_refiners.insert(refiner_by_(*r));
+      }
+    }
   }
   if (const Json rg = jget(vp, "regenerate", Json()); rg.is_object()) {
     const models::ModelEntry* re = &m;
@@ -3266,7 +3347,7 @@ Controller::apply_tuning_(project::Recipe& r, const models::ModelEntry& m,
       const bool known = cat != catalog_ids.end();
       slots.push_back({known ? cat->second : "", known ? "" : path,
                        jget(l, "scale", 1.0),
-                       jget(t, "two_pass", false) ? jget(l, "pass", 0) : 0,
+                       models::own_two_pass(t) ? jget(l, "pass", 0) : 0,
                        jget(l, "second_scale", 0.0)});
     }
   }
@@ -3291,7 +3372,7 @@ Controller::apply_tuning_(project::Recipe& r, const models::ModelEntry& m,
   }
   // TWO PASSES: what enlarges the draft, recorded by its id -- a pixel
   // upscaler as Settings › Upscaling has it run.
-  if (jget(t, "two_pass", false)) {
+  if (models::own_two_pass(t)) {
     const Json tp = jget(vp, "two_pass", Json::object());
     const auto way = jget<std::string>(t, "two_pass_upscaler", "latent");
     std::string up = jget<std::string>(
@@ -3425,7 +3506,8 @@ Controller::preset_summary(const models::ModelEntry& m,
 Result<Json>
 Controller::tuning(const std::string& model_id, std::string_view preference,
                    bool edit, const Json& overrides,
-                   bool continuation, bool control) const
+                   bool continuation, bool control, int width, int height,
+                   bool regenerate) const
 {
   const auto* m = _catalog.find(model_id);
   if (!m) {
@@ -3435,6 +3517,7 @@ Controller::tuning(const std::string& model_id, std::string_view preference,
   auto ctx = tuning_context(*m);
   ctx.continuation = continuation;
   ctx.control = control;
+  refine_with_(*m, ctx, overrides, width, height, regenerate);
   Json r = models::tuning_options(*m, ctx, preference, edit, overrides);
   if (r.contains("options")) {
     tuning_parts_(*m, r["options"]);
@@ -3556,6 +3639,23 @@ Controller::tuning_parts_(const models::ModelEntry& m, Json& options) const
                           ways ? "mode" : "one_of", k);
             !p.is_null()) {
           parts.push_back(std::move(p));
+        }
+      }
+    } else if (key == "two_pass_by") {
+      // Each refiner, and what it needs beside it and is not here.
+      for (const auto* re : refiners_of_(m)) {
+        const std::string by = refiner_by_(*re);
+        if (Json p = part(re->id, "mode", by); !p.is_null()) {
+          parts.push_back(std::move(p));
+        }
+        for (const auto& id : re->requires_models) {
+          const bool listed = std::ranges::any_of(parts, [&](const Json& p) {
+            return jget<std::string>(p, "id", "") == id;
+          });
+          if (Json p = part(id, "mode", by);
+              !listed && !p.is_null() && p["state"] != "here") {
+            parts.push_back(std::move(p));
+          }
         }
       }
     } else if (key == "ultraframe_upscaler") {
@@ -6627,6 +6727,8 @@ Controller::project_state(ProjectId pid) const
           {"name", w->project().name()},
           // Its file locked (the Finder's): read-only to the person.
           {"locked", w->package() && finder_locked(*w->package())},
+          // Saved by itself as the title panel says ("off" untitled).
+          {"autosave", project_autosave(pid)},
           {"busy", project_busy_(pid)},
           // An agent at work on it: read-only to the person.
           {"agent", agent_holds_(pid)},
@@ -6853,7 +6955,61 @@ Controller::project_file(ProjectId pid) const
     }
   }
   return {{"path", p.string()}, {"folder", p.parent_path().string()},
-          {"tags", std::move(tags)}, {"locked", finder_locked(p)}};
+          {"tags", std::move(tags)}, {"locked", finder_locked(p)},
+          {"autosave", project_autosave(pid)}};
+}
+
+std::string
+Controller::project_autosave(ProjectId pid) const
+{
+  project::Project* p = project(pid);
+  if (!p) {
+    return "off";
+  }
+  auto view = p->view_state();
+  if (!view.ok() || !view->is_object()) {
+    return "off";
+  }
+  const std::string m = jget<std::string>(*view, "autosave", "off");
+  return m == "generation" || m == "5m" || m == "1m" ? m : "off";
+}
+
+Status
+Controller::set_project_autosave(ProjectId pid, const std::string& mode)
+{
+  if (mode != "off" && mode != "generation" && mode != "5m" &&
+      mode != "1m") {
+    return make_error(Code::InvalidArgument,
+                      "auto save is off, generation, 5m or 1m");
+  }
+  project::Workspace* w = workspace_(pid);
+  if (!w) {
+    return make_error(Code::NotFound, msg::kProjectNotOpen);
+  }
+  if (w->untitled()) {
+    return make_error(Code::InvalidArgument, msg::kProjectUntitled);
+  }
+  if (finder_locked(*w->package())) {
+    return make_error(Code::Busy, msg::kProjectLocked,
+                      {{"name", w->project().name()}});
+  }
+  if (project_autosave(pid) == mode) {
+    return ok_status();
+  }
+  // A setting of the file's, not a change to its work: a clean project
+  // stays clean -- saved again with it.
+  const bool clean = !w->dirty();
+  VALTZ_ASSIGN(Json view, w->project().view_state());
+  if (!view.is_object()) {
+    view = Json::object();
+  }
+  view["autosave"] = mode;
+  VALTZ_TRY(w->project().set_view_state(view));
+  if (clean) {
+    return save_project(pid);
+  }
+  post_state_(pid);
+  return ok_status();
 }
 
 Status
@@ -7128,8 +7284,12 @@ Controller::tasks() const
                            ? "interpolate"
                        : j.op == engine::kOpEstimateDepth ||
                                j.op == engine::kOpEstimatePose ||
-                               j.op == engine::kOpExtractEdges
+                               j.op == engine::kOpExtractEdges ||
+                               j.op == engine::kOpExtractClay
                            ? "extract"
+                       : j.op == engine::kOpMakeMesh ||
+                               j.op == engine::kOpMakeGaussians
+                           ? "to3d"
                            : "generate"},
               {"operation", aop ? std::string(aop->name) : std::string()},
               {"op", j.op},
@@ -7415,6 +7575,24 @@ Controller::project(ProjectId id) const
   return w ? &w->project() : nullptr;
 }
 
+namespace {
+
+// A container AVFoundation does not open, and its name for a person.
+const char*
+container_name_(const fs::path& f)
+{
+  std::string e = f.extension().string();
+  std::ranges::transform(e, e.begin(), [](unsigned char c) {
+    return static_cast<char>(std::tolower(c));
+  });
+  if (e == ".mkv" || e == ".mka" || e == ".mk3d") { return "Matroska"; }
+  if (e == ".webm") { return "WebM"; }
+  if (e == ".avi") { return "AVI"; }
+  return "";
+}
+
+}  // namespace
+
 Result<JobId>
 Controller::import_files(ProjectId pid, std::vector<fs::path> files,
                          project::ImportOptions opts)
@@ -7452,11 +7630,71 @@ Controller::import_files(ProjectId pid, std::vector<fs::path> files,
                          {{"count", files.size()}});
     Json failed = Json::array();
     int n = 0;
+    std::error_code remux_ec;
     for (std::size_t i = 0; i < files.size(); ++i) {
       if (_shutting_down.load()) {
         break;
       }
-      auto r = p->import_file(files[i], opts);
+      // A big file's bytes told every two seconds -- its name, how far --
+      // so a long import is seen moving (the app's notice).
+      project::ImportOptions told = opts;
+      auto last = std::chrono::steady_clock::now();
+      const std::string name = files[i].filename().string();
+      const std::size_t count = files.size();
+      told.progress = [&, i](std::uint64_t done, std::uint64_t total) {
+        const auto now = std::chrono::steady_clock::now();
+        if (now - last < std::chrono::seconds(2) || total == 0) {
+          return;
+        }
+        last = now;
+        const double of_file = static_cast<double>(done) /
+                               static_cast<double>(total);
+        const auto prog = static_cast<float>((i + of_file) / count);
+        _jobs.update(jid, [&](JobRecord& rr) { rr.progress = prog; });
+        post_("job.progress", jid,
+              {{"progress", prog}, {"file", name},
+               {"file_progress", of_file},
+               {"bytes", done}, {"of", total}});
+      };
+      // A Matroska or an AVI: its streams copied into a QuickTime file
+      // first, that imported in its name (the first half of its progress;
+      // the copy's hashing the second).
+      fs::path made;
+      if (needs_remux(files[i])) {
+        const std::uint64_t whole = std::max<std::uint64_t>(
+            1, static_cast<std::uint64_t>(
+                   fs::file_size(files[i], remux_ec)));
+        auto m = remux_for_import_(files[i], told.progress);
+        if (!m.ok()) {
+          VALTZ_LOG_WARN("import", "{}: {}", files[i].string(),
+                         m.error().message);
+          failed.push_back({{"file", files[i].string()},
+                            {"message", m.error().message}});
+          continue;
+        }
+        made = *m;
+        told.origin = files[i];
+        told.placement = project::Placement::Copy;
+        if (told.name.empty()) {
+          told.name = files[i].filename().string();
+        }
+        const auto first = told.progress;
+        told.progress = [first, whole](std::uint64_t d, std::uint64_t t) {
+          if (first && t > 0) {
+            first(whole + d * whole / t, 2 * whole);
+          }
+        };
+      }
+      auto r = p->import_file(made.empty() ? files[i] : made, told);
+      if (!made.empty()) {
+        fs::remove_all(made.parent_path(), remux_ec);
+        if (!r.ok()) {
+          r = make_error(Code::Unsupported, msg::kImportNotDecodable,
+                         {{"name", files[i].filename().string()},
+                          {"container", container_name_(files[i])},
+                          {"why", r.error().message}});
+        }
+      }
       if (r.ok()) {
         ++n;
         post_("assets.changed", jid, {{"project", pid}, {"asset", r->id},
@@ -7486,6 +7724,82 @@ Controller::import_files(ProjectId pid, std::vector<fs::path> files,
     }
   });
   return jid;
+}
+
+
+bool
+Controller::needs_remux(const fs::path& f)
+{
+  return *container_name_(f) != '\0';
+}
+
+Result<fs::path>
+Controller::remux_for_import_(const fs::path& src, const ByteProgress& told)
+{
+  if (!_engine || !_engine->supports(engine::kOpRemuxMedia)) {
+    return make_error(Code::Unsupported, msg::kImportNeedsRemux,
+                      {{"name", src.filename().string()},
+                       {"container", container_name_(src)}});
+  }
+  engine::JobSpec spec;
+  spec.id = JobId::make();
+  spec.op = std::string(engine::kOpRemuxMedia);
+  spec.inputs.push_back({"source", src, {}, {}});
+  spec.output_dir =
+      fs::temp_directory_path() / "valtz-remux" / spec.id.str();
+  std::error_code ec;
+  fs::create_directories(spec.output_dir, ec);
+  // What the job said, kept past this call's frame (its events come on
+  // the engine's thread).
+  struct Said {
+    std::promise<void> done;
+    fs::path           out;
+    Code               code = Code::Ok;
+    std::string        why;
+  };
+  auto said = std::make_shared<Said>();
+  auto ended = said->done.get_future();
+  const auto whole = std::max<std::uint64_t>(
+      1, static_cast<std::uint64_t>(fs::file_size(src, ec)));
+  const fs::path dir = spec.output_dir;
+  VALTZ_TRY(_engine->submit(
+      std::move(spec), [said, told, whole](const engine::JobEvent& ev) {
+        using K = engine::JobEventKind;
+        if (ev.kind == K::Progress && told) {
+          const auto done = jget<std::uint64_t>(ev.data, "done", 0);
+          const auto total = jget<std::uint64_t>(ev.data, "total", 0);
+          if (total > 0) {
+            told(std::min(done, total) * whole / total, 2 * whole);
+          }
+        } else if (ev.kind == K::Output) {
+          said->out = ev.output;
+        } else if (ev.terminal()) {
+          if (ev.kind != K::Finished) {
+            said->code = ev.kind == K::Cancelled ? Code::Cancelled
+                                                 : ev.error;
+            said->why = ev.text.empty() ? "the copy failed" : ev.text;
+          }
+          said->done.set_value();
+        }
+      }));
+  ended.wait();
+  if (said->code != Code::Ok || said->out.empty() ||
+      !fs::is_regular_file(said->out, ec)) {
+    fs::remove_all(dir, ec);
+    // The stage's words without its name ("MediaRemuxStage('remux'): ").
+    std::string why = said->why.empty() ? "no file was written" : said->why;
+    if (const auto at = why.find("'): "); at != std::string::npos) {
+      why.erase(0, at + 4);
+    }
+    if (const auto nl = why.find('\n'); nl != std::string::npos) {
+      why.resize(nl);
+    }
+    return make_error(Code::Unsupported, msg::kImportNotCopied,
+                      {{"name", src.filename().string()},
+                       {"container", container_name_(src)},
+                       {"why", why}});
+  }
+  return said->out;
 }
 
 // ---- assistant --------------------------------------------------------
@@ -7846,7 +8160,8 @@ Controller::assistants() const
           {"video_size", _video_size},
           {"memory_bandwidth_gbs", _hw.memory_bandwidth_gbs},
           {"models", std::move(list)},
-          {"micro", micro_settings()}};
+          {"micro", micro_settings()},
+          {"plan_writing", plan_writing()}};
 }
 
 const models::ModelEntry*
@@ -7941,6 +8256,225 @@ Controller::set_micro(const Json& changes)
 }
 
 Json
+Controller::plan_writing() const
+{
+  const auto row = [&](const models::ModelEntry* e, const char* need) {
+    return Json{{"id", e->id},
+                {"name", e->name},
+                {"state", models::to_str(_store->info(*e).state)},
+                {"need", need}};
+  };
+  const auto by_id = [&](const char* id) { return _catalog.find(id); };
+  const bool engine = _engine && _engine->available();
+  Json f = Json::array();
+  // Shots and camera: always (no model) where the engine has the stage.
+  f.push_back({{"id", "shots"},
+               {"on", true},
+               {"switchable", false},
+               {"ready", engine && _engine->supports(
+                                       engine::kOpDetectShots)},
+               {"by", ""},
+               {"models", Json::array()}});
+  // People: PersonViT and its detector; named by a model that sees.
+  {
+    Json ms = Json::array();
+    const auto* reid = people_model_();
+    const auto* vitb = by_id("personvit-msmt-vitb");
+    if (const auto* shown = reid ? reid : vitb) {
+      ms.push_back(row(shown, "needs"));
+      if (const auto* d = shown->requires_models.empty()
+                              ? nullptr
+                              : _catalog.find(shown->requires_models.front())) {
+        ms.push_back(row(d, "needs"));
+      }
+    }
+    // Who names them: the helper where it sees and is here, else what
+    // captions pictures here -- else, to download, the small LFM3-VL.
+    const Captioner who = captioner_();
+    const auto* helper = assistant_model();
+    const auto* namer =
+        helper && sees_(*helper) &&
+                _store->info(*helper).state ==
+                    models::InstallState::Installed
+            ? helper
+        : who.model ? who.model
+                    : by_id("lfm3-vl-2b");
+    if (namer) {
+      ms.push_back(row(namer, "names"));
+    }
+    f.push_back({{"id", "people"},
+                 {"on", _plan_people},
+                 {"switchable", true},
+                 {"ready", engine && reid != nullptr},
+                 {"by", reid ? reid->name : std::string()},
+                 {"models", std::move(ms)}});
+  }
+  // Each shot told: a helper that watches video.
+  {
+    const auto* m = operation_model_(models::Capability::VideoSummary, "",
+                                     assistant_model());
+    Json ms = Json::array();
+    const bool here =
+        m && _store->info(*m).state == models::InstallState::Installed;
+    if (m) {
+      ms.push_back(row(m, "needs"));
+    } else if (const auto* q = by_id("qwen3.5-9b")) {
+      ms.push_back(row(q, "needs"));
+    }
+    f.push_back({{"id", "summary"},
+                 {"on", _plan_summary},
+                 {"switchable", true},
+                 {"ready", engine && here},
+                 {"by", here ? m->name : std::string()},
+                 {"models", std::move(ms)}});
+  }
+  // What is said and heard: a speech model, its voice detector, the
+  // sound tagger (optional: the sounds alone).
+  {
+    const auto* m = operation_model_(models::Capability::Transcribe, "");
+    const auto* shown = m ? m : by_id("qwen3-asr-0.6b");
+    Json ms = Json::array();
+    bool ready = engine && m &&
+                 _store->info(*m).state == models::InstallState::Installed;
+    if (shown) {
+      ms.push_back(row(shown, "needs"));
+      const Json listen = jget(jget(shown->engine, "vpipe", Json::object()),
+                               "listen", Json::object());
+      for (const auto& [key, need] :
+           {std::pair{"vad", "needs"}, std::pair{"tagger", "optional"}}) {
+        const auto id = jget<std::string>(listen, key, "");
+        if (const auto* e = id.empty() ? nullptr : _catalog.find(id)) {
+          ms.push_back(row(e, need));
+          if (std::string_view(need) == "needs" &&
+              _store->info(*e).state != models::InstallState::Installed) {
+            ready = false;
+          }
+        }
+      }
+    }
+    f.push_back({{"id", "transcript"},
+                 {"on", _plan_transcript},
+                 {"switchable", true},
+                 {"ready", ready},
+                 {"by", ready ? m->name : std::string()},
+                 {"models", std::move(ms)}});
+  }
+  // The voice taken out of the music before it is heard: a vocals
+  // separator (BS-RoFormer).
+  {
+    const auto vocals_split = [](const models::ModelEntry& e) {
+      return jget<std::string>(
+                 jget(jget(e.engine, "vpipe", Json::object()), "separate",
+                      Json::object()),
+                 "split", "") == "vocals";
+    };
+    const auto* m = operation_model_(models::Capability::AudioSeparate, "",
+                                     nullptr, vocals_split);
+    const bool here =
+        m && _store->info(*m).state == models::InstallState::Installed;
+    Json ms = Json::array();
+    if (const auto* shown = m ? m : by_id("bs-roformer-vocals")) {
+      ms.push_back(row(shown, "needs"));
+    }
+    f.push_back({{"id", "separate"},
+                 {"on", _plan_separate},
+                 {"switchable", true},
+                 {"ready", engine && here},
+                 {"by", here ? m->name : std::string()},
+                 {"models", std::move(ms)}});
+  }
+  // The music's tempo: the engine's beat tracker, no model.
+  f.push_back({{"id", "tempo"},
+               {"on", _plan_tempo},
+               {"switchable", true},
+               {"ready", engine && _engine->supports(engine::kOpTrackBeats)},
+               {"by", ""},
+               {"models", Json::array()}});
+  // The subtitles and the words on screen: Vision, on this Mac.
+  for (const auto& [id, on] : {std::pair{"subtitles", _plan_subtitles},
+                               std::pair{"text", _plan_text}}) {
+    f.push_back({{"id", id},
+                 {"on", on},
+                 {"switchable", true},
+                 {"ready", true},
+                 {"by", ""},
+                 {"models", Json::array()}});
+  }
+  return {{"features", std::move(f)},
+          {"every", _plan_every},
+          {"every_frames", _plan_every_frames},
+          {"size", _plan_size},
+          {"language", _plan_language},
+          {"video_size", _video_size}};
+}
+
+Status
+Controller::set_plan_writing(const Json& changes)
+{
+  if (!changes.is_object()) {
+    return make_error(Code::InvalidArgument, "plan writing: an object");
+  }
+  const fs::path file = _paths.support / "assistant.json";
+  Json j = read_settings(file);
+  Json pw = jget(j, "plan_writing", Json::object());
+  for (const auto& [k, field] :
+       {std::pair{"people", &_plan_people},
+        std::pair{"summary", &_plan_summary},
+        std::pair{"transcript", &_plan_transcript},
+        std::pair{"tempo", &_plan_tempo},
+        std::pair{"subtitles", &_plan_subtitles},
+        std::pair{"text", &_plan_text},
+        std::pair{"separate", &_plan_separate}}) {
+    if (changes.contains(k)) {
+      *field = jget(changes, k, *field);
+      pw[k] = *field;
+    }
+  }
+  if (changes.contains("every")) {
+    _plan_every = std::clamp(jget(changes, "every", 0.0), 0.0, 60.0);
+    pw["every"] = _plan_every;
+    _plan_every_frames = 0;
+    pw["every_frames"] = 0;
+  }
+  if (changes.contains("every_frames")) {
+    const int n = jget(changes, "every_frames", 0);
+    if (n < 0 || n > 64) {
+      return make_error(Code::InvalidArgument,
+                        "plan writing: every_frames 0 ... 64");
+    }
+    _plan_every_frames = n;
+    pw["every_frames"] = n;
+    if (n > 0) {
+      _plan_every = 0;
+      pw["every"] = 0.0;
+    }
+  }
+  if (changes.contains("size")) {
+    const auto s = jget<std::string>(changes, "size", "");
+    if (!s.empty() && s != "standard" && s != "high" && s != "highest") {
+      return make_error(Code::InvalidArgument,
+                        "plan writing: size standard | high | highest");
+    }
+    _plan_size = s;
+    pw["size"] = s;
+  }
+  if (changes.contains("language")) {
+    const auto l = jget<std::string>(changes, "language", "");
+    if (l != "en" && l != "zh") {
+      return make_error(Code::InvalidArgument,
+                        "plan writing: language en | zh");
+    }
+    _plan_language = l;
+    pw["language"] = l;
+  }
+  j["plan_writing"] = pw;
+  VALTZ_TRY(write_settings(file, j));
+  post_("assistant.changed", JobId{},
+        {{"plan_writing", plan_writing()}});
+  return ok_status();
+}
+
+Json
 Controller::asset_naming() const
 {
   const std::string who = summarizer_();
@@ -8009,6 +8543,7 @@ kind_word(project::AssetKind k, const std::string& language)
   case project::AssetKind::Video: return zh ? "视频" : "Video";
   case project::AssetKind::Audio: return zh ? "音频" : "Audio";
   case project::AssetKind::RefMod: return "RefMod";
+  case project::AssetKind::Scene: return zh ? "场景" : "Scene";
   default: return zh ? "素材" : "Asset";
   }
 }
@@ -8297,6 +8832,13 @@ Controller::submit_micro_(JobId id, std::string title, std::string text,
     case engine::JobEventKind::Finished:
       VALTZ_LOG_INFO("micro", "job {} said: {}", ev.job.str(),
                      std::string(utf8_prefix(one_line(*said), 200)));
+      // Its answer, its reasoning left out where it closed: a reasoning
+      // model's quotes and drafts read as JSON before its answer (Qwen4
+      // writing a plan's actions: the reply read as one of its places).
+      if (const std::string after = assist::outside_thinking(*said);
+          after.find_first_not_of(" \t\r\n") != std::string::npos) {
+        *said = after;
+      }
       reply(said->empty() ? std::nullopt
                           : std::optional<std::string>(*said));
       finish_job_(ev.job, JobState::Finished, "");
@@ -10904,6 +11446,11 @@ Controller::generate_image(GenerateImageRequest req)
   r.deterministic = false;
   r.params = {{"prompt", templated(*m, prompt)},
               {"seed", req.seed >= 0 ? req.seed : random_seed()}};
+  if (req.transparent) {
+    VALTZ_ASSIGN(std::string wrapped, transparent_words(*m, prompt));
+    r.params["prompt"] = templated(*m, std::move(wrapped));
+    r.params["transparent"] = true;
+  }
   stamp_origin(r, *m);
   if (!req.negative.empty()) {
     r.params["negative"] = req.negative;
@@ -10937,6 +11484,14 @@ Controller::generate_image(GenerateImageRequest req)
       r.params["preview"] = false;
     }
     t.erase("preview");
+  }
+  // A TRANSPARENT picture decodes its VAE in f16: the codec's int8 (Fast's
+  // vae_i8_gemm) wipes Qwen-Image 2.1's fourth channel -- every pixel
+  // clear, measured -- whatever the preset says.
+  if (Json& t = r.params["tuning"]; req.transparent && t.is_object() &&
+                                    jget(t, "vae_i8_gemm", false)) {
+    t["vae_i8_gemm"] = false;
+    t.erase("vae_i8_gemm_tier");
   }
   // The base first: the engine reads input order.
   if (base) {
@@ -11484,6 +12039,36 @@ Controller::generate_video(GenerateVideoRequest req)
   const Json rg = jget(vp, "regenerate", Json());
   const int above = jget(rg, "above", 768);
   const bool past = rg.is_object() && std::min(width, height) > above;
+  // Favor's options: Custom's, else the preference's -- and a request
+  // that asks for no Turbo has none.
+  Json overrides = req.tuning.is_object() ? req.tuning : Json::object();
+  if (!req.turbo && !overrides.contains("turbo")) {
+    overrides["turbo"] = false;
+  }
+  // TaoMate's method makes a clip from words alone: one that opens on a
+  // picture takes the preset's Turbo LoRA instead -- unless its adapter
+  // runs as a plain LoRA, which an ordinary denoise opens on a picture
+  // with.
+  if ((req.first || req.last || refs || req.audio_guide ||
+       !req.pins.empty()) &&
+      !jget(overrides, "taomate_lora", false)) {
+    overrides["taomate"] = false;
+  }
+  // Regenerated asked for outright: over a Custom that has it off.
+  if (req.regenerate.value_or(false) &&
+      !jget(overrides, "two_pass", true)) {
+    overrides.erase("two_pass");
+  }
+  // A clip CONTINUED is settled as one (TuningContext::continuation): the
+  // catalog's continuation presets, not the ones that keep a picture.
+  auto tctx = tuning_context(*m);
+  tctx.continuation = req.continue_from.has_value();
+  tctx.control = req.control.has_value();
+  const auto* refine_by =
+      refine_with_(*m, tctx, overrides, width, height,
+                   req.regenerate.value_or(true) && !req.inpaint_mask);
+  Json settled = models::resolve_tuning(*m, tctx, req.preference, false,
+                                        overrides);
   // A continuation too: drafted from the clip's own latents -- a
   // regenerated clip keeps its draft's -- and regenerated as it was.
   // pi-H3's DWD adapter decodes its last step's FEATURES to frames, no
@@ -11499,7 +12084,18 @@ Controller::generate_video(GenerateVideoRequest req)
   const bool ultra = jget(req.tuning, "ultraframe", false);
   // TWO PASSES are too. Asked for by name and not to be had, refused:
   // never quietly made in one, nor enlarged another way.
-  const bool two_pass = jget(req.tuning, "two_pass", false) && !ultra;
+  // -- by the model's own DiT here; by a refiner, below.
+  const bool two_pass = models::own_two_pass(req.tuning) && !ultra;
+  if (const auto by = jget<std::string>(req.tuning, "two_pass_by", "own");
+      jget(req.tuning, "two_pass", false) && !ultra && by != "own" &&
+      !tctx.two_pass_refiners.contains(by)) {
+    for (const auto* re : refiners_of_(*m)) {
+      if (refiner_by_(*re) == by) {
+        return make_error(Code::NotFound, msg::kRegenerateNotHere,
+                          {{"model", m->name}});
+      }
+    }
+  }
   if (two_pass && jget(vp, "two_pass", Json()).is_object()) {
     if (!_engine || !_engine->second_passes()) {
       return make_error(Code::Unsupported, msg::kTwoPassEngine);
@@ -11548,11 +12144,18 @@ Controller::generate_video(GenerateVideoRequest req)
       }
     }
   }
+  // BY A REFINER: by itself past the trained size, or asked for (Custom's
+  // two passes) -- of a draft smaller than the clip: one as large is the
+  // clip, made in one pass. (`regenerate: false` is in `settled` already:
+  // no pass by itself, but one asked for is made.)
+  const auto [draft_w, draft_h] =
+      models::draft_size(settled, width, height, align);
+  const bool refined =
+      jget(settled, "two_pass", false) && !models::own_two_pass(settled);
   const models::ModelEntry* refiner =
-      past && !pi_dwd && !flash && !ultra && !two_pass &&
-              !req.inpaint_mask &&
-              req.regenerate.value_or(true)
-          ? refiner_of_(*m) : nullptr;
+      refined && !pi_dwd && !flash && !ultra && !req.inpaint_mask &&
+              std::min(draft_w, draft_h) < std::min(width, height)
+          ? refine_by : nullptr;
   if (past && pi_dwd) {
     VALTZ_LOG_INFO("generate", "pi-H3 DWD past {}P: made at its size in "
                    "one pass (no latent to refine)", above);
@@ -11569,39 +12172,6 @@ Controller::generate_video(GenerateVideoRequest req)
     return make_error(Code::NotFound, msg::kRegenerateNotHere,
                       {{"model", m->name}});
   }
-  // The draft: `draft` (768) on the short side, the clip's shape on the
-  // model's grid.
-  int draft_w = width, draft_h = height;
-  if (refiner) {
-    const int d = jget(rg, "draft", above);
-    const auto other = [&](int along, int across) {
-      const double v = static_cast<double>(d) * along / across;
-      return std::max(align, static_cast<int>(std::lround(v / align)) *
-                                 align);
-    };
-    draft_w = width >= height ? other(width, height) : d;
-    draft_h = width >= height ? d : other(height, width);
-  }
-  // Favor's options: Custom's, else the preference's -- and a request
-  // that asks for no Turbo has none.
-  Json overrides = req.tuning.is_object() ? req.tuning : Json::object();
-  if (!req.turbo && !overrides.contains("turbo")) {
-    overrides["turbo"] = false;
-  }
-  // TaoMate's method makes a clip from words alone: one that opens on a
-  // picture takes the preset's Turbo LoRA instead -- unless its adapter
-  // runs as a plain LoRA, which an ordinary denoise opens on a picture
-  // with.
-  if ((req.first || req.last || refs || req.audio_guide ||
-       !req.pins.empty()) &&
-      !jget(overrides, "taomate_lora", false)) {
-    overrides["taomate"] = false;
-  }
-  // A clip CONTINUED is settled as one (TuningContext::continuation): the
-  // catalog's continuation presets, not the ones that keep a picture.
-  auto tctx = tuning_context(*m);
-  tctx.continuation = req.continue_from.has_value();
-  tctx.control = req.control.has_value();
   // A FRAME (catalog `frame`) is first refused for want of a DiT: the
   // preset's LoRAs are for one.
   const bool frame = _store->info(*m).frame;
@@ -11624,9 +12194,49 @@ Controller::generate_video(GenerateVideoRequest req)
   stamp_origin(r, *m);
   // The adapter or branch is part of what made the clip: a rebuild
   // applies it too.
-  apply_tuning_(r, *m, models::resolve_tuning(*m, tctx, req.preference,
-                                              false, overrides),
-                req.steps);
+  // (Refined by a refiner, or in one pass: the two passes' own values say
+  // nothing of the clip -- `draft` and `regenerate` below do.)
+  if (!models::own_two_pass(settled)) {
+    for (auto it = settled.begin(); it != settled.end();) {
+      const bool size = it.key().starts_with("two_pass_size_by") ||
+                        it.key() == "two_pass_scale" ||
+                        it.key() == "two_pass_edge";
+      it = it.key().starts_with("two_pass") &&
+                   !(size && jget(settled, "ultraframe", false))
+               ? settled.erase(it) : std::next(it);
+    }
+  }
+  apply_tuning_(r, *m, settled, req.steps);
+  // A VIDEO TOKEN ATTENTION MAP: its groups in the clip's LATENT frames,
+  // now its length is known -- the tail it redoes joins the first group.
+  // Not beside VDN's linear branch or TaoMate's streaming DiT: each
+  // replaces the attention the map shapes (vpipe refuses them).
+  if (req.video_attention.is_object()) {
+    if (!jget(vp, "video_attention", false)) {
+      return make_error(Code::Unsupported, msg::kAttentionMapNotForModel,
+                        {{"model", m->name}});
+    }
+    if (!video_attention()) {
+      return make_error(Code::Unsupported, msg::kAttentionMapNeedsEngine);
+    }
+    const Json t = jget(r.params, "tuning", Json::object());
+    if (jget(t, "vdn", false)) {
+      return make_error(Code::InvalidArgument, msg::kAttentionMapWithOption,
+                        {{"option", "VDN"}});
+    }
+    if (jget(t, "taomate", false) && !jget(t, "taomate_lora", false)) {
+      return make_error(Code::InvalidArgument, msg::kAttentionMapWithOption,
+                        {{"option", "TaoMate"}});
+    }
+    VALTZ_ASSIGN(auto keys,
+                 assist::attention_keys(req.video_attention,
+                                        static_cast<int>(overlap), frames));
+    r.params["video_attention"] = {{"map", keys.map},
+                                   {"chunk_frames", keys.chunk_frames},
+                                   {"pins", keys.pins_follow ? "chunk"
+                                                             : "all"},
+                                   {"asked", req.video_attention}};
+  }
   // Its FRAME alone (catalog `frame`: its configs, no weights): a DiT
   // given apart runs it -- HyperFlow H3 Flash, pi-H3's pruned DiT, one
   // dropped on Custom, a Draw Things file -- else nothing would.
@@ -11732,7 +12342,7 @@ Controller::generate_video(GenerateVideoRequest req)
       // (Two passes keep the second's, the clip's size: past what one
       // pass makes, a continuation is drafted smaller and could not
       // take them.)
-      !(two_pass && past)) {
+      !(models::own_two_pass(settled) && past)) {
     r.params["keep_latents"] = true;
   }
   if (req.tensor_parallel.is_object()) {
@@ -12883,8 +13493,17 @@ Controller::run_asset_operation(AssetOpRequest req)
   if (op->name == "beats") {
     return track_beats_(req, *p, a);
   }
+  if (op->name == "shots") {
+    return detect_shots_(req, *p, a);
+  }
+  if (op->name == "clay") {
+    return clay_(req, *op, *p, a);
+  }
   if (op->name == "depth" || op->name == "pose" || op->name == "edges") {
     return guide_(req, *op, *p, a);
+  }
+  if (op->name == "mesh" || op->name == "gaussians") {
+    return to_3d_(req, *op, *p, a);
   }
   return upscale_(req, *p, a);
 }
@@ -13116,7 +13735,24 @@ Controller::refiner_runs_(const models::ModelEntry& re) const
 bool
 Controller::upscaler_runs_(const models::ModelEntry& e) const
 {
-  if (e.role != "upscale" || !_engine || !_engine->available()) {
+  if (!_engine || !_engine->available()) {
+    return true;
+  }
+  // A scene's Gaussians (Depth Anything 3), a moving scene's (NoPo4D):
+  // on a vpipe with its stage.
+  if (e.role == "gaussians") {
+    const Json g = jget(jget(e.engine, "vpipe", Json::object()), "gaussians",
+                        Json::object());
+    if (jget(g, "moving", false)) {
+      return _engine->supports(engine::kOpMovingGaussians);
+    }
+    if (jget(g, "picture_only", false)) {
+      return _engine->supports(engine::kOpScenePicture);
+    }
+    return !jget(g, "scene", false) ||
+           _engine->supports(engine::kOpSceneGaussians);
+  }
+  if (e.role != "upscale") {
     return true;
   }
   const auto kind = jget<std::string>(
@@ -13131,6 +13767,47 @@ Controller::upscaler_runs_(const models::ModelEntry& e) const
   }
   return kind != "kandinsky" ||
          _engine->supports(engine::kOpUpscaleKandinsky);
+}
+
+std::string
+Controller::refiner_by_(const models::ModelEntry& re)
+{
+  return jget(jget(jget(re.engine, "vpipe", Json::object()), "regenerate",
+                   Json::object()),
+              "in_context", false)
+             ? "regenerate-ic" : "regenerate";
+}
+
+const models::ModelEntry*
+Controller::refine_with_(const models::ModelEntry& m,
+                         models::TuningContext& ctx, const Json& overrides,
+                         int width, int height, bool itself) const
+{
+  // The size says whether a refiner is taken by itself; the values, which
+  // one -- its options laid in the first's place.
+  const Json rg = jget(jget(m.engine, "vpipe", Json::object()),
+                       "regenerate", Json());
+  ctx.past = itself && rg.is_object() &&
+             std::min(width, height) > jget(rg, "above", 768);
+  const auto by = overrides.is_object()
+                      ? jget<std::string>(overrides, "two_pass_by", "")
+                      : std::string();
+  if (ctx.two_pass_refiners.contains(by) && by != ctx.refiner_by) {
+    for (const auto* r : refiners_of_(m)) {
+      if (refiner_by_(*r) == by && refiner_runs_(*r)) {
+        ctx.refiner = r;
+        ctx.refiner_values = upscale_tuning(*r);
+        ctx.refiner_by = by;
+        const auto* fd = _catalog.find(jget<std::string>(
+            jget(jget(r->engine, "vpipe", Json::object()), "regenerate",
+                 Json::object()),
+            "fast_decoder", ""));
+        ctx.fast_decoder_installed = fd && coming_(*fd);
+        break;
+      }
+    }
+  }
+  return ctx.refiner;
 }
 
 const models::ModelEntry*
@@ -13305,12 +13982,33 @@ Controller::transcribe_(const AssetOpRequest& req, project::Project& p,
   if (!tagger.empty() && installed(tagger)) {
     r.params["tagger"] = tagger;
   }
+  // Its VOICE apart, where one is given (a separator's vocals of it):
+  // what the speech is heard from, the music out of the way; the sounds
+  // still heard in the whole (DESIGN §4ab).
+  std::optional<project::Asset> voice;
+  if (const auto v = jget<std::string>(req.options, "voice", "");
+      !v.empty()) {
+    auto id = AssetId::parse(v);
+    auto a = id ? p.asset(*id) : Result<project::Asset>(make_error(
+                                     Code::NotFound, "no voice"));
+    if (!a.ok() || a->kind != project::AssetKind::Audio) {
+      return make_error(Code::InvalidArgument, msg::kTranscribeNeedsSound,
+                        {{"name", v}});
+    }
+    voice = *a;
+  }
   if (const auto language = jget<std::string>(req.options, "language", "");
       !language.empty()) {
     r.params["language"] = language;
   }
   const bool drawn = src.cls == project::AssetClass::Composition;
   r.inputs.push_back({"source", src.id, drawn ? 0 : src.head});
+  if (voice) {
+    r.inputs.push_back({"voice", voice->id,
+                        voice->cls == project::AssetClass::Composition
+                            ? 0
+                            : voice->head});
+  }
   stamp_origin(r, *m);
   std::vector<OpMade> made;
   made.push_back({std::format("{} transcript", src.name),
@@ -13369,6 +14067,78 @@ Controller::track_beats_(const AssetOpRequest& req, project::Project& p,
       [&](const std::vector<AssetId>&) {
         (void)p.update_asset(media, [&](project::Asset& a) {
           a.beats = was;
+          return ok_status();
+        });
+      });
+}
+
+Result<Controller::AssetOpResult>
+Controller::detect_shots_(const AssetOpRequest& req, project::Project& p,
+                          const project::Asset& src)
+{
+  // A clip, or a timeline with a picture: every frame of it read.
+  const bool drawn = src.cls == project::AssetClass::Composition;
+  if (src.kind != project::AssetKind::Video ||
+      (!drawn && src.head == 0)) {
+    return make_error(Code::InvalidArgument, msg::kShotsNeedPicture,
+                      {{"name", src.name}});
+  }
+  if (!_engine || !_engine->supports(engine::kOpDetectShots)) {
+    return make_error(Code::Unsupported, msg::kEngineCannotRun,
+                      {{"operation", std::string(engine::kOpDetectShots)}});
+  }
+  // No model: the plugin's own arithmetic, the same shots every time.
+  project::Recipe r;
+  r.op = std::string(engine::kOpDetectShots);
+  r.deterministic = true;
+  r.params = {{"name", src.name}};
+  for (const char* k : {"cut_threshold", "min_shot_frames",
+                        "detector_units"}) {
+    if (req.options.contains(k) && req.options[k].is_number()) {
+      r.params[k] = req.options[k];
+    }
+  }
+  // PEOPLE, where a re-identifier and its detector are here (unless
+  // asked not to): who is in each shot -- the plan's subjects -- and
+  // their boxes left out of the camera's motion.
+  // (Its reading's version: 2 the picture's area and each person's views
+  // -- a plan reuses no older one.)
+  r.params["shots_version"] = 2;
+  if (jget(req.options, "people", true)) {
+    if (const auto* reid = people_model_()) {
+      r.params["reid"] = reid->id;
+      r.params["detector"] = reid->requires_models.front();
+    }
+  }
+  r.inputs.push_back({"source", src.id, drawn ? 0 : src.head});
+  std::vector<OpMade> made;
+  made.push_back({std::format("{} shots", src.name),
+                  project::AssetKind::Text, std::move(r), ""});
+  // Attached to the clip as its bookmarks in the same command (an undo
+  // takes both back): its timelines show where each shot begins.
+  const ProjectId pid = req.project;
+  const AssetId media = src.id;
+  return make_from_(
+      req.project, p, src, std::move(made), true,
+      [&](const std::vector<AssetId>& ids) {
+        (void)p.update_asset(ids.front(), [](project::Asset& b) {
+          b.tags.push_back("shots");
+          return ok_status();
+        });
+        (void)p.update_asset(media, [&](project::Asset& a) {
+          if (std::ranges::find(a.bookmarks, ids.front()) ==
+              a.bookmarks.end()) {
+            a.bookmarks.push_back(ids.front());
+          }
+          return ok_status();
+        });
+        post_("assets.changed", JobId{}, {{"project", pid},
+                                          {"asset", media},
+                                          {"reason", "bookmarks"}});
+      },
+      [&](const std::vector<AssetId>& ids) {
+        (void)p.update_asset(media, [&](project::Asset& a) {
+          std::erase(a.bookmarks, ids.front());
           return ok_status();
         });
       });
@@ -13466,6 +14236,9 @@ Controller::bookmarks_in_(const project::Project& p, const project::Asset& t)
     return media::bookmarks_from_summary(
         jget(v->outputs, "summary", Json()));
   }
+  if (r->op == engine::kOpDetectShots) {
+    return media::bookmarks_from_shots(jget(v->outputs, "shots", Json()));
+  }
   return {};
 }
 
@@ -13510,7 +14283,8 @@ Controller::attach_bookmarks(ProjectId pid, AssetId media, AssetId text,
                  : Result<project::Recipe>(make_error(Code::NotFound, ""));
     if (t.kind != project::AssetKind::Text || !r.ok() ||
         (r->op != engine::kOpTranscribeAudio &&
-         r->op != engine::kOpSummarizeVideo)) {
+         r->op != engine::kOpSummarizeVideo &&
+         r->op != engine::kOpDetectShots)) {
       return make_error(Code::InvalidArgument, msg::kNotBookmarks,
                         {{"name", t.name}});
     }
@@ -13564,13 +14338,27 @@ Controller::summarize_(const AssetOpRequest& req, project::Project& p,
   const models::ModelEntry* m = operation_model_(
       models::Capability::VideoSummary, req.model, assistant_model());
   if (!m) {
+    VALTZ_LOG_WARN("summary", "no watcher: engine {} runs {} model '{}'",
+                   _engine && _engine->available(),
+                   engine_runs_(models::Capability::VideoSummary), req.model);
     return make_error(Code::NotFound, msg::kNoVideoWatcher);
   }
   // How often: as asked, else the setting -- Auto by the clip's length,
   // a timeline's by its own frames.
   double every = jget(req.options, "every", 0.0);
+  // Every so many of its own frames: at its rate, so each mark falls on a
+  // frame (the sampler takes the first at or past it, half a frame early
+  // on time) -- its frames themselves, none between.
+  const int every_frames = jget(req.options, "every_frames", 0);
+  if (every_frames > 0) {
+    if (auto n = clip_frames_(p, src); n.ok() && n->second.num > 0) {
+      every = every_frames / n->second.to_double();
+    }
+  }
   if (every > 0) {
-    every = std::clamp(every, 0.125, 60.0);
+    // Eight a second at most -- but its own frames as asked (every two of
+    // a 60 fps clip: thirty a second).
+    every = std::clamp(every, every_frames > 0 ? 1.0 / 120 : 0.125, 60.0);
   } else {
     double seconds = 0;
     if (auto n = clip_frames_(p, src); n.ok() && n->second.num > 0) {
@@ -13599,6 +14387,29 @@ Controller::summarize_(const AssetOpRequest& req, project::Project& p,
               {"max_width", most.width},
               {"max_height", most.height},
               {"language", assist::language_name(_cfg.language)}};
+  // Told shot by shot (a plan written from the clip, DESIGN §4ab): cut
+  // where its shots begin, each described to be made again, in the
+  // language asked.
+  if (const Json cuts = jget(req.options, "cuts", Json());
+      cuts.is_array() && !cuts.empty()) {
+    r.params["cuts"] = cuts;
+  }
+  if (every_frames > 0) {
+    r.params["every_frames"] = every_frames;
+  }
+  if (jget<std::string>(req.options, "prompt", "") == "shots") {
+    r.params["prompt"] = "shots";
+    // Its shot prompt's version: 2 asks each shot's lighting too, 3
+    // leaves the subtitles over the picture out (read apart), 4 watches
+    // each shot whole (its frames thinned over it, not cut in pieces), 5
+    // tells it in timed MOMENTS too, its frames fitted to the tower's
+    // video budget, 6 its SETTING (the places it is set in).
+    r.params["shot_prompt"] = 6;
+  }
+  if (auto lang = jget<std::string>(req.options, "language", "");
+      !lang.empty()) {
+    r.params["language"] = lang;
+  }
   r.inputs.push_back({"source", src.id, drawn ? 0 : src.head});
   stamp_origin(r, *m);
   std::vector<OpMade> made;
@@ -13611,10 +14422,12 @@ Result<Controller::AssetOpResult>
 Controller::separate_(const AssetOpRequest& req, const AssetOperation& op,
                       project::Project& p, const project::Asset& src)
 {
-  // A sound: imported, made, or a composition of sound alone -- its mix.
+  // A sound: imported, made, or a composition of sound alone -- its mix;
+  // or a clip with sound (a composition's: its mix).
   const bool drawn = src.cls == project::AssetClass::Composition;
-  if (src.kind != project::AssetKind::Audio || !sounds_(p, src, 0) ||
-      (!drawn && src.head == 0)) {
+  if ((src.kind != project::AssetKind::Audio &&
+       src.kind != project::AssetKind::Video) ||
+      !sounds_(p, src, 0) || (!drawn && src.head == 0)) {
     return make_error(Code::InvalidArgument, msg::kSeparateNeedsSound,
                       {{"name", src.name}});
   }
@@ -13665,6 +14478,82 @@ Controller::separate_(const AssetOpRequest& req, const AssetOperation& op,
     made.push_back({std::format("{} {}", src.name, source),
                     project::AssetKind::Audio, r, source});
   }
+  return make_from_(req.project, p, src, std::move(made), true);
+}
+
+Result<Controller::AssetOpResult>
+Controller::clay_(const AssetOpRequest& req, const AssetOperation& op,
+                  project::Project& p, const project::Asset& src)
+{
+  // A picture or a clip -- a file, or a composition drawn whole -- as the
+  // other guides take one.
+  const bool clip = src.kind == project::AssetKind::Video;
+  const bool drawn = src.cls == project::AssetClass::Composition ||
+                     src.cls == project::AssetClass::Still ||
+                     src.cls == project::AssetClass::Markup;
+  if ((!clip && src.kind != project::AssetKind::Image) ||
+      (!drawn && src.head == 0)) {
+    return make_error(Code::InvalidArgument, msg::kGuideKind,
+                      {{"name", src.name}});
+  }
+  if (!_engine || !_engine->supports(engine::kOpExtractClay)) {
+    return make_error(Code::Unsupported, msg::kClayNeedsEngine);
+  }
+  const Json& o = req.options;
+  // Its people by a normal model (the one asked, else Auto's), the rest
+  // by a depth model -- the subject as asked, else people where a normal
+  // model is here, else the scene.
+  // A depth model asked for by `model` is the depth's.
+  const models::ModelEntry* asked =
+      req.model.empty() || req.model == "auto" ? nullptr
+                                               : _catalog.find(req.model);
+  const bool asked_depth =
+      asked && asked->has(models::Capability::EstimateDepth) &&
+      !asked->has(models::Capability::EstimateNormals);
+  const models::ModelEntry* normal =
+      operation_model_(models::Capability::EstimateNormals,
+                       asked && !asked_depth ? req.model : "auto");
+  if (normal && !normal->has(models::Capability::EstimateNormals)) {
+    normal = nullptr;
+  }
+  std::string subject = jget<std::string>(o, "subject", "");
+  if (subject != "people" && subject != "scene" && subject != "both") {
+    subject = normal ? "people" : "scene";
+  }
+  const models::ModelEntry* depth =
+      subject == "people"
+          ? nullptr
+          : operation_model_(models::Capability::EstimateDepth,
+                             asked_depth
+                                 ? req.model
+                                 : jget<std::string>(o, "depth_model",
+                                                     "auto"));
+  if (subject != "scene" && !normal) {
+    return make_error(Code::NotFound, msg::kNoNormalModel);
+  }
+  if (subject != "people" && !depth) {
+    return make_error(Code::NotFound, msg::kNoDepthModel);
+  }
+  project::Recipe r;
+  r.op = std::string(engine::kOpExtractClay);
+  r.model = subject == "scene" ? depth->id : normal->id;
+  r.deterministic = true;
+  r.params = {{"name", src.name}, {"intermediate", intermediate_of(p)},
+              {"subject", subject}};
+  if (subject == "both") {
+    r.params["depth_model"] = depth->id;
+  }
+  r.params["short_side"] = std::clamp(
+      jget(o, "short_side", clip ? 768 : 0), 0, 4320);
+  const auto light = jget<std::string>(o, "light", "left");
+  r.params["light"] = light == "right" || light == "top" || light == "front"
+                          ? light
+                          : "left";
+  r.inputs.push_back({"source", src.id, drawn ? 0 : src.head});
+  stamp_origin(r, subject == "scene" ? *depth : *normal);
+  std::vector<OpMade> made;
+  made.push_back({std::format("{} {}", src.name, op.makes.front()),
+                  src.kind, std::move(r), ""});
   return make_from_(req.project, p, src, std::move(made), true);
 }
 
@@ -13755,7 +14644,8 @@ Controller::guide_(const AssetOpRequest& req, const AssetOperation& op,
     if (!detector.empty()) {
       r.params["detector"] = detector;
     }
-    // The checkpoint by its file: the gated mirror's folder holds several.
+    // The checkpoint by its file, where a row names one (a folder of
+    // several; Sapiens 2's are each a repo's folder, read whole).
     if (!m->file.empty()) {
       r.params["checkpoint"] = m->file;
     }
@@ -13766,6 +14656,12 @@ Controller::guide_(const AssetOpRequest& req, const AssetOperation& op,
     r.params["family"] = family;
     const bool rtmw = family == "rtmw";
     r.params["batch"] = jget(pose, "batch", rtmw ? 8 : 4);
+    // Its scores onto 0...1 (catalog pose `score_scale`: RTMW's raw SimCC
+    // peaks run to ~10, Sapiens' heatmap peaks to ~1): the Confidence
+    // below means the same whichever model reads (the plugin's
+    // pose-tidy.h).
+    r.params["score_scale"] = std::clamp(jget(pose, "score_scale", 1.0),
+                                         0.001, 1000.0);
     r.params["flip_test"] = jget(o, "flip_test", rtmw || !clip);
     const auto style = jget<std::string>(o, "style", "openpose");
     r.params["style"] = style == "skeleton" ? "skeleton" : "openpose";
@@ -13783,12 +14679,342 @@ Controller::guide_(const AssetOpRequest& req, const AssetOperation& op,
                                         4.0);
     const auto over = jget<std::string>(o, "over", "black");
     r.params["over"] = over == "picture" ? "picture" : "black";
+    // A dancer and their mirror read as one: the reflection's readout
+    // taken out, the kept one filled from it (the plugin's mirror-pose.h)
+    // -- by the mirror twins of a layout it knows: COCO-WholeBody, COCO,
+    // Goliath (Sapiens 2's).
+    if (jget(o, "mirror", false)) {
+      const auto sk = jget<std::string>(pose, "skeleton", "");
+      if (sk != "coco_wholebody" && sk != "coco" && sk != "goliath") {
+        return make_error(Code::InvalidArgument, msg::kMirrorNeedsTwins,
+                          {{"model", m->name}});
+      }
+      r.params["mirror"] = true;
+      r.params["mirror_window"] = std::clamp(jget(o, "mirror_window", 90),
+                                             1, 900);
+    }
   }
   r.inputs.push_back({"source", src.id, drawn ? 0 : src.head});
   stamp_origin(r, *m);
   std::vector<OpMade> made;
   made.push_back({std::format("{} {}", src.name, op.makes.front()),
                   src.kind, std::move(r), ""});
+  return make_from_(req.project, p, src, std::move(made), true);
+}
+
+Result<Controller::AssetOpResult>
+Controller::to_3d_(const AssetOpRequest& req, const AssetOperation& op,
+                   project::Project& p, const project::Asset& src)
+{
+  // One picture -- a file, or a still drawn as it shows -- its object
+  // made 3-D. The subject is cut out by the engine (Vision's mask), a
+  // picture already transparent taken as it is.
+  const bool drawn = src.cls == project::AssetClass::Still ||
+                     src.cls == project::AssetClass::Markup;
+  // A CLIP -- its own, no layers -- for Gaussians alone: a model that
+  // reads a SCENE from views (catalog gaussians `scene`: Depth Anything 3)
+  // takes its frames spread over it.
+  const bool clip = src.kind == project::AssetKind::Video;
+  const bool mesh = op.name == "mesh";
+  if ((src.kind != project::AssetKind::Image && !clip) ||
+      (clip && (mesh || src.cls == project::AssetClass::Composition)) ||
+      (!drawn && src.head == 0)) {
+    return make_error(Code::InvalidArgument, msg::kTo3DKind,
+                      {{"name", src.name}});
+  }
+  const AssetOpTake* take = asset_op_take(op, src.kind);
+  const auto scene_of = [](const models::ModelEntry& e) {
+    return jget(jget(jget(e.engine, "vpipe", Json::object()), "gaussians",
+                     Json::object()),
+                "scene", false);
+  };
+  // A MOVING scene's model (NoPo4D, catalog gaussians `moving`) reads a
+  // clip's motion: a picture never gets it, and is refused it by name.
+  const auto moving_of = [](const models::ModelEntry& e) {
+    return jget(jget(jget(e.engine, "vpipe", Json::object()), "gaussians",
+                     Json::object()),
+                "moving", false);
+  };
+  // A PICTURE's model alone (DA3 Mono / Metric, catalog gaussians
+  // `picture_only`): a clip never gets it, and is refused it by name.
+  const auto picture_of = [](const models::ModelEntry& e) {
+    return jget(jget(jget(e.engine, "vpipe", Json::object()), "gaussians",
+                     Json::object()),
+                "picture_only", false);
+  };
+  if (!clip && !req.model.empty() && req.model != "auto") {
+    if (const auto* named = _catalog.find(req.model);
+        named && moving_of(*named)) {
+      return make_error(Code::InvalidArgument, msg::kMovingNeedsClip,
+                        {{"model", named->name}, {"name", src.name}});
+    }
+  }
+  if (clip && !req.model.empty() && req.model != "auto") {
+    if (const auto* named = _catalog.find(req.model);
+        named && picture_of(*named)) {
+      return make_error(Code::InvalidArgument, msg::kPictureOnlyModel,
+                        {{"model", named->name}, {"name", src.name}});
+    }
+  }
+  const models::ModelEntry* m =
+      clip ? operation_model_(*take->capability, req.model, nullptr,
+                              [&](const models::ModelEntry& e) {
+                                return scene_of(e) && !picture_of(e);
+                              })
+           : operation_model_(*take->capability, req.model, nullptr,
+                              [&](const models::ModelEntry& e) {
+                                return !moving_of(e);
+                              });
+  if (!m) {
+    return make_error(Code::NotFound,
+                      clip   ? msg::kNoSceneModel
+                      : mesh ? msg::kNoMeshModel
+                             : msg::kNoGaussiansModel);
+  }
+  const bool scene = scene_of(*m);
+  const Json& o = req.options;
+  const Json vp = jget(m->engine, "vpipe", Json::object());
+  project::Recipe r;
+  r.op = std::string(take->op);
+  r.model = m->id;
+  r.deterministic = true;
+  std::int64_t seed = jget<std::int64_t>(o, "seed", -1);
+  if (seed < 0) {
+    seed = static_cast<std::int64_t>(std::random_device{}() & 0x7fffffff);
+  }
+  r.params = {{"name", src.name}, {"seed", seed}};
+  // Favor: Fast the int8 Per Token tier (with SageAttention where the
+  // family takes it), Med int8 Accurate, Fine as the release runs. vpipe
+  // declines both on a GPU without matrix cores.
+  const auto favor = jget<std::string>(o, "favor", "med");
+  r.params["favor"] = favor == "fast" || favor == "fine" ? favor : "med";
+  Json tuning = Json::object();
+  if (favor != "fine") {
+    tuning["i8_gemm"] = true;
+    if (favor == "fast") {
+      tuning["i8_gemm_tier"] = "token";
+      if (mesh) {
+        tuning["sage_attn"] = true;
+        tuning["sage_pv8"] = true;
+      }
+    }
+  }
+  r.params["tuning"] = std::move(tuning);
+  if (mesh) {
+    // Its companions its `mesh` block names, by catalog id -- TRELLIS.2's
+    // sparse-structure decoder, the image encoder, Pixal3D's NAF:
+    // resolve_build_ hands their folders to the stage.
+    const Json comp = jget(vp, "mesh", Json::object());
+    for (const char* k : {"ss_decoder", "image_encoder", "naf"}) {
+      const auto id = jget<std::string>(comp, k, "");
+      if (id.empty()) {
+        continue;
+      }
+      const auto* ce = _catalog.find(id);
+      if (!ce || !coming_(*ce)) {
+        return make_error(Code::NotFound, msg::kModelNotInstalled,
+                          {{"model", ce ? ce->name : id}});
+      }
+      r.params[k] = id;
+    }
+    // Pixal3D reads POSED VIEWS: the engine lays the picture out as the
+    // front one.
+    if (jget(comp, "views", false)) {
+      r.params["views"] = true;
+    }
+    // A model whose mesh faces elsewhere than the viewport's front
+    // (Pixal3D's +Y) is turned about the up axis as it lands.
+    if (const double t = jget(comp, "turn", 0.0); t != 0) {
+      r.params["turn"] = t;
+    }
+    // Draft: TRELLIS.2's 512; a model without one (Pixal3D) its 1024
+    // cascade either way.
+    std::vector<std::string> pipes;
+    for (const auto& v : jget(comp, "pipelines", Json::array())) {
+      if (v.is_string()) pipes.push_back(v.get<std::string>());
+    }
+    const bool has512 = pipes.empty() ||
+        std::ranges::find(pipes, "512") != pipes.end();
+    // Fine: its 1536 cascade where it has one (Pixal3D's, vpipe's auto).
+    const bool has1536 = std::ranges::find(pipes, "auto") != pipes.end();
+    const auto detail = jget<std::string>(o, "detail", "full");
+    r.params["pipeline"] = detail == "draft" && has512  ? "512"
+                           : detail == "fine" && has1536 ? "auto"
+                                                         : "1024_cascade";
+    const auto tex = jget<std::string>(o, "texture", "uv");
+    r.params["texture"] = tex == "vertex" || tex == "none" ? tex : "uv";
+    r.params["faces"] = std::clamp(jget(o, "faces", 1000000), 10000,
+                                   4000000);
+    const int ts = jget(o, "texture_size", 2048);
+    r.params["texture_size"] = ts == 1024 || ts == 4096 ? ts : 2048;
+    r.params["steps"] = std::clamp(jget(o, "steps", 0), 0, 50);
+  } else if (scene) {
+    // A SCENE (Depth Anything 3): read at a long side its `sizes` offer
+    // (option `size`, the first by default: 504, the release's), a clip
+    // as `views` frames spread over it (2 .. its most, 12 asked unsaid).
+    const Json g = jget(vp, "gaussians", Json::object());
+    std::vector<int> sizes;
+    for (const auto& v : jget(g, "sizes", Json::array())) {
+      if (v.is_number_integer()) sizes.push_back(v.get<int>());
+    }
+    if (sizes.empty()) sizes.push_back(504);
+    const int size = jget(o, "size", sizes.front());
+    r.params["process_res"] =
+        std::find(sizes.begin(), sizes.end(), size) != sizes.end()
+            ? size : sizes.front();
+    r.params["scene"] = true;
+    if (clip) {
+      const int most = std::max(2, jget(g, "views", 24));
+      // A moving scene's frames: its `frames` unasked (16, NoPo4D's).
+      const int asked = jget(o, "views", jget(g, "frames", 12));
+      r.params["views"] = std::clamp(asked, 2, most);
+    }
+    // Moving (NoPo4D): the clip's frames one camera's, its motion kept --
+    // Valtz's moving cloud (DESIGN §6c), baked only on export.
+    if (moving_of(*m)) {
+      r.params["moving"] = true;
+    } else {
+      // Its OUTPUT (option `output`): "photo" -- the default -- each
+      // pixel placed at its depth in the photo's own colour, as ComfyUI's
+      // nodes show it; "gaussians" the model's Gaussian head's. Either
+      // keeps the nearest `far_keep` of each view's depths (0.5 .. 1,
+      // 0.85: the frustum's wide end left out).
+      // A picture's model (DA3 Mono / Metric) has no Gaussian head: a
+      // photo's cloud, its sky dropped, and always a lens -- its EXIF's,
+      // else a standard one (it guesses none).
+      const bool pic = picture_of(*m);
+      const auto out = jget<std::string>(o, "output", "photo");
+      r.params["output"] =
+          out == "gaussians" && !pic ? "gaussians" : "photo";
+      if (pic) {
+        r.params["picture_only"] = true;
+        // DEPTH PRO 2 (catalog gaussians `depth_pro`): its own config,
+        // no sky head; its focal-length estimator (`focal`) where it is
+        // here -- a picture's lens when its EXIF records none -- else a
+        // standard lens. The others (DA3 Mono / Metric): their sky.
+        const Json gb = jget(vp, "gaussians", Json::object());
+        if (jget(gb, "depth_pro", false)) {
+          r.params["depth_pro"] = true;
+          if (const auto f = jget<std::string>(gb, "focal", "");
+              !f.empty()) {
+            if (const auto* fe = _catalog.find(f);
+                fe && _store->info(*fe).state ==
+                          models::InstallState::Installed) {
+              r.params["focal_model"] = f;
+            }
+          }
+        } else {
+          r.params["sky"] = true;
+        }
+      }
+      r.params["far_keep"] =
+          std::clamp(jget(o, "far_keep", 0.85), 0.5, 1.0);
+      // A photo's cloud drops each view's least confident share
+      // (`drop_confidence`, 0 .. 0.95; 0.4 as DA3's own exporter); a
+      // picture taken through its own LENS where its EXIF records one
+      // (`lens` auto), or the model's guess ("model").
+      r.params["drop_confidence"] =
+          std::clamp(jget(o, "drop_confidence", 0.4), 0.0, 0.95);
+      r.params["lens"] =
+          jget<std::string>(o, "lens", "auto") == "model" ? "model" : "auto";
+    }
+  } else {
+    r.params["steps"] = std::clamp(jget(o, "steps", 20), 4, 50);
+    r.params["guidance_scale"] =
+        std::clamp(jget(o, "guidance_scale", 3.0), 1.0, 10.0);
+    // 32,768 .. 262,144, a multiple of 32.
+    const int n = std::clamp(jget(o, "gaussians", 262144), 32768, 262144);
+    r.params["gaussians"] = n / 32 * 32;
+  }
+  // CLEAN UP (option clean_up): "vision" -- the default -- the subject
+  // Vision finds (a transparent picture as it is); "none" the picture
+  // whole, nothing cut out; a model's id -- or true, the first here of
+  // Qwen-Image 2.1 Turbo and 2.1 -- an image edit first leaving the
+  // object alone on a clear ground, whole, the 3-D job made from that
+  // picture once it lands (a build waits for an input being made).
+  // Lighter cut-outs (a matting model) are to come as more choices.
+  // A scene is read WHOLE: nothing cut out or cleaned up (its ground is
+  // what it is made of).
+  std::string clean = scene ? "none" : "vision";
+  std::string clean_model;
+  if (const Json c = scene ? Json() : jget(o, "clean_up", Json());
+      c.is_boolean()) {
+    if (c.get<bool>()) clean = "model";
+  } else if (c.is_string()) {
+    const auto v = c.get<std::string>();
+    if (v == "none" || v == "off") {
+      clean = "none";
+    } else if (v == "model" || v == "auto") {
+      clean = "model";
+    } else if (v != "vision" && !v.empty()) {
+      clean = "model";
+      clean_model = v;
+    }
+  }
+  // The cut-out: "auto" (Vision's subject, a transparent picture as it
+  // is), "keep" (its own alpha, none refused by the stage), "none" (the
+  // picture as it is).
+  const std::string cut = jget<std::string>(o, "cut_out", "auto");
+  r.params["cut_out"] = clean == "none" ? "none"
+                        : cut == "keep" ? "keep" : "auto";
+  AssetId from = src.id;
+  std::uint32_t from_head = drawn ? 0 : src.head;
+  if (clean == "model") {
+    GenerateImageRequest g;
+    g.project = req.project;
+    g.base = src.id;
+    g.model = clean_model.empty()
+                  ? jget<std::string>(o, "clean_up_model", "")
+                  : clean_model;
+    if (!g.model.empty()) {
+      const auto* e = _catalog.find(g.model);
+      if (!e || !e->has(models::Capability::ImageEdit) ||
+          jget<std::string>(e->prompting, "transparent", "").empty() ||
+          !coming_(*e)) {
+        return make_error(Code::NotFound, msg::kNoCleanUpModel);
+      }
+    }
+    if (g.model.empty()) {
+      for (const char* id : {"qwen-image-2.1-turbo", "qwen-image-2.1"}) {
+        const auto* e = _catalog.find(id);
+        if (e && coming_(*e)) {
+          g.model = id;
+          break;
+        }
+      }
+    }
+    if (g.model.empty()) {
+      return make_error(Code::NotFound, msg::kNoCleanUpModel);
+    }
+    g.preference = "speed";
+    // Qwen-Image 2.1's own transparency (its four-channel VAE): the
+    // object alone on nothing, its alpha the model's -- taken by the
+    // cut-out as it is, Vision's mask only where none came.
+    g.transparent = true;
+    g.prompt = jget<std::string>(
+        o, "clean_up_prompt",
+        "Keep only the main object, whole and unobstructed, exactly as it "
+        "is -- its shape, colours, materials and details. Remove "
+        "everything else: the background, other objects, people, hands "
+        "and text.");
+    g.name = std::format("{} cleaned", src.name);
+    g.seed = seed;
+    VALTZ_ASSIGN(JobId gj, generate_image(std::move(g)));
+    const auto rec = _jobs.get(gj);
+    if (!rec) {
+      return make_error(Code::Internal, "the clean-up was not queued");
+    }
+    from = rec->asset;
+    from_head = 0;
+    r.params["cleaned_up"] = true;
+  }
+  r.inputs.push_back({"source", from, from_head});
+  stamp_origin(r, *m);
+  std::vector<OpMade> made;
+  made.push_back({std::format("{} {}", src.name, op.makes.front()),
+                  mesh ? project::AssetKind::Mesh
+                       : project::AssetKind::Gaussians,
+                  std::move(r), ""});
   return make_from_(req.project, p, src, std::move(made), true);
 }
 
@@ -15317,6 +16543,7 @@ Controller::submit_build_(
   // here, where the engine has it -- nothing to send, nothing to wait for.
   const bool no_model = r.model.empty() &&
                         (r.op == engine::kOpTrackBeats ||
+                         r.op == engine::kOpDetectShots ||
                          r.op == engine::kOpExtractEdges);
   if (!no_model && !_catalog.find(r.model)) {
     return make_error(Code::NotFound, msg::kRecipeModelUnknown,
@@ -15341,7 +16568,7 @@ Controller::submit_build_(
                     ? Status(make_error(Code::Unsupported,
                                         msg::kEngineCannotRun,
                                         {{"operation", r.op}}))
-                : no_model ? ok_status()
+                : no_model ? resolve_people_(r.params, helpers)
                            : resolve_build_(r.model, r.params, ref, helpers);
   bool own_files = false;
   for (const auto& k : own_file_keys()) {
@@ -15350,7 +16577,8 @@ Controller::submit_build_(
   }
   std::vector<std::string> needs = {r.model};
   for (const char* k : {"lora", "decoder", "encoder", "branch", "vad",
-                        "tagger", "dit_model", "controlnet", "detector"}) {
+                        "tagger", "dit_model", "controlnet", "detector",
+                        "reid", "depth_model"}) {
     if (const auto id = jget<std::string>(r.params, k, ""); !id.empty()) {
       needs.push_back(id);
     }
@@ -15795,6 +17023,55 @@ Controller::submit_build_(
   return rec.id;
 }
 
+const models::ModelEntry*
+Controller::people_model_() const
+{
+  for (const char* id : {"personvit-msmt-vitb", "personvit-msmt-vits"}) {
+    const auto* e = _catalog.find(id);
+    if (!e || e->requires_models.empty() ||
+        _store->info(*e).state != models::InstallState::Installed) {
+      continue;
+    }
+    const auto* d = _catalog.find(e->requires_models.front());
+    if (d && _store->info(*d).state == models::InstallState::Installed) {
+      return e;
+    }
+  }
+  return nullptr;
+}
+
+Status
+Controller::resolve_people_(const Json& params, Json& helpers) const
+{
+  // A model-free reading that looks for PEOPLE (Detect Shots): its
+  // detector's CoreML package and its re-identifier's folder, by catalog
+  // id -- each refused by name where it is not here.
+  for (const auto& [key, out] : {std::pair{"detector", "detector_path"},
+                                 std::pair{"reid", "reid_dir"}}) {
+    const auto id = jget<std::string>(params, key, "");
+    if (id.empty()) {
+      continue;
+    }
+    const auto* e = _catalog.find(id);
+    if (!e) {
+      return make_error(Code::NotFound, msg::kRecipeModelUnknown,
+                        {{"model", id}});
+    }
+    const auto info = _store->info(*e);
+    if (info.state != models::InstallState::Installed) {
+      return make_error(Code::NotFound, msg::kModelNotInstalled,
+                        {{"model", e->name}});
+    }
+    if (std::string_view(key) == "detector") {
+      VALTZ_ASSIGN(fs::path pkg, coreml_package_(*e, info));
+      helpers[out] = pkg.string();
+    } else {
+      helpers[out] = info.path().string();
+    }
+  }
+  return ok_status();
+}
+
 Status
 Controller::resolve_build_(const std::string& model, const Json& params,
                            engine::ModelRef& ref, Json& helpers) const
@@ -16033,6 +17310,30 @@ Controller::resolve_build_(const std::string& model, const Json& params,
     }
     VALTZ_ASSIGN(fs::path pkg, coreml_package_(*he, hi));
     helpers[out] = pkg.string();
+  }
+  // TO 3D's companions (TRELLIS.2's sparse-structure decoder and image
+  // encoder), by catalog id: their folders, wherever they were put.
+  for (const auto& [key, out] : {std::pair{"ss_decoder", "ss_decoder_dir"},
+                                 std::pair{"image_encoder",
+                                           "image_encoder_dir"},
+                                 std::pair{"naf", "naf_dir"},
+                                 std::pair{"focal_model", "focal_dir"},
+                                 std::pair{"depth_model", "depth_dir"}}) {
+    const auto id = jget<std::string>(rp, key, "");
+    if (id.empty()) {
+      continue;
+    }
+    const auto* ce = _catalog.find(id);
+    if (!ce) {
+      return make_error(Code::NotFound, msg::kRecipeModelUnknown,
+                        {{"model", id}});
+    }
+    const auto ci = _store->info(*ce);
+    if (ci.state != models::InstallState::Installed) {
+      return make_error(Code::NotFound, msg::kModelNotInstalled,
+                        {{"model", ce->name}});
+    }
+    helpers[out] = ci.path().string();
   }
   // Community checkpoints for its DiT and VAE, files or folders.
   for (const auto& [key, slot] :
@@ -16305,12 +17606,12 @@ Controller::on_build_event_(const engine::JobEvent& ev)
     b.host = rec->runner.empty() ? _host : rec->runner_name;
     b.model_digest = rec->model_digest;
     // What it made beside its file: a song's score; a transcript's
-    // lines and events, as data.
+    // lines and events, a clip's shots, as data.
     if (const auto score = jget<std::string>(ev.data, "score", "");
         !score.empty()) {
       b.outputs["score"] = score;
     }
-    for (const char* key : {"transcript", "summary", "beats"}) {
+    for (const char* key : {"transcript", "summary", "beats", "shots"}) {
       if (const Json t = jget(ev.data, key, Json()); t.is_object()) {
         b.outputs[key] = t;
       }
@@ -17428,6 +18729,9 @@ Controller::fleet_self_() const
     case Capability::InterpolateVideo: return engine::kOpInterpolateVideo;
     case Capability::EstimateDepth: return engine::kOpEstimateDepth;
     case Capability::EstimatePose: return engine::kOpEstimatePose;
+    case Capability::EstimateNormals: return engine::kOpExtractClay;
+    case Capability::MakeMesh: return engine::kOpMakeMesh;
+    case Capability::MakeGaussians: return engine::kOpMakeGaussians;
     case Capability::PromptEnhance:
     case Capability::Intent:
     case Capability::Caption:

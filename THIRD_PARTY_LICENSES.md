@@ -90,6 +90,31 @@ Home page: <https://www.symas.com/lmdb>.
 **License: OpenLDAP Public License, version 2.8.** Texts:
 `extern/lmdb/libraries/liblmdb/LICENSE` and `.../COPYRIGHT`.
 
+## glslang
+
+`extern/glslang` (git submodule, the Vulkan SDK 1.4.370.0 tag, glslang
+16.7.0), compiled into the core: a program's GLSL made SPIR-V on its way
+to Metal (`core/src/media/shader-msl.cc`). Its tools, tests, HLSL front
+end and optimizer are not built.
+Home page: <https://github.com/KhronosGroup/glslang>.
+
+**Licenses: BSD-3-Clause, BSD-2-Clause, MIT, Apache-2.0** and others,
+file by file, as `extern/glslang/LICENSE.txt` lists them (its texts in
+`extern/glslang/LICENSES/`); its generated parser is GPL-3.0-or-later
+WITH the Bison exception 2.2, which leaves the program it is built into
+under its own terms. `LICENSE.txt` ships in the app
+(`Contents/Resources/Licenses/glslang`).
+
+## SPIRV-Cross
+
+`extern/SPIRV-Cross` (git submodule, the Vulkan SDK 1.4.370.0 tag),
+compiled into the core: SPIR-V written as Metal's shading language.
+Its CLI, tests and other targets are not built.
+Home page: <https://github.com/KhronosGroup/SPIRV-Cross>.
+
+**License: Apache-2.0.** Text: `extern/SPIRV-Cross/LICENSE`, which ships
+in the app (`Contents/Resources/Licenses/SPIRV-Cross`).
+
 ## JSON for Modern C++ (nlohmann/json)
 
 `3rd-party/nlohmann/json.hpp`, a vendored single header.
@@ -140,6 +165,18 @@ how).
 **License: Creative Commons Attribution 4.0 International.** Texts:
 `3rd-party/fish-audio-drama3/LICENSE` and `NOTICE`, which also ship in
 the app (`Contents/Resources/Licenses/Fish-Audio-Drama-3`).
+
+## Salamander Grand Piano
+
+Valtz's sonic logo (`core/resources/valtz-sonic-logo.m4a`, compiled into
+the core) is played on six recordings of **Salamander Grand Piano V3** by
+**Alexander Holm** (<https://archive.org/details/SalamanderGrandPianoV3>),
+changed: pitched, trimmed, mixed, equalized and given a hall (the NOTICE
+says how). The instrument itself is not included.
+
+**License: Creative Commons Attribution 3.0 Unported.** Texts:
+`3rd-party/salamander-grand-piano/LICENSE` and `NOTICE`, which also ship
+in the app (`Contents/Resources/Licenses/Salamander-Grand-Piano`).
 
 ---
 

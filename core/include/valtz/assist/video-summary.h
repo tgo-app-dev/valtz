@@ -59,6 +59,10 @@ std::string language_name(std::string_view tag);
 // {scenes}).
 extern const char* const kSummaryScenePrompt;
 extern const char* const kSummaryOverallPrompt;
+// A SHOT's, for a plan written from the clip (DESIGN §4ab): what it shows
+// as a director would brief it to be made again -- who and what, where,
+// what happens, its framing and light (its camera is the optical flow's).
+extern const char* const kSummaryShotPrompt;
 
 }
 

@@ -100,7 +100,7 @@ Controller::plan_summary(const project::Project& p, AssetId id) const
   bool empty = true;
   for (const char* k : {"subjects", "actions", "camera", "lighting",
                         "dialogue", "foley", "ambience", "music",
-                        "segments", "guides", "pins"}) {
+                        "subtitles", "segments", "guides", "pins"}) {
     empty = empty && jget(*doc, k, Json::array()).empty();
   }
   // Its look: the first chosen take that is made.
@@ -139,6 +139,12 @@ Controller::plan_media_(const project::Project& p, AssetId id) const
         out.push_back(*a);
       }
     }
+  }
+  // The clip it was written from (Write Plan from Video): played in its
+  // takes' place, so kept with it.
+  if (const auto a = AssetId::parse(jget<std::string>(
+          jget(*doc, "source", Json::object()), "asset", ""))) {
+    out.push_back(*a);
   }
   return out;
 }
@@ -420,6 +426,7 @@ Controller::plan_read_(ProjectId pid, AssetId id)
   out["held"] = std::move(held);
   out["running"] = running;
   out["pins_pictures"] = pins_pictures();
+  out["video_attention"] = video_attention();
   return out;
 }
 
@@ -696,6 +703,11 @@ Controller::plan_generate_(ProjectId pid, AssetId plan,
   req.run_on = run_on;
   req.keep_latents = jget(s, "keep_latents", true);
   req.scratch = scratch;
+  // A pseudo multi-segment: one pass, its chunks by its attention map
+  // (its preview's too -- a look at the same clip, smaller).
+  if (const Json a = jget(s, "attention", Json()); a.is_object()) {
+    req.video_attention = a;
+  }
   for (const auto& r : assist::segment_references(resolved, seg, models)) {
     if (const auto id = AssetId::parse(r)) {
       req.references.push_back(*id);

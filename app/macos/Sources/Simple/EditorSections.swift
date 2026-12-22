@@ -371,22 +371,31 @@ struct PromptSectionHeader: View {
     private var enhance: some View {
         // Nothing written yet: the model's own template to start from.
         let template = model.prompt.isEmpty && model.outlineModel != nil
-        return Button(action: model.assistantPressed) {
-            HStack(spacing: 5) {
-                if model.enhanceJob != nil {
-                    ProgressView().controlSize(.mini)
-                } else {
-                    Image(systemName: template ? "text.badge.plus"
-                                               : "sparkles")
-                }
-                Text(template ? "Template" : "Enhance")
+        let working = model.enhanceJob != nil
+        return HStack(spacing: 8) {
+            // Beside the button: in it, greyed, it hardly shows.
+            if working { WorkingCircle() }
+            Button(action: model.assistantPressed) {
+                Label(working ? "Enhancing…"
+                      : template ? "Template" : "Enhance",
+                      systemImage: template ? "text.badge.plus" : "sparkles")
+                    .fixedSize()
             }
-            .fixedSize()
+            .buttonStyle(.bordered)
+            .buttonBorderShape(.capsule)
+            .disabled(!model.assistantEnabled)
+            .help(model.assistantHelp)
         }
-        .buttonStyle(.bordered)
-        .buttonBorderShape(.capsule)
-        .disabled(!model.assistantEnabled)
-        .help(model.assistantHelp)
+    }
+}
+
+/// The turning circle of something being written, at its full colour.
+struct WorkingCircle: View {
+    var body: some View {
+        ProgressView()
+            .progressViewStyle(.circular)
+            .controlSize(.small)
+            .accessibilityLabel(Text("Working"))
     }
 }
 
@@ -410,7 +419,7 @@ struct PromptPaneHeader: View {
                 badge(String(localized: "Used"), fill: Color.accentColor.opacity(0.22))
             }
             if writing {
-                ProgressView().controlSize(.mini)
+                WorkingCircle()
                 Text("Writing…").font(.caption).foregroundStyle(.secondary)
             } else if enhanced && model.enhancedStale {
                 Label("Made from other words",

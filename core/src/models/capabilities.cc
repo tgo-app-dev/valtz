@@ -1,5 +1,7 @@
 #include "valtz/models/capabilities.h"
 
+#include "valtz/base/json.h"
+
 #include <algorithm>
 
 namespace valtz::models {
@@ -142,6 +144,25 @@ to_json(Json& j, const CapabilityStatus& s)
       {"disk_gb", o.entry->disk_gb},
       {"min_ram_gb", o.entry->min_ram_gb},
       {"dir", o.install.dir.string()},
+      // Rebuilds a SCENE from views (catalog gaussians `scene`: Depth
+      // Anything 3) -- a picture whole, a clip -- and the long sides it
+      // reads at.
+      {"scene", jget(jget(jget(o.entry->engine, "vpipe", Json::object()),
+                          "gaussians", Json::object()),
+                     "scene", false)},
+      {"sizes", jget(jget(jget(o.entry->engine, "vpipe", Json::object()),
+                          "gaussians", Json::object()),
+                     "sizes", Json::array())},
+      // ...its MOTION kept (NoPo4D): a clip alone, made moving Gaussians.
+      {"moving", jget(jget(jget(o.entry->engine, "vpipe", Json::object()),
+                           "gaussians", Json::object()),
+                      "moving", false)},
+      // ...ONE PICTURE alone (DA3 Mono / Metric): a photo's cloud, no
+      // Gaussian head, no clip.
+      {"picture_only",
+       jget(jget(jget(o.entry->engine, "vpipe", Json::object()),
+                 "gaussians", Json::object()),
+            "picture_only", false)},
     });
   }
   j = {

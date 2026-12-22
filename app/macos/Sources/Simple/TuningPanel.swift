@@ -12,13 +12,10 @@ import SwiftUI
 /// each in place of the model's own).
 struct TuningPanel: View {
     /// The groups the panel shows for these options, in its order, by key
-    /// -- the intro's tour walks them. The refine's only where the clip
-    /// is regenerated.
-    static func groupKeys(_ info: TuningInfo, regenerates: Bool = false)
-        -> [String] {
+    /// -- the intro's tour walks them.
+    static func groupKeys(_ info: TuningInfo) -> [String] {
         TuningGroup.allCases.filter { g in
             info.options.contains { TuningGroup.of($0) == g }
-                && (g != .regenerate || regenerates)
         }.map(\.key)
     }
 
@@ -104,10 +101,7 @@ struct TuningPanel: View {
                         let opts = info.options.filter {
                             TuningGroup.of($0) == g
                         }
-                        // The refine's options while the clip is
-                        // regenerated (past 768P, its refiner here).
-                        if !opts.isEmpty,
-                           g != .regenerate || model.tuningRegenerates {
+                        if !opts.isEmpty {
                             GridRow {
                                 Text(g.title)
                                     .font(.caption.weight(.semibold))
@@ -119,14 +113,14 @@ struct TuningPanel: View {
                             if g == .weights {
                                 weightRows(info)
                             } else {
-                                if g == .regenerate {
-                                    regenerateNote
-                                }
-                                ForEach(TuneRows.plan(opts, info)) { row in
+                                ForEach(TuneRows.plan(opts, info,
+                                                      past: past)) { row in
                                     switch row {
                                     case .option(let o): optionRow(o, info)
                                     case .combo(let c): comboRow(c, info)
                                     case .menu(let m): menuRow(m, info)
+                                    case .size(let z): sizeRow(z, info)
+                                    case .refiner: regenerateNote
                                     }
                                 }
                             }
@@ -165,7 +159,7 @@ struct TuningPanel: View {
                 TuneCapsules(segments: c.segments, selected: c.selected,
                              disabled: c.blocked != nil
                                  && c.master.why != "not-installed") { s in
-                    if s.id == "off" {
+                    if s.id == "off", s.flags.isEmpty {
                         model.setTuning(c.master.key, flag: false)
                     } else {
                         model.setTunings(flags: s.flags, choices: s.choices,
@@ -184,6 +178,8 @@ struct TuningPanel: View {
                 if let r = c.trailing {
                     // What the number is: VDN's reach, Sol's threshold.
                     Text(verbatim: Self.own(r.key) == "sol_tau" ? "τ"
+                         : Self.own(r.key) == "spark_topk"
+                         ? String(localized: "Top-k")
                          : Self.own(r.key) == "vdn_range"
                          ? String(localized: "Range") : Self.title(r))
                         .foregroundStyle(.secondary)
@@ -202,6 +198,11 @@ struct TuningPanel: View {
                 if !c.parts.isEmpty {
                     MethodBadge(title: c.title, parts: c.parts,
                                 recommended: c.recommended, host: model)
+                }
+                if let o = c.also {
+                    // UltraFrame's own, beside its button.
+                    MethodBadge(title: Self.title(o), parts: o.parts,
+                                host: model)
                 }
                 TuneInfoBadge(title: c.title, note: Self.comboNote(c, info),
                           about: comboHelp(c, info))
@@ -245,6 +246,85 @@ struct TuningPanel: View {
             .disabled(block != nil)
             .gridColumnAlignment(.leading)
         }
+    }
+
+    /// The clip is larger than its model was trained at.
+    private var past: Bool {
+        guard let z = model.tuningSize,
+              let r = model.tuningApp?.catalog.first(where: {
+                  $0.id == model.tuningModel })?.regenerate
+        else { return false }
+        return min(z.width, z.height) > r.above
+    }
+
+    /// The draft's size: { a share, or a short side in pixels; the number;
+    /// what it comes to at the clip's size }.
+    @ViewBuilder
+    private func sizeRow(_ z: TuneSizeRow, _ info: TuningInfo) -> some View {
+        let t = info.tuning
+        let edge = t.choices[z.by.key] == "edge"
+        let n = edge ? z.edge : z.scale
+        let draft = model.tuningSize.map { c in
+            (clip: c, draft: t.draftSize(
+                of: c, align: model.tuningApp?.catalog.first {
+                    $0.id == model.tuningModel }?.sizeAlign ?? 32))
+        }
+        let whole = draft.map {
+            min($0.draft.width, $0.draft.height)
+                >= min($0.clip.width, $0.clip.height)
+        } ?? false
+        GridRow {
+            Text(Self.title(z.by))
+                .gridColumnAlignment(.trailing)
+            HStack(spacing: 8) {
+                TuneCapsules(
+                    segments: z.by.choices.map {
+                        TuneSegment(id: $0,
+                                    label: Self.choiceLabel(z.by.key, $0),
+                                    help: Self.choiceNote(z.by.key, $0))
+                    },
+                    selected: edge ? "edge" : "ratio") { s in
+                    switchSizeBy(s.id, z, draft?.draft, draft?.clip)
+                }
+                TuningNumberField(
+                    value: t.numbers[n.key] ?? 0, option: n, schedule: nil,
+                    commit: { model.setTuning(n.key, number: $0) },
+                    commitSchedule: { _ in })
+                if let draft {
+                    Text(verbatim: whole && t.refinedBy != nil
+                         ? String(localized: "No larger than its draft: made in one pass")
+                         : "\(String(draft.draft.width)) × \(String(draft.draft.height)) → \(String(draft.clip.width)) × \(String(draft.clip.height))")
+                        .font(.callout.monospacedDigit())
+                        .foregroundStyle(whole ? Color.orange
+                                               : Color.secondary)
+                        .fixedSize()
+                }
+                TuneInfoBadge(title: Self.title(z.by),
+                              note: Self.note(z.by),
+                              about: Self.help(z.by))
+            }
+            .gridColumnAlignment(.leading)
+        }
+        .help(Self.help(z.by))
+    }
+
+    /// Said the other way, the draft stays the size it is.
+    private func switchSizeBy(_ by: String, _ z: TuneSizeRow,
+                              _ draft: PixelSize?, _ clip: PixelSize?) {
+        guard let info = model.tuningInfo else { return }
+        var t = info.tuning
+        t.choices[z.by.key] = by
+        if let draft, let clip {
+            let d = Double(min(draft.width, draft.height))
+            if by == "edge" {
+                t.numbers[z.edge.key] = d
+            } else {
+                t.numbers[z.scale.key] =
+                    (d / Double(min(clip.width, clip.height)) * 100)
+                        .rounded() / 100
+            }
+        }
+        model.settleTuning(t, stepsFollow: false)
     }
 
     private func comboHelp(_ c: TuneCombo, _ info: TuningInfo) -> String {
@@ -308,7 +388,7 @@ struct TuningPanel: View {
     private var regenerateNote: some View {
         GridRow {
             Color.clear.gridCellUnsizedAxes([.horizontal, .vertical])
-            Text("The refine at the size asked, after the draft: Open-H3-Regenerate-2K's three steps, its latent upscaler and its decoder. Out of Custom its Sol, Sage and int8 are Favor's preset's, the rest as Settings › Upscaling sets it.")
+            Text("The refiner's own pass: its three steps, its latent upscaler and its decoder. Out of Custom its Sol, Sage and int8 are Favor's preset's, the rest as Settings › Upscaling sets it.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -520,7 +600,7 @@ struct TuningPanel: View {
             }
             .help("Strength")
             // Of two passes, where it runs.
-            if info.tuning.flags["two_pass"] == true {
+            if info.tuning.twoPassBy == "own" {
                 CapsuleMenu(
                     title: String(localized: "Pass"),
                     items: [
@@ -690,7 +770,7 @@ struct TuningPanel: View {
     /// ...and the pass beside it, while a clip is made in two.
     private var partWidth: CGFloat {
         Self.weightPartWidth
-            + (model.tuningInfo?.tuning.flags["two_pass"] == true ? 140 : 0)
+            + (model.tuningInfo?.tuning.twoPassBy == "own" ? 140 : 0)
     }
 
     /// A weight's kind where a LoRA's strength is.
@@ -782,6 +862,10 @@ struct TuningPanel: View {
             }
             return String(localized: "Unused: \(name) set the schedule")
         }
+        // A method's grid says where a second pass starts.
+        if o.key == "two_pass_noise", let by = info.setBy[o.key] {
+            return String(localized: "\(label(by)) starts it: the last steps of its own grid")
+        }
         if let by = info.setBy[o.key] {
             let name = info.options.first { $0.key == by }
                 .map(title) ?? label(by)
@@ -851,7 +935,9 @@ struct TuningPanel: View {
         case "ultraframe_noise": String(localized: "Noise")
         case "ultraframe_vae": String(localized: "Decode draft with the VAE")
         case "two_pass": String(localized: "Two Passes")
-        case "two_pass_scale": String(localized: "Draft size")
+        case "two_pass_scale", "two_pass_edge", "two_pass_size_by":
+            String(localized: "Draft size")
+        case "two_pass_by": String(localized: "Second pass by")
         case "two_pass_upscaler": String(localized: "Enlarge draft")
         case "two_pass_noise": String(localized: "Second pass noise")
         case "two_pass_steps": String(localized: "Second pass steps")
@@ -865,6 +951,9 @@ struct TuningPanel: View {
         case "sol_attn": String(localized: "Sol-Attn")
         case "sol_threshold": String(localized: "Sol flavour")
         case "sol_tau": String(localized: "Sol threshold")
+        case "spark_attn": String(localized: "Spark-Attn")
+        case "spark_topk": String(localized: "Spark top-k")
+        case "spark_mode": String(localized: "Spark mode")
         case "sage_attn": String(localized: "SageAttention")
         case "sage_pv8": String(localized: "int8 P·V")
         case "sage_pv8_all_rows": String(localized: "Prompt and sound rows too")
@@ -953,6 +1042,8 @@ struct TuningPanel: View {
         case "ultraframe_vae": String(localized: "Crisper, more contrast, some colour fringes")
         case "two_pass": String(localized: "A smaller draft, enlarged, then refined at the size")
         case "two_pass_scale": String(localized: "Of the clip's width and height")
+        case "two_pass_size_by": String(localized: "A share of the clip's, or its short side in pixels")
+        case "two_pass_by": String(localized: "What draws the enlarged draft's detail")
         case "two_pass_upscaler": String(localized: "Its latent, or its frames by a pixel upscaler")
         case "two_pass_noise": String(localized: "Lower keeps more of the enlarged draft")
         case "two_pass_steps": String(localized: "From that noise down to 0")
@@ -965,6 +1056,8 @@ struct TuningPanel: View {
         case "vdn_range": String(localized: "Chunks either side kept exact; the rest linear")
         case "sol_attn": String(localized: "Attends only the key blocks that matter")
         case "sol_tau": String(localized: "Higher keeps fewer blocks: faster, less exact")
+        case "spark_attn": String(localized: "Sol's alternative: rows regrouped, a share of blocks exact")
+        case "spark_topk": String(localized: "Share of key blocks kept exact: lower is faster, less exact")
         case "sage_attn": String(localized: "int8 QK in attention, about 1.2× (M5)")
         case "sage_pv8": String(localized: "Its P·V in int8 too: attention about 1.18×")
         case "sage_pv8_all_rows": String(localized: "int8 P·V on the prompt's and soundtrack's rows as well")
@@ -1018,8 +1111,13 @@ struct TuningPanel: View {
         case "vdn_range": String(localized: "How far VDN's softmax half reaches: the query's chunk of 5 latent frames (about 0.7 s of video) and this many chunks either side; the linear half carries every frame beyond. Wider is more of the original attention, more exact and slower; a window over the whole clip turns the linear half off. Narrower hands more to the linear half. The branch was trained at 1, so another value is outside its training: judge the results by eye.")
         case "sol_attn": String(localized: "Training-free sparse attention: key blocks a cheap proxy scores low are folded in as their centroid. Saves about a quarter to a third of the denoise on a long clip.")
         case "sol_tau": String(localized: "In standard deviations of the routing score's spread. 1.0 is the published setting.")
+        case "spark_attn": String(localized: "Spark-H3's training-free sparse attention, an alternative to Sol-Attn (one or the other). For each head it regroups the video's queries and keys so that a block holds rows that attend alike, attends a share of the key blocks exactly, and stands in for every other block with one term weighted around the block's mean query. The prompt's and soundtrack's rows stay exact, as do the first fifth of the steps; a forward under 8,192 rows stays dense (a picture under about 8 MP). It takes memory Sol does not: about 1.1 GB at 832 x 480 for 5 s. SageAttention runs on its exact half. Measured by vpipe on a 2K refine of 15 s: its attention about 6x faster than dense at 10%, 8x with SageAttention's QK and P·V. Not split across two Macs yet.")
+        case "spark_topk": String(localized: "The share of the video's key blocks each query block attends exactly, from 0.01 to 1. 0.1 is the release's setting. The exact half's cost grows with it.")
+        case "spark_mode": String(localized: "Which of Spark-Attn's parts run. Full: rows regrouped and the other blocks reweighted, the release's. Reblock Only: regrouped, each other block its plain mean. Reweight Only: the sequence's own blocks, reweighted. Top-k Only: neither, block top-k on plain means -- the baseline the release compares against.")
         case "two_pass": String(localized: "The clip made twice over by the model itself, as a ComfyUI graph with two samplers makes it: first a smaller draft, with the steps, schedule and LoRAs set on this panel; then the draft enlarged and refined at the clip's size, starting part way down from noise, so its composition and motion stay and its detail is drawn anew. The sound goes through both passes. Each LoRA can run in both passes, or in one: a few-step Turbo LoRA in the second alone, say. Keyframes, pinned pictures and references hold in both. Not for a clip continued or following a control clip; a paired Mac does not split it.")
-        case "two_pass_scale": String(localized: "The draft's width and height, as a share of the clip's, from 0.4 to 1. Smaller is quicker, and leaves more for the second pass to draw.")
+        case "two_pass_scale", "two_pass_edge", "two_pass_size_by":
+            String(localized: "The size the first pass makes: a share of the clip's width and height, or the length of its short side in pixels -- 768, the size MiniMax H3 was trained at, for a clip regenerated at 2K. Smaller is quicker, and leaves more for the second pass to draw.")
+        case "two_pass_by": String(localized: "What refines the enlarged draft. This Model: MiniMax H3 itself, with the noise, steps and LoRAs set here -- at any size. Regenerate 2K: NVIDIA's Open-H3-Regenerate-2K, three steps under a LoRA made for this, on FL2VA; what a clip past 768P gets by itself. Regenerate 2K in Context: its IC version on Ref2VA, which holds the draft beside the clip as a reference -- faces, mouths and lettering kept, slower. The refiners make their best from a 768 draft, and draw no sound: the draft's is the clip's.")
         case "two_pass_upscaler": String(localized: "What enlarges the draft before the second pass. Latent enlarges its latent: the fastest. Pixel decodes its frames, enlarges each with the upscaler picked, and encodes them back: steadier and closer to the draft, slower.")
         case "two_pass_noise": String(localized: "How much noise the enlarged draft is given before the second pass, from 0.05 to 1. Higher redraws more; lower keeps more of the draft, its mistakes too. About 0.6 is usual.")
         case "two_pass_steps": String(localized: "The second pass's steps, from its noise down to 0. Three or four are usual, with a few-step LoRA in it.")
@@ -1074,6 +1172,11 @@ struct TuningPanel: View {
     /// What a choice's value goes by, and the note beside it chosen.
     static func choiceLabel(_ key: String, _ value: String) -> String {
         switch (shared(key), value) {
+        case ("two_pass_by", "own"): String(localized: "This Model")
+        case ("two_pass_by", "regenerate"): String(localized: "Regenerate 2K")
+        case ("two_pass_by", "regenerate-ic"): String(localized: "Regenerate 2K in Context")
+        case ("two_pass_size_by", "ratio"): String(localized: "Ratio")
+        case ("two_pass_size_by", "edge"): String(localized: "Short Edge")
         case ("i8_gemm_tier", "accurate"): String(localized: "Accurate")
         case ("i8_gemm_tier", "fast"): String(localized: "Fast")
         case ("i8_gemm_tier", "token"): String(localized: "Per Token")
@@ -1106,6 +1209,10 @@ struct TuningPanel: View {
         case ("sampler", "dmd"): String(localized: "LCM (Re-noising)")
         case ("sampler", "res_multistep"): String(localized: "Res Multistep")
         case ("sol_threshold", "exact"): String(localized: "Exact")
+        case ("spark_mode", "full"): String(localized: "Full")
+        case ("spark_mode", "reblock_only"): String(localized: "Reblock Only")
+        case ("spark_mode", "reweight_only"): String(localized: "Reweight Only")
+        case ("spark_mode", "topk_only"): String(localized: "Top-k Only")
         case ("refine_start", "draft"): String(localized: "Keep the Draft")
         case ("refine_start", "release"): String(localized: "NVIDIA's Recipe")
         case ("color_fix", "wavelet"): String(localized: "Wavelet")
@@ -1162,6 +1269,11 @@ struct TuningPanel: View {
             String(localized: "Rotated, a scale a row and a token: the GPU's Per Token")
         case ("ane_int8_tier", "token_plain"):
             String(localized: "Not rotated: the same speed, less exact")
+        case ("two_pass_by", "own"): String(localized: "With the noise, steps and LoRAs set here")
+        case ("two_pass_by", "regenerate"): String(localized: "NVIDIA's refiner, three steps on FL2VA")
+        case ("two_pass_by", "regenerate-ic"): String(localized: "The draft held as a reference, on Ref2VA: slower, truer to it")
+        case ("two_pass_size_by", "ratio"): String(localized: "Of the clip's width and height")
+        case ("two_pass_size_by", "edge"): String(localized: "Its short side, in pixels")
         case ("ultraframe_upscaler", "latent") where key == "two_pass_upscaler":
             String(localized: "Its latent, by H3's latent upscaler: the fastest")
         case ("ultraframe_upscaler", "latent"):
@@ -1192,6 +1304,14 @@ struct TuningPanel: View {
             String(localized: "Second order off the step before, as ComfyUI's")
         case ("sol_threshold", "exact"):
             String(localized: "Their full covariance, as published: less error")
+        case ("spark_mode", "full"):
+            String(localized: "Rows regrouped, the other blocks reweighted: the release's")
+        case ("spark_mode", "reblock_only"):
+            String(localized: "Rows regrouped, each other block its plain mean")
+        case ("spark_mode", "reweight_only"):
+            String(localized: "The sequence's own blocks, the others reweighted")
+        case ("spark_mode", "topk_only"):
+            String(localized: "Neither: block top-k on plain means, the baseline")
         case ("refine_start", "draft"):
             String(localized: "From noise 0.7: the draft's faces and lettering kept")
         case ("refine_start", "release"):
@@ -1249,10 +1369,10 @@ struct TuningPanel: View {
 
 /// How the panel groups the options.
 private enum TuningGroup: CaseIterable, Identifiable {
-    case steps, twoPass, weights, attention, compute, schedule
-    // A clip past 768P regenerated (DESIGN §4q): the refine's own
-    // options, the model's refiner's.
-    case regenerate
+    case steps, weights, attention, compute, schedule
+    // Two passes after the first pass's own settings: its schedule set,
+    // what the second does with the draft (MiniMax H3's).
+    case twoPass
     // The clip's live preview, last.
     case preview
     var id: Self { self }
@@ -1267,7 +1387,6 @@ private enum TuningGroup: CaseIterable, Identifiable {
         case .attention: String(localized: "Attention")
         case .compute: String(localized: "Compute")
         case .schedule: String(localized: "Schedule")
-        case .regenerate: String(localized: "High resolution pass")
         case .preview: String(localized: "Preview")
         }
     }
@@ -1284,19 +1403,22 @@ private enum TuningGroup: CaseIterable, Identifiable {
     }
 
     static func of(_ key: String) -> TuningGroup {
-        if key.hasPrefix("regenerate_") { return .regenerate }
+        // Two passes: the model's own, a refiner's (DESIGN §4q) with its
+        // options, UltraFrame's.
+        if key.hasPrefix("regenerate_") || key.hasPrefix("ultraframe") {
+            return .twoPass
+        }
         if key == "preview" { return .preview }
         if key.hasPrefix("two_pass") { return .twoPass }
         return switch key {
         case "steps", "hyperflow", "pika_flex", "anyflow2", "pi_h3",
              "pi_h3_steps",
              "pi_h3_vae", "hyperflow_flash", "hyperflow_flash_steps",
-             "ultraframe", "ultraframe_mode", "ultraframe_upscaler",
-             "ultraframe_vae", "ultraframe_noise", "taomate",
-             "taomate_lora":
+             "taomate", "taomate_lora":
             .steps
         case "loras", "dits", "vaes", "dials": .weights
         case "vdn", "vdn_range", "sol_attn", "sol_threshold", "sol_tau",
+             "spark_attn", "spark_topk", "spark_mode",
              "sage_attn", "sage_pv8", "sage_pv8_all_rows":
             .attention
         case "i8_gemm", "i8_gemm_tier", "vae_i8_gemm", "vae_i8_gemm_tier",

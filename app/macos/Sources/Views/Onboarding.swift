@@ -1485,6 +1485,7 @@ enum TourScript {
     static func tuneWords(_ key: String) -> String? {
         switch key {
         case "steps": String(localized: "Steps: how many, and the methods that make a clip in a few -- HyperFlow, Pika H3 Flex, pi-H3, HyperFlow H3 Flash, TaoMate.")
+        case "twoPass": String(localized: "Two passes: a smaller draft, enlarged and then refined at the size -- by the model itself, by NVIDIA's 2K refiners, or by DWD UltraFrame.")
         case "weights": String(localized: "LoRAs and checkpoints: drop your own LoRAs, or a DiT or VAE -- a community fine-tune, a Draw Things file -- on this panel, and choose which run and how strongly. Acceleration picks a few-step LoRA.")
         case "attention": String(localized: "Attention: faster ways to attend -- SageAttention, Sol, the VDN branch -- each a little less exact.")
         case "compute": String(localized: "Compute: int8 on the M5's matrix cores, a share for the Neural Engine -- faster, nearly the same result.")

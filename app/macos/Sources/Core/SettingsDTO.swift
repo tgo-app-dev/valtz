@@ -506,6 +506,46 @@ struct HelperList: Decodable, Sendable {
     /// their results, writing a Ref2VA clip's words for its 2K pass, and,
     /// asked, enhancing in the helper's place.
     var micro: Micro?
+    /// PLAN WRITING (Write Plan from Video, DESIGN §4ab): its parts, each
+    /// on or off, and what each needs here.
+    var planWriting: PlanWriting?
+
+    struct PlanWriting: Decodable, Sendable {
+        var features: [Feature]
+        /// How often the shots are watched, seconds a frame (0: Auto -- two
+        /// frames of the shortest shot); how large ("" the Video
+        /// Summary's, `videoSize`).
+        var every: Double?
+        /// Or a frame in so many of the clip's own (2, 4, 8; 0: by
+        /// `every`).
+        var everyFrames: Int?
+        var size: String?
+        var videoSize: String?
+        /// The plan's words -- subjects, places, actions, camera,
+        /// lighting: "en" | "zh" (Simplified Chinese).
+        var language: String?
+
+        struct Feature: Decodable, Sendable, Identifiable {
+            /// shots | people | summary | transcript | tempo | subtitles |
+            /// text
+            var id: String
+            var on: Bool
+            /// false: always on (the shots: the plan is laid on them).
+            var switchable: Bool
+            var ready: Bool
+            /// The model that does it, where one does; "" none.
+            var by: String
+            var models: [Model]
+        }
+
+        struct Model: Decodable, Sendable, Identifiable {
+            var id: String
+            var name: String
+            var state: String   // installed | partial | missing
+            /// needs | optional | names (names the people it finds)
+            var need: String
+        }
+    }
 
     struct Micro: Decodable, Sendable {
         /// As chosen: "" Auto (the best ranked one here), "off", an id.

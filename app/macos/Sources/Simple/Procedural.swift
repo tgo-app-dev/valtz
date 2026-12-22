@@ -14,16 +14,20 @@ extension AppModel {
     /// it. A Programs tab of the Agent's shows no card: its defaults.
     var proceduralRender: [String: Any] {
         ["width": proceduralWidth, "height": proceduralHeight,
-         "seconds": proceduralSeconds,
+         "seconds": proceduralSeconds, "scene": proceduralScene,
          "card": activeModality == .procedural]
     }
 
-    /// The card's summary: " · 1280 × 720 · Still", " · … · 5 s".
+    /// The card's summary: " · 1280 × 720 · Still", " · … · 5 s",
+    /// " · 3-D Scene · 5 s".
     var proceduralSummary: String {
         let size = "\(proceduralWidth) × \(proceduralHeight)"
         let length = proceduralSeconds > 0
             ? String(localized: "\(Self.secondsText(proceduralSeconds)) s")
-            : String(localized: "Still")
+            : String(localized: proceduralScene ? "One Pose" : "Still")
+        if proceduralScene {
+            return " · " + String(localized: "3-D Scene") + " · " + length
+        }
         return " · " + size + " · " + length
     }
 
@@ -92,7 +96,9 @@ extension AppModel {
             with: Data((step.argsText ?? "{}").utf8))) as? [String: Any]
         let seconds = (args?["seconds"] as? NSNumber)?.doubleValue
             ?? proceduralSeconds
-        watchProgram(job, clip: seconds > 0)
+        // A scene's frames are three.js's, not a clip's: watched as a still.
+        let scene = (args?["scene"] as? Bool) ?? proceduralScene
+        watchProgram(job, clip: seconds > 0 && !scene)
     }
 
     /// Render Again (Assets' menu): a program's drawing drawn again --
@@ -112,11 +118,13 @@ extension AppModel {
                 / Double(max(1, r.params?.fpsDen ?? 1))
             f.seconds = frames > 0 ? Double(frames) / fps : 0
             f.seed = r.params?.seed.flatMap { UInt64($0) }
+            f.scene = r.params?.output == "scene"
         } else {
             f.program = a.id
             f.width = proceduralWidth
             f.height = proceduralHeight
             f.seconds = proceduralSeconds
+            f.scene = proceduralScene
         }
         renderAgain = f
     }
@@ -129,6 +137,7 @@ extension AppModel {
             "width": min(max(f.width, 16), 8192),
             "height": min(max(f.height, 16), 8192),
             "seconds": max(0, f.seconds), "assets": f.assets,
+            "scene": f.scene,
         ]
         if let d = f.drawing { req["drawing"] = d }
         if f.sameSeed, let s = f.seed { req["seed"] = s }
@@ -138,7 +147,7 @@ extension AppModel {
             return
         }
         reloadAssets()
-        watchProgram(job, clip: f.seconds > 0, asked: true)
+        watchProgram(job, clip: f.seconds > 0 && !f.scene, asked: true)
     }
 }
 
@@ -155,6 +164,8 @@ struct RenderAgainForm: Identifiable, Equatable {
     var seconds = 0.0
     var seed: UInt64?
     var sameSeed = true
+    /// A 3-D scene: its three.js taken, not drawn.
+    var scene = false
     var id: String { asset }
 }
 
@@ -163,7 +174,8 @@ extension AssetDTO {
     var isProgram: Bool {
         kind == "text" && (tags ?? []).contains("program")
     }
-    /// A program's drawing: a picture or a clip made from one.
+    /// A program's drawing: a picture, a clip or a 3-D scene made from
+    /// one.
     var isProgramDrawing: Bool { recipe?.op == "render-program" }
 }
 
@@ -178,6 +190,15 @@ struct RenderAgainSheet: View {
                                      : "Render “\(form.name)” Again")
                 .font(.headline)
             Form {
+                LabeledContent("Makes") {
+                    Picker("Makes", selection: $form.scene) {
+                        Text("Picture or Clip").tag(false)
+                        Text("3-D Scene").tag(true)
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
+                    .fixedSize()
+                }
                 LabeledContent("Size") {
                     HStack(spacing: 6) {
                         TextField("Width", value: $form.width,
@@ -194,8 +215,9 @@ struct RenderAgainSheet: View {
                         Picker("Length", selection: Binding(
                             get: { form.seconds > 0 },
                             set: { form.seconds = $0 ? 5 : 0 })) {
-                            Text("Still").tag(false)
-                            Text("Clip").tag(true)
+                            Text(form.scene ? "One Pose" : "Still")
+                                .tag(false)
+                            Text(form.scene ? "Moving" : "Clip").tag(true)
                         }
                         .labelsHidden()
                         .pickerStyle(.segmented)
@@ -215,7 +237,9 @@ struct RenderAgainSheet: View {
                 }
             }
             .capsuleTextField()
-            Text(form.drawing == nil
+            Text(form.scene
+                 ? "Its three.js scene taken as a 3-D composition of Valtz's own -- meshes, cameras, lights and their motion -- the viewport drawing it natively."
+                 : form.drawing == nil
                  ? "Drawn as a new picture or clip, beside its program in Assets."
                  : "Drawn as its next version; a still drawn as a clip, or a clip as a still, is a new one.")
                 .font(.caption)
@@ -280,13 +304,24 @@ struct ProceduralSettingsRows: View {
                 GenerationMemoryButtons(model: model, target: .procedural)
             }
         }
+        LabeledContent("Makes") {
+            Picker("Makes", selection: $model.proceduralScene) {
+                Text("Picture or Clip").tag(false)
+                Text("3-D Scene").tag(true)
+            }
+            .labelsHidden()
+            .pickerStyle(.segmented)
+            .fixedSize()
+            .help("A 3-D scene: a three.js program's scene taken as a 3-D composition the viewport draws, not pictures")
+        }
         LabeledContent("Length") {
             HStack(spacing: 8) {
                 Picker("Length", selection: Binding(
                     get: { model.proceduralSeconds > 0 },
                     set: { model.proceduralSeconds = $0 ? 5 : 0 })) {
-                    Text("Still").tag(false)
-                    Text("Clip").tag(true)
+                    Text(model.proceduralScene ? "One Pose" : "Still")
+                        .tag(false)
+                    Text(model.proceduralScene ? "Moving" : "Clip").tag(true)
                 }
                 .labelsHidden()
                 .pickerStyle(.segmented)
@@ -313,7 +348,9 @@ struct ProceduralSettingsRows: View {
             .labelsHidden()
             .fixedSize()
         }
-        Text("Programs run in a sandboxed page with no network and no files. Each drawing lands in Assets beside its program.")
+        Text(model.proceduralScene
+             ? "A three.js program's scene is taken as a 3-D composition of Valtz's own -- meshes, cameras, lights and their motion -- and drawn by the viewport, not as pictures. Programs run in a sandboxed page with no network and no files."
+             : "Programs run in a sandboxed page with no network and no files. Each drawing lands in Assets beside its program.")
             .font(.caption)
             .foregroundStyle(.secondary)
             .fixedSize(horizontal: false, vertical: true)

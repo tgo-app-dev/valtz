@@ -15,6 +15,8 @@ struct PlannerView: View {
     var inSheet = false
 
     private var planner: PlannerModel { model.planner }
+    /// Still being written from its clip.
+    private var writing: Bool { planner.doc?.writing == true }
 
     var body: some View {
         ScrollView(.vertical) {
@@ -56,10 +58,25 @@ struct PlannerView: View {
                 // Its title, then the band: flat, the page's width, its
                 // own margin inside it.
                 title(String(localized: "Timeline"), top: 10)
+                if planner.doc?.writing == true {
+                    PlanWritingNote(model: model)
+                        .padding(.leading, PlanTimelineCard.margin)
+                        .padding(.bottom, 6)
+                        .transition(.opacity)
+                }
+                // Greyed while it is written from its clip: laid again as
+                // each reading lands, it takes no edit meanwhile.
+                // (A wash over it: the timeline is an AppKit view, which
+                // SwiftUI's saturation and opacity do not reach.)
                 PlanTimelineCard(model: model)
+                    .allowsHitTesting(!writing)
+                    .overlay { if writing { PlanWritingWash() } }
+                    .animation(AppModel.motion, value: writing)
                     .padding(.bottom, 20)
                 PlanEditRegion(model: model)
                     .frame(maxWidth: .infinity)
+                    .allowsHitTesting(!writing)
+                    .overlay { if writing { PlanWritingWash() } }
                 if case .segment(let id) = planner.selection,
                    let s = planner.doc?.segment(id) {
                     FadingHairline()
@@ -91,6 +108,48 @@ struct PlannerView: View {
     private func title(_ s: String, top: CGFloat) -> some View {
         EditorSectionTitle(title: s, margin: PlanTimelineCard.margin,
                            top: top)
+    }
+}
+
+/// Over what may not be edited while the plan is written: the page's
+/// ground, half through, taking every click.
+struct PlanWritingWash: View {
+    var body: some View {
+        Rectangle()
+            .fill(Color(nsColor: .textBackgroundColor).opacity(0.5))
+            .contentShape(Rectangle())
+            .onTapGesture {}
+            .transition(.opacity)
+            .help("The plan is still being written from its clip")
+    }
+}
+
+/// A plan still being written from its clip: what it is reading yet, the
+/// tracks filling in as each lands.
+struct PlanWritingNote: View {
+    @Bindable var model: AppModel
+
+    var body: some View {
+        HStack(spacing: 8) {
+            ProgressView().controlSize(.small)
+            Text(words).font(.callout).foregroundStyle(.secondary)
+        }
+    }
+
+    private var words: String {
+        let names: [String] = model.videoPlanWaiting.map {
+            switch $0 {
+            case "shots": String(localized: "its shots and camera")
+            case "transcript": String(localized: "what is said and heard")
+            case "summary": String(localized: "what each shot shows")
+            case "people": String(localized: "who is in it")
+            default: String(localized: "the music's tempo")
+            }
+        }
+        guard !names.isEmpty else {
+            return String(localized: "Writing the plan from its clip…")
+        }
+        return String(localized: "Writing the plan from its clip, still reading \(names.formatted(.list(type: .and)))…")
     }
 }
 
@@ -268,6 +327,25 @@ struct PlanTimelineCard: View {
             .font(.callout.monospacedDigit())
             .lineLimit(1)
             .padding(.trailing, 18)
+            // A plan written from a clip: the CLIP played in the made
+            // takes' place, at the same times -- to compare the remake
+            // with what it remakes.
+            if planner.sourceURL != nil {
+                HStack {
+                    Toggle(isOn: Binding(
+                        get: { planner.showSource },
+                        set: { planner.setShowSource($0) })) {
+                        Text("Source Clip")
+                    }
+                    .toggleStyle(.switch)
+                    .help("Play the clip this plan was written from in the made takes' place, at the same times")
+                    Spacer(minLength: 0)
+                }
+                .padding(.leading, 6)
+                .frame(maxWidth: max(0, rowWidth / 2 - buttonsWidth / 2 - 8),
+                       alignment: .leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
             HStack(spacing: 4) {
                 TransportButton(symbol: "backward.end.fill",
                                 help: "Previous event: where a segment or an action begins or ends, the start (⌘←)",
@@ -392,7 +470,8 @@ struct PlanEditRegion: View {
                 .padding(.vertical, 18)
         } else if case .block(let id) = planner.selection,
                   let (b, track) = planner.doc?.block(id),
-                  ["actions", "camera", "lighting"].contains(track)
+                  ["actions", "camera", "lighting", "subtitles"]
+                    .contains(track)
                     || PlanSoundTrack(rawValue: track) != nil
                     || planner.doc?.subjects.contains(where: {
                         $0.id == track }) == true {
@@ -587,6 +666,10 @@ struct PlanSegmentConfig: View {
     /// Its name being typed over (the pencil's), nil while not.
     @State private var naming: String?
     @FocusState private var nameFocused: Bool
+    /// The settings' column's height as laid out: Custom's side as tall
+    /// (its least 420), so a long column -- Chunks' section open -- leaves
+    /// no blank under the options to scroll past.
+    @State private var columnHeight: CGFloat = 0
 
     private var planner: PlannerModel { model.planner }
 
@@ -594,8 +677,10 @@ struct PlanSegmentConfig: View {
     /// or not -- the panel made again when any changes.
     private var hostKey: String {
         let c = segment.config
+        let z = planner.clipSize(of: segment)
         return "\(segment.id)|\(c.preview)|\(c.runsOn)|\(c.preference)|"
-            + "\(c.custom)"
+            + "\(c.custom)|\(z?.width ?? 0)x\(z?.height ?? 0)|"
+            + "\(segment.regenerate)"
     }
 
     var body: some View {
@@ -605,6 +690,8 @@ struct PlanSegmentConfig: View {
         HStack(alignment: .top, spacing: 20) {
             column
                 .frame(width: Self.columnWidth, alignment: .leading)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height }
+                    action: { columnHeight = $0 }
             Divider()
             ScrollView([.vertical, .horizontal]) {
                 if let host {
@@ -616,7 +703,7 @@ struct PlanSegmentConfig: View {
             }
             .scrollIndicators(.visible)
             .frame(minWidth: 0, maxWidth: .infinity)
-            .frame(height: 420)
+            .frame(height: max(Self.tuneHeight, columnHeight))
             .clipped()
             // A line's height faded at its top and bottom: what scrolls
             // past them goes out softly.
@@ -655,6 +742,8 @@ struct PlanSegmentConfig: View {
 
     /// The settings' column: as wide as its rows, the rest Custom's.
     static let columnWidth: CGFloat = 340
+    /// Custom's side at its least: as tall as a plain column.
+    static let tuneHeight: CGFloat = 420
     /// The Tune side's faded edges: a line's height.
     static let fade: CGFloat = 18
 
@@ -755,6 +844,29 @@ struct PlanSegmentConfig: View {
                         }
                     }
                 }
+                // Past 768P with the refiner here (DESIGN §4q): drafted and
+                // regenerated -- the default -- or one pass, as the card's
+                // row; Tune's Two Passes say it for themselves.
+                if let z = planner.clipSize(of: s), !s.isPreview,
+                   let draft = model.regenerateDraft(
+                       model: c.runsOn, width: z.width, height: z.height) {
+                    if !c.custom {
+                        GridRow {
+                            label("High-res pass")
+                            PlanCapsules(
+                                items: [("two", String(localized: "Draft and Regenerate"), true),
+                                        ("one", String(localized: "One Pass"), true)],
+                                selection: s.regenerate ? "two" : "one") { v in
+                                planner.edit(["op": "set_segment",
+                                              "segment": s.id,
+                                              "regenerate": v == "two"])
+                            }
+                            .help(s.regenerate
+                                  ? String(localized: "Drafted at \(String(draft.width)) × \(String(draft.height)), then regenerated at \(String(z.width)) × \(String(z.height)). Tune's Two Passes choose the refiner and the draft's size")
+                                  : String(localized: "Made at the size directly, as the model makes it"))
+                        }
+                    }
+                }
                 GridRow {
                     label("Prompt")
                     PlanCapsules(
@@ -797,6 +909,16 @@ struct PlanSegmentConfig: View {
                 }
             }
             .fixedSize()
+            // A PSEUDO MULTI-SEGMENT: one pass, chunked by its map.
+            if !s.isPreview || s.attention != nil {
+                Divider()
+                PlanAttentionSection(
+                    planner: planner, segment: s,
+                    available: planner.mapsAttention(of: s),
+                    why: planner.doc?.videoAttention == true
+                        ? String(localized: "Only MiniMax H3 FL2VA and Ref2VA make a clip by an attention map")
+                        : String(localized: "Needs a newer engine: update Valtz to make a clip in chunks in one pass"))
+            }
             // The prompt's two, then the take's, each row at the right.
             VStack(alignment: .trailing, spacing: 8) {
                 HStack(spacing: 8) {
@@ -805,13 +927,14 @@ struct PlanSegmentConfig: View {
                     Button {
                         planner.enhancePrompt(s.id)
                     } label: {
-                        if planner.enhancing[s.id] != nil {
-                            ProgressView().controlSize(.small)
-                        } else {
-                            Text("Enhance Prompt")
-                        }
+                        Text(planner.enhancing[s.id] != nil
+                             ? "Enhancing…" : "Enhance Prompt")
                     }
                     .disabled(planner.enhancing[s.id] != nil)
+                    // Beside the button: in it, greyed, it hardly shows.
+                    if planner.enhancing[s.id] != nil {
+                        WorkingCircle()
+                    }
                 }
                 HStack(spacing: 8) {
                     // How far it is, at the row's left.
@@ -988,6 +1111,7 @@ struct PlanSegmentConfig: View {
 struct PlanModeSwitch: View {
     let preview: Bool
     let pick: (Bool) -> Void
+    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         HStack(spacing: 3) {
@@ -1008,10 +1132,14 @@ struct PlanModeSwitch: View {
         } label: {
             Label(title, systemImage: symbol)
                 .font(.body.weight(on ? .semibold : .regular))
+                .foregroundStyle(on ? (scheme == .dark ? Color.black
+                                                       : .white)
+                                    : Color.primary)
                 .frame(maxWidth: .infinity)
                 .frame(height: 30)
+                // Valtz's accent, as every chosen capsule's.
                 .background(Capsule().fill(
-                    on ? Color.accentColor.opacity(0.22) : .clear))
+                    on ? Color.valtzAccent : .clear))
                 .contentShape(Capsule())
         }
         .buttonStyle(.plain)
@@ -1143,6 +1271,7 @@ struct PlanCapsules: View {
     let items: [(id: String, label: String, enabled: Bool)]
     let selection: String
     let pick: (String) -> Void
+    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         HStack(spacing: 2) {
@@ -1151,12 +1280,18 @@ struct PlanCapsules: View {
                 Button {
                     if !on { pick(it.id) }
                 } label: {
+                    // The chosen one in Valtz's accent, as the generation
+                    // card's selectors, the sliders and Tune's capsules
+                    // draw theirs: a grey fill read as greyed out.
                     Text(verbatim: it.label)
-                        .font(.callout)
+                        .font(.callout.weight(on ? .semibold : .regular))
+                        .foregroundStyle(on ? (scheme == .dark ? Color.black
+                                                               : .white)
+                                            : Color.primary)
                         .padding(.horizontal, 11)
                         .frame(height: 22)
                         .background(Capsule().fill(
-                            on ? Color.primary.opacity(0.14) : .clear))
+                            on ? Color.valtzAccent : .clear))
                         .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
@@ -1179,6 +1314,8 @@ final class PlanSegmentTuning: TuningHost {
     let modelId: String
     /// The settings it is for: the segment's own, or its preview's.
     let config: PlanConfig
+    private let size: PixelSize?
+    private let regenerate: Bool
     private(set) var base: Preference
     var tuningInfo: TuningInfo?
     @ObservationIgnored private weak var app: AppModel?
@@ -1190,6 +1327,8 @@ final class PlanSegmentTuning: TuningHost {
         self.app = app
         self.segment = segment.id
         config = segment.config
+        size = app.planner.clipSize(of: segment)
+        regenerate = segment.regenerate
         planned = segment.config.tuning
         defer { Self.shown = self }
         modelId = config.runsOn
@@ -1197,7 +1336,8 @@ final class PlanSegmentTuning: TuningHost {
         // Not Custom yet: the preset's values, as Favor has them.
         tuningInfo = app.core?.tuning(model: modelId,
                                       preference: base.rawValue,
-                                      edit: false,
+                                      edit: false, size: size,
+                                      regenerate: regenerate,
                                       overrides: config.custom
                                           ? config.tuning : [:])
     }
@@ -1220,7 +1360,9 @@ final class PlanSegmentTuning: TuningHost {
     var tuningStartsFrom: Bool { false }
 
     var tuningTitle: String { app?.modelName(modelId) ?? modelId }
-    var tuningRegenerates: Bool { false }
+    /// The plan's size -- a preview's own -- and whether the segment may
+    /// be regenerated past 768P.
+    var tuningSize: PixelSize? { size }
     var tuningCore: CoreService? { app?.core }
     func tuningWarn(_ text: String) { app?.flash(text, level: .warning) }
     func tuningNote(_ text: String) { app?.flash(text, level: .info) }
@@ -1233,7 +1375,8 @@ final class PlanSegmentTuning: TuningHost {
         if let b, b != .custom { base = b }
         guard let next = tuningCore?.tuning(model: modelId,
                                             preference: base.rawValue,
-                                            edit: false, overrides: t.json)
+                                            edit: false, size: size,
+                                      regenerate: regenerate, overrides: t.json)
         else { return }
         tuningInfo = next
         keep(next)
@@ -1244,7 +1387,8 @@ final class PlanSegmentTuning: TuningHost {
         if stepsFollow { json["steps"] = nil }
         guard let next = tuningCore?.tuning(model: modelId,
                                             preference: base.rawValue,
-                                            edit: false, overrides: json)
+                                            edit: false, size: size,
+                                      regenerate: regenerate, overrides: json)
         else { return }
         tuningInfo = next
         keep(next)
@@ -1253,7 +1397,8 @@ final class PlanSegmentTuning: TuningHost {
     func resetTuning(to p: Preference) {
         guard let preset = tuningCore?.tuning(model: modelId,
                                               preference: p.rawValue,
-                                              edit: false, overrides: [:])
+                                              edit: false, size: size,
+                                      regenerate: regenerate, overrides: [:])
         else { return }
         base = p
         tuningInfo = preset
@@ -1483,7 +1628,8 @@ struct PlanPromptSection: View {
                    stale: s.enhancedState == "stale"
                        ? String(localized: "Made from other raw words")
                        : nil,
-                   text: s.enhancedText)
+                   text: s.enhancedText,
+                   writing: planner.enhancing[s.id] != nil)
             PlanPromptText(planner: planner, text: s.enhancedText,
                            names: s.names,
                            placeholder: String(localized: "Enhance Prompt writes it from the raw prompt."),
@@ -1498,7 +1644,7 @@ struct PlanPromptSection: View {
     }
 
     private func header(_ title: String, used: Bool, stale: String?,
-                        text: String) -> some View {
+                        text: String, writing: Bool = false) -> some View {
         HStack(spacing: 8) {
             Text(verbatim: title)
                 .font(.caption.weight(.semibold))
@@ -1510,7 +1656,10 @@ struct PlanPromptSection: View {
                     .background(Capsule().fill(Color.accentColor
                         .opacity(0.2)))
             }
-            if let stale {
+            if writing {
+                WorkingCircle()
+                Text("Writing…").font(.caption).foregroundStyle(.secondary)
+            } else if let stale {
                 Label(stale, systemImage: "exclamationmark.triangle.fill")
                     .font(.caption)
                     .foregroundStyle(.yellow)

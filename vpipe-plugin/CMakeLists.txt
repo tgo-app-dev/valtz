@@ -20,7 +20,19 @@ vpipe_add_plugin(valtz-vpipe SOURCES
   src/source-stage.cc
   src/tap-stage.cc
   src/depth-map-stage.cc
+  src/mirror-pose-stage.cc
+  src/mirror-pose.cc
+  src/mirror-record.cc
+  src/pose-tidy-stage.cc
+  src/pose-tidy.cc
+  src/clay-stage.cc
+  src/clay.cc
+  src/clay-mask.mm
   src/scene-cut.cc
+  src/frame-fit.cc
+  src/shot-detect.cc
+  src/camera-motion.cc
+  src/shot-stage.cc
   src/summary-stage.cc
   src/tp-transport.cc
   src/far-memory.cc
@@ -29,7 +41,14 @@ vpipe_add_plugin(valtz-vpipe SOURCES
 target_include_directories(valtz-vpipe PRIVATE
   "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(valtz-vpipe PRIVATE valtz_vpipe_contract
-  "-framework CoreFoundation")
+  "-framework CoreFoundation" "-framework CoreVideo" "-framework Vision"
+  "-framework Foundation")
+# The clay's person mask (Vision) is Objective-C++, ARC.
+set_source_files_properties(src/clay-mask.mm PROPERTIES
+  COMPILE_OPTIONS "-fobjc-arc")
+# The clay's arithmetic is a frame's pixels several times over: optimized
+# in every build (unoptimized, a 768p frame took 2.4 s).
+set_source_files_properties(src/clay.cc PROPERTIES COMPILE_OPTIONS "-O2")
 # RDMA's verbs (tp-rdma.cc) WEAKLY: a macOS without librdma loads the
 # plugin all the same, and valtz-tp says it has no RDMA.
 target_link_options(valtz-vpipe PRIVATE "LINKER:-weak-lrdma")

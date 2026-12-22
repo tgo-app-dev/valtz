@@ -57,6 +57,9 @@ struct Offer {
   // step, written "1.0,1.5,1.75" (H3's sol_tau, vpipe's sol_tau_steps;
   // its vdn_range, "2,1,1", vpipe's vdn_range_steps).
   bool        schedule = false;
+  // Its value is its preset's whatever the overrides say: a draft's share
+  // kept from before it meant this (an older save's).
+  bool        deaf = false;
   // An extension's own option (catalog `engine.vpipe.options`): the text
   // the panel shows for it (the app has none of its own), read in the
   // UI's language when the catalog took it.
@@ -422,8 +425,9 @@ declared_offers(const Json& vp, const TuningContext& ctx,
     "ultraframe", "ultraframe_mode", "ultraframe_upscaler",
     "ultraframe_vae", "ultraframe_noise", "two_pass", "two_pass_scale",
     "two_pass_upscaler", "two_pass_steps", "two_pass_noise",
-    "two_pass_sigmas", "taomate", "vdn", "vdn_range",
-    "sol_attn", "sol_threshold",
+    "two_pass_sigmas", "two_pass_by", "two_pass_size_by", "two_pass_edge",
+    "taomate", "vdn", "vdn_range",
+    "sol_attn", "sol_threshold", "spark_attn", "spark_topk", "spark_mode",
     "sol_tau", "sage_attn", "sage_pv8", "sage_pv8_all_rows", "i8_gemm",
     "i8_gemm_tier", "vae_i8_gemm",
     "vae_i8_gemm_tier", "ane_ffn", "ane_qkv", "ane_int8", "ane_int8_tier",
@@ -526,6 +530,190 @@ declared_offers(const Json& vp, const TuningContext& ctx,
 }
 
 Json coerce(const Offer& o, const Json& v);
+
+// TWO PASSES (catalog `two_pass`, MiniMax H3's): a draft, enlarged, and
+// refined at the size -- BY one of three (`two_pass_by`):
+//  * "own": the model's own DiT, a ComfyUI graph's two samplers -- the
+//    draft by the steps, schedule and LoRAs set here, its latent or its
+//    frames enlarged, then `two_pass_steps` from `two_pass_noise` or a
+//    schedule of its own, the sound carried through both;
+//  * "regenerate", "regenerate-ic": NVIDIA's refiners (catalog
+//    `regenerate`, DESIGN §4q), the draft's latent enlarged and refined
+//    under theirs, with arithmetic of its own (kRegeneratePrefix).
+// Past the model's trained size, its refiner here, that is on by itself.
+// DWD UltraFrame, two passes under its adapter, has a switch of its own
+// and shares the draft's size (`two_pass_size_by`, `_scale`, `_edge`).
+void
+two_pass_offers(const Json& vp, const TuningContext& ctx, bool edit,
+                const Json& overrides, std::vector<Offer>& out)
+{
+  const Json tp = jget(vp, "two_pass", Json());
+  if (!tp.is_object()) {
+    return;
+  }
+  const auto says = [&](const char* k) {
+    return overrides.is_object() && overrides.contains(k);
+  };
+  const auto flag = [&](const char* k) {
+    return overrides.is_object() && jget(overrides, k, false);
+  };
+  const bool refiners = jget(jget(vp, "regenerate", Json::object()), "with",
+                             Json()).is_array();
+  const bool none = ctx.two_pass_upscalers.empty();
+  const bool own_here = !edit && ctx.two_pass && !none &&
+                        !ctx.continuation && !ctx.control;
+  const bool refined_here = !edit && !ctx.two_pass_refiners.empty();
+  const std::string own_why = edit               ? "not-for-model"
+                              : !ctx.two_pass    ? "needs-engine"
+                              : ctx.continuation ? "continues"
+                              : ctx.control      ? "controlled"
+                              : none             ? "not-installed"
+                                                 : "";
+  // Off is SAID by itself, or beside a refiner it turns off; a whole save
+  // holds every value, so its "off, the model's own" -- or, from before
+  // there was a choice, off with no `two_pass_by` -- says nothing.
+  const bool unsaid =
+      says("two_pass") && !flag("two_pass") &&
+      (says("two_pass_by") ? overrides["two_pass_by"] == "own"
+                           : says("two_pass_scale"));
+  const bool off = says("two_pass") && !flag("two_pass") && !unsaid;
+  const bool ultra = flag("ultraframe") && ctx.ultraframe_installed &&
+                     !ctx.continuation;
+  const bool pi = flag("pi_h3") && ctx.pi_dit_installed;
+  const bool flash = flag("hyperflow_flash") && ctx.flash_installed;
+  // A refine for the clip by itself: past the size, its refiner here --
+  // not beside what makes it in one pass (pi-H3's pixel head leaves no
+  // latent; Flash's DiT is not the one the refiner was trained on).
+  const bool itself = refined_here && ctx.past && !ultra && !flash &&
+                      !(pi && !flag("pi_h3_vae"));
+  std::string by = itself && !flag("two_pass") ? ctx.refiner_by
+                   : own_here || !refined_here ? "own"
+                                               : ctx.refiner_by;
+  if (!unsaid && says("two_pass_by") &&
+      overrides["two_pass_by"].is_string()) {
+    const auto& w = overrides["two_pass_by"].get_ref<const std::string&>();
+    if (w == "own" ? own_here : ctx.two_pass_refiners.contains(w)) {
+      by = w;
+    }
+  }
+  const bool own = by == "own";
+  Offer o{"two_pass", Kind::Bool};
+  o.available = own_here || refined_here;
+  o.why = o.available ? "" : own_why;
+  o.deaf = unsaid;
+  o.preset = itself && !off;
+  o.excludes = Json::array({"ultraframe"});
+  // A method whose draft has no second pass: pi-H3's, TaoMate's
+  // streaming; and, on an engine without it, one on a grid of its own.
+  if (own || !flag("pi_h3_vae")) {
+    o.excludes.push_back("pi_h3");
+  }
+  if (own) {
+    if (!flag("taomate_lora")) {
+      o.excludes.push_back("taomate");
+    }
+    if (!ctx.two_pass_grids) {
+      for (const char* k : {"hyperflow_flash", "pika_flex", "anyflow2"}) {
+        o.excludes.push_back(k);
+      }
+    }
+  }
+  const bool available = o.available;
+  const std::string why = o.why;
+  out.push_back(std::move(o));
+  if (refiners) {
+    Offer b{"two_pass_by", Kind::Choice};
+    b.available = available;
+    b.why = why;
+    Json gone = Json::array();
+    for (const char* k : {"own", "regenerate", "regenerate-ic"}) {
+      b.choices.push_back(k);
+      if (std::string_view(k) == "own"
+              ? !own_here : !ctx.two_pass_refiners.contains(k)) {
+        gone.push_back(k);
+      }
+    }
+    if (!gone.empty()) {
+      b.withheld = {{"two_pass", gone}};
+    }
+    b.withheld["hyperflow_flash"] =
+        Json::array({"regenerate", "regenerate-ic"});
+    b.preset = by;
+    // (One not here, or a smaller clip's own, leaves it as it would be.)
+    b.deaf = says("two_pass_by") && overrides["two_pass_by"] != by;
+    b.needs = "two_pass";
+    out.push_back(std::move(b));
+  }
+  // The draft's size: a share of the clip's, or its short side in pixels
+  // (a refiner's 768). UltraFrame's too.
+  const Json uf = jget(vp, "ultraframe", Json::object());
+  const Json rg = jget(vp, "regenerate", Json::object());
+  const bool uf_here = ctx.ultraframe_installed && !edit &&
+                       !ctx.continuation;
+  // (An older save's share was the model's own two passes'.)
+  const bool deaf = unsaid && !(ultra && says("two_pass_size_by"));
+  const auto size = [&](Offer x, Json preset) {
+    x.available = available || uf_here;
+    x.why = x.available ? "" : why;
+    x.preset = std::move(preset);
+    x.deaf = deaf;
+    out.push_back(std::move(x));
+  };
+  Offer sb{"two_pass_size_by", Kind::Choice};
+  sb.choices = Json::array({"ratio", "edge"});
+  size(std::move(sb), ultra || own ? "ratio" : "edge");
+  size(Offer{"two_pass_scale", Kind::Real, 0.25, 1.0, 0.05},
+       ultra ? jget(uf, "draft_scale", 0.5333333)
+             : jget(tp, "scale", 0.8));
+  size(Offer{"two_pass_edge", Kind::Int, 256, 2160, 32},
+       jget(rg, "draft", jget(tp, "edge", 768)));
+  const auto add = [&](Offer x, Json preset) {
+    x.available = own_here;
+    x.why = own_why;
+    x.preset = std::move(preset);
+    x.needs = "two_pass";
+    out.push_back(std::move(x));
+  };
+  // What enlarges it, the first here by default: the latent upscaler.
+  Offer u{"two_pass_upscaler", Kind::Choice};
+  std::string first;
+  Json gone = Json::array();
+  for (const char* k : {"latent", "relayvsr", "relayvsr-x2", "kandinsky",
+                        "ultrasharp"}) {
+    const bool here = ctx.two_pass_upscalers.contains(k);
+    if (here && first.empty()) {
+      first = k;
+      u.choices.insert(u.choices.begin(), k);  // what a withheld one is
+    } else {
+      u.choices.push_back(k);
+    }
+    if (!here) {
+      gone.push_back(k);
+    }
+  }
+  if (!gone.empty() && !none) {
+    u.withheld = {{"two_pass", gone}};
+  }
+  add(std::move(u), first.empty() ? "latent" : first);
+  // Its steps and noise: a method's own (catalog `methods`), where one on
+  // runs a grid that says where its last steps start.
+  Json steps = jget(tp, "steps", 3);
+  Json grids = Json::array();
+  const Json methods = jget(tp, "methods", Json::object());
+  for (auto it = methods.begin(); it != methods.end(); ++it) {
+    if (jget(it.value(), "grid", false)) {
+      grids.push_back(it.key());
+    }
+    if (flag(it.key().c_str())) {
+      steps = jget(it.value(), "steps", steps);
+    }
+  }
+  add(Offer{"two_pass_steps", Kind::Int, 1, 50, 1}, steps);
+  Offer z{"two_pass_noise", Kind::Real, 0.05, 1.0, 0.01};
+  z.extra = {{"grids", std::move(grids)}};
+  add(std::move(z), jget(tp, "noise", 0.64));
+  add(Offer{"two_pass_sigmas", Kind::Sigmas, 0.0, 1.0, 0.0}, "");
+}
 
 // The options `m` offers, in the order a panel lists them: the steps and
 // what sets them, then attention, then the rest of the arithmetic, then
@@ -786,68 +974,7 @@ offers(const ModelEntry& m, const TuningContext& ctx,
       out.push_back(std::move(z));
     }
   }
-  // TWO PASSES on the model's own DiT (catalog `two_pass`: MiniMax H3's
-  // FL2VA and Ref2VA), a ComfyUI graph's two samplers: the clip drafted at
-  // `two_pass_scale` of its size by the steps, schedule and LoRAs set
-  // here, the draft enlarged -- its latent, or its frames by a pixel
-  // upscaler -- and refined at the size from `two_pass_noise` over
-  // `two_pass_steps`, or over a schedule of its own, the sound carried
-  // through both. Each LoRA runs in both passes or in one (its `pass`).
-  // Not beside a method with a sampler of its own; not for a clip
-  // continued (the tail it keeps is the size of the clip, not a draft's)
-  // or following a control clip (the second pass would not).
-  if (const Json tp = jget(vp, "two_pass", Json()); tp.is_object()) {
-    const bool none = ctx.two_pass_upscalers.empty();
-    Offer o{"two_pass", Kind::Bool};
-    o.available = !edit && ctx.two_pass && !none && !ctx.continuation &&
-                  !ctx.control;
-    o.why = edit               ? "not-for-model"
-            : !ctx.two_pass    ? "needs-engine"
-            : ctx.continuation ? "continues"
-            : ctx.control      ? "controlled"
-            : none             ? "not-installed"
-                               : "";
-    o.preset = false;
-    o.excludes = Json::array({"hyperflow", "pika_flex", "pi_h3", "taomate",
-                              "hyperflow_flash", "anyflow2", "ultraframe"});
-    const bool available = o.available;
-    const std::string why = o.why;
-    out.push_back(std::move(o));
-    const auto add = [&](Offer x, Json preset) {
-      x.available = available;
-      x.why = why;
-      x.preset = std::move(preset);
-      x.needs = "two_pass";
-      out.push_back(std::move(x));
-    };
-    add(Offer{"two_pass_scale", Kind::Real, 0.4, 1.0, 0.05},
-        jget(tp, "scale", 0.8));
-    // What enlarges it, the first here by default: the latent upscaler.
-    Offer u{"two_pass_upscaler", Kind::Choice};
-    std::string first;
-    Json gone = Json::array();
-    for (const char* k : {"latent", "relayvsr", "relayvsr-x2", "kandinsky",
-                          "ultrasharp"}) {
-      const bool here = ctx.two_pass_upscalers.contains(k);
-      if (here && first.empty()) {
-        first = k;
-        u.choices.insert(u.choices.begin(), k);  // what a withheld one is
-      } else {
-        u.choices.push_back(k);
-      }
-      if (!here) {
-        gone.push_back(k);
-      }
-    }
-    if (!gone.empty() && !none) {
-      u.withheld = {{"two_pass", gone}};
-    }
-    add(std::move(u), first.empty() ? "latent" : first);
-    add(Offer{"two_pass_steps", Kind::Int, 1, 50, 1}, jget(tp, "steps", 3));
-    add(Offer{"two_pass_noise", Kind::Real, 0.05, 1.0, 0.01},
-        jget(tp, "noise", 0.64));
-    add(Offer{"two_pass_sigmas", Kind::Sigmas, 0.0, 1.0, 0.0}, "");
-  }
+  two_pass_offers(vp, ctx, edit, overrides, out);
   // HyperFlow H3 Flash: Video Rebirth's compressed few-step H3, a DiT of
   // its own (blocks left out, low-rank projections, the two-time
   // embedding built in) -- which the controller names as generate-video's
@@ -951,7 +1078,7 @@ offers(const ModelEntry& m, const TuningContext& ctx,
     o.available = ctx.vdn_installed;
     o.why = o.available ? "" : "not-installed";
     o.preset = false;
-    o.excludes = Json::array({"sol_attn"});
+    o.excludes = Json::array({"sol_attn", "spark_attn"});
     out.push_back(std::move(o));
     // ...and how far its SOFTMAX half reaches, in chunks of 5 latent
     // frames either side of the query's (vpipe's `vdn_range`): the
@@ -1004,6 +1131,46 @@ offers(const ModelEntry& m, const TuningContext& ctx,
     t.needs = "sol_attn";
     t.schedule = takes(vp, "sol_tau_steps");
     out.push_back(std::move(t));
+  }
+  if (takes(vp, "spark_attn")) {
+    // SPARK-ATTN (Spark-H3, arXiv 2611.24256; vpipe 8da4aa08): Sol's
+    // ALTERNATIVE on the same attention -- the video's queries and keys
+    // regrouped per head so a 64-row block holds rows that attend alike,
+    // a share of the key blocks attended exactly, each other block one
+    // term weighted about the mean query. The prompt's and soundtrack's
+    // rows stay exact; a forward under 8,192 rows stays dense, and the
+    // first fifth of the steps. It takes memory Sol does not (about five
+    // of the attention's q windows: ~1.1 GB at 832 x 480 x 124). One or
+    // the other: vpipe refuses both. Measured by vpipe on the M5 Ultra,
+    // a 2560 x 1440 x 15 s refine: a forward 3,531 s dense, 553 s under
+    // Spark at 10%, 433 with Sage's QK and P*V on its exact half. Off in
+    // every preset. Offered where the engine runs it (an older vpipe
+    // takes the keys as no error, and runs dense).
+    Offer o{"spark_attn", Kind::Bool};
+    o.available = ctx.spark;
+    o.why = o.available ? "" : "needs-engine";
+    o.preset = false;
+    o.excludes = Json::array({"sol_attn"});
+    out.push_back(std::move(o));
+    // Its share of key blocks kept exact (vpipe's `spark_topk`): the
+    // exact half's cost is proportional to it.
+    Offer k{"spark_topk", Kind::Real, 0.01, 1.0, 0.01};
+    k.available = ctx.spark;
+    k.why = o.why;
+    k.preset = 0.1;
+    k.needs = "spark_attn";
+    out.push_back(std::move(k));
+    // Which of its parts run (vpipe's `spark_mode`): both -- the
+    // release's -- or one alone, or neither (block top-k on the plain
+    // block means, the baseline the release compares against).
+    Offer m{"spark_mode", Kind::Choice};
+    m.available = ctx.spark;
+    m.why = o.why;
+    m.choices = Json::array({"full", "reblock_only", "reweight_only",
+                             "topk_only"});
+    m.preset = "full";
+    m.needs = "spark_attn";
+    out.push_back(std::move(m));
   }
   {
     Offer o{"sage_attn", Kind::Bool};
@@ -1689,6 +1856,14 @@ coerce(const Offer& o, const Json& v)
       if (v == c) {
         return v;
       }
+      // A number for a choice that reads as one ("2" of pi-H3's steps):
+      // valtzctl's --tune reads `pi_h3_steps=2` as the number. Unmatched,
+      // it settled to the preset while the steps it fixes took the 2 --
+      // a 4-step adapter run as 2 steps asked (vpipe then ran its 4).
+      if (v.is_number_integer() && c.is_string() &&
+          c.get<std::string>() == std::to_string(v.get<long long>())) {
+        return c;
+      }
     }
     return Json();
   case Kind::Sigmas:
@@ -1793,7 +1968,7 @@ settle_loras(const Offer& o, Json& values, const Json& overrides)
   // the adapter was distilled at). One put in the second alone runs as
   // its strength says.
   const double share = jget(o.extra, "turbo_second", 1.0);
-  if (jget(values, "two_pass", false) && share != 1.0) {
+  if (own_two_pass(values) && share != 1.0) {
     const Json quick = jget(o.extra, "fast", Json::array());
     for (auto& l : ls) {
       if (l.contains("pass")) {
@@ -1811,7 +1986,7 @@ settle_loras(const Offer& o, Json& values, const Json& overrides)
   // (The steps are the first pass's: one that runs in the second alone
   // is off for them.)
   const Json* t = find(turbo);
-  const bool second = t && jget(values, "two_pass", false) &&
+  const bool second = t && own_two_pass(values) &&
                       jget(*t, "pass", 0) == 2;
   const bool on = (fast || (t && (*t)["on"].get<bool>())) && !second;
   // Whether the preset itself runs it: what "the other way" is from.
@@ -1887,7 +2062,8 @@ settle(const std::vector<Offer>& offered, const Json& overrides)
       }
       continue;
     }
-    if (o.available && overrides.is_object() && overrides.contains(o.key)) {
+    if (o.available && !o.deaf && overrides.is_object() &&
+        overrides.contains(o.key)) {
       if (Json v = coerce(o, overrides[o.key]); !v.is_null()) {
         values[o.key] = std::move(v);
       }
@@ -1934,7 +2110,18 @@ settle(const std::vector<Offer>& offered, const Json& overrides)
       if (!o.choices.empty() && jget(values, it.key().c_str(), false) &&
           std::ranges::find(it.value(), values[o.key]) !=
               it.value().end()) {
-        values[o.key] = o.choices.front();
+        // The first one not withheld too.
+        const auto free = std::ranges::find_if(
+            o.choices, [&](const Json& c) {
+              return std::ranges::none_of(
+                  o.withheld.items(), [&](const auto& w) {
+                    return jget(values, w.key().c_str(), false) &&
+                           std::ranges::find(w.value(), c) !=
+                               w.value().end();
+                  });
+            });
+        values[o.key] = free != o.choices.end() ? *free
+                                                : o.choices.front();
       }
     }
   }
@@ -1998,6 +2185,17 @@ set_by(const std::vector<Offer>& offered, const Json& values)
     if (sigma_steps(jget(values, k, Json())) > 0 && values.contains("steps")) {
       out["steps"] = k;
       break;
+    }
+  }
+  // A second pass under a method with a step grid of its own runs that
+  // grid's last steps: where it starts is the grid's.
+  for (const auto& o : offered) {
+    if (o.key == "two_pass_noise" && jget(values, "two_pass", false)) {
+      for (const auto& k : jget(o.extra, "grids", Json::array())) {
+        if (jget(values, k.get_ref<const std::string&>().c_str(), false)) {
+          out["two_pass_noise"] = k;
+        }
+      }
     }
   }
   // A second pass's own: its steps and where it starts.
@@ -2071,6 +2269,40 @@ left_out(const Json& values)
     }
   }
   return out;
+}
+
+bool
+own_two_pass(const Json& values)
+{
+  return jget(values, "two_pass", false) &&
+         jget<std::string>(values, "two_pass_by", "own") == "own";
+}
+
+std::pair<int, int>
+draft_size(const Json& values, int width, int height, int align,
+           double scale)
+{
+  align = std::max(1, align);
+  const auto grid = [&](double v) {
+    return std::max(align,
+                    static_cast<int>(std::lround(v / align)) * align);
+  };
+  const bool by_edge =
+      jget<std::string>(values, "two_pass_size_by", "ratio") == "edge";
+  if (!by_edge) {
+    const double s =
+        std::clamp(jget(values, "two_pass_scale", scale), 0.25, 1.0);
+    return {grid(width * s), grid(height * s)};
+  }
+  const int edge = jget(values, "two_pass_edge", 768);
+  if (edge >= std::min(width, height)) {
+    return {width, height};
+  }
+  return width >= height
+             ? std::pair{grid(static_cast<double>(edge) * width / height),
+                         grid(edge)}
+             : std::pair{grid(edge),
+                         grid(static_cast<double>(edge) * height / width)};
 }
 
 std::string

@@ -5,6 +5,7 @@
 #include "valtz/assist/video-summary.h"
 #include "valtz/base/log.h"
 #include "valtz/base/version.h"
+#include "valtz/models/tuning.h"
 #include "valtz-vpipe/exchange.h"
 
 #include "generative-models/far-memory.h"
@@ -34,6 +35,9 @@ namespace {
 // many still for a model whose config says none. Qwen's pool grows as it
 // fills, so the cap costs nothing until the tokens come.
 constexpr int kHelperPageTokens = 16;
+// Qwen3-VL's video_max_pixels, as its repos' preprocessor configs set it:
+// the pixels of one video's frames, summed, its processor reads.
+constexpr std::int64_t kVideoMaxPixels = 25165824;
 constexpr int kHelperDefaultTokens = 65536;
 
 int
@@ -97,6 +101,20 @@ accel_from(const Json& t)
   if (jget(t, "sol_attn", false) &&
       jget<std::string>(t, "sol_threshold", "diag") == "exact") {
     out["sol_threshold"] = "exact";
+  }
+  // Spark-Attn (Sol's alternative, H3's), only on -- and never beside
+  // Sol, which vpipe refuses: the settled tuning has one or the other.
+  // Its share and its parts only where they are not vpipe's own, so a job
+  // at the release's settings names the switch alone.
+  if (jget(t, "spark_attn", false) && !jget(t, "sol_attn", false)) {
+    out["spark_attn"] = true;
+    if (t.contains("spark_topk") && t["spark_topk"].is_number()) {
+      out["spark_topk"] = t["spark_topk"].get<double>();
+    }
+    const auto mode = jget<std::string>(t, "spark_mode", "full");
+    if (mode != "full") {
+      out["spark_mode"] = mode;
+    }
   }
   // The int8 GEMMs' tier, only with them on and only when it is not the
   // one vpipe runs anyway: an Accurate job's graph is as it always was. (A
@@ -356,6 +374,22 @@ lay_loras(Json& cfg, const JobSpec& job, int pass = 0)
     cfg[key] = f.string();
     cfg[key + "_scale"] = strength(key);
   }
+}
+
+// A second pass runs a grid that says where its last steps start: a
+// method's on here (catalog `two_pass.methods`, its `grid`).
+bool
+second_grid(const Json& vp, const Json& tuned)
+{
+  const Json methods = jget(jget(vp, "two_pass", Json::object()), "methods",
+                            Json::object());
+  for (auto it = methods.begin(); it != methods.end(); ++it) {
+    if (jget(it.value(), "grid", false) &&
+        jget(tuned, it.key().c_str(), false)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 // DIALS (Favor's Custom, MiniMax H3): vpipe's `dials` rows on the config
@@ -2020,7 +2054,7 @@ build_video(const JobSpec& job, const std::optional<RefImage>& first,
   // rows are their own size, the same in both passes. Keyframes and pins
   // are encoded again at the clip's.
   const bool twice = !ultra && jget(vp, "two_pass", Json()).is_object() &&
-                     jget(tuned, "two_pass", false);
+                     models::own_two_pass(tuned);
   const std::string up_way =
       twice ? jget<std::string>(tuned, "two_pass_upscaler", "latent") : uf_up;
   const bool pixel_up = up_way != "latent";
@@ -2106,23 +2140,19 @@ build_video(const JobSpec& job, const std::optional<RefImage>& first,
     return ceil_to(static_cast<int>(std::lround((along_w ? w : h) * s)),
                    align);
   };
-  // UltraFrame's draft: the clip's shape at `draft_scale` (the release's
-  // 768 x 1344 for 1440 x 2560), on the grid.
-  const double uf_scale =
-      twice ? std::clamp(jget(tuned, "two_pass_scale", 0.8), 0.25, 1.0)
-            : jget(uf_spec, "draft_scale", 0.5333333);
-  const auto uf_draft = [&](int side) {
-    return std::max(align, static_cast<int>(std::lround(
-                               side * uf_scale / align)) * align);
-  };
+  // The draft of two passes, its size as said (UltraFrame's own share the
+  // release's, 768 x 1344 for 1440 x 2560), on the grid.
+  const auto [first_w, first_h] = models::draft_size(
+      tuned, width, height, align,
+      twice ? 0.8 : jget(uf_spec, "draft_scale", 0.5333333));
   // The size the model makes: the draft's, the preview refined, or the
   // clip's.
   const int gen_w = regen ? ceil_to(jget(draft, "width", width), align)
-                    : ultra || twice ? uf_draft(width)
+                    : ultra || twice ? first_w
                     : refined ? preview_of(width, height, true)
                               : width;
   const int gen_h = regen ? ceil_to(jget(draft, "height", height), align)
-                    : ultra || twice ? uf_draft(height)
+                    : ultra || twice ? first_h
                     : refined ? preview_of(width, height, false)
                               : height;
   // The clip as written: a refined one at the refine's size and rate.
@@ -2700,6 +2730,18 @@ build_video(const JobSpec& job, const std::optional<RefImage>& first,
     cfg["preview_max_edge"] = jget(job.params, "preview_max_edge", 512);
     g.preview_sink = "preview-sink";
   }
+  // A VIDEO TOKEN ATTENTION MAP (vpipe's minimax-h3-video-attention/1):
+  // its chunks in latent frames, the controller's (assist::
+  // attention_keys) -- and pinned pictures following their chunk.
+  const Json vattn = jget(job.params, "video_attention", Json());
+  if (vattn.is_object()) {
+    cfg["video_attention_map"] = jget<std::string>(vattn, "map", "");
+    cfg["video_attention_chunk_frames"] =
+        jget<std::string>(vattn, "chunk_frames", "");
+    if (jget<std::string>(vattn, "pins", "all") == "chunk") {
+      cfg["video_attention_pins"] = "chunk";
+    }
+  }
   cfg = merged(cfg, declared_of(job, "config"));
   stages.push_back(stage(cfg_stage, cfg_stage, Json::array(), cfg));
   // Refined: its steps, the refine's as set or the option's default.
@@ -3227,11 +3269,19 @@ build_video(const JobSpec& job, const std::optional<RefImage>& first,
     }
     if (const auto s = run_sigmas_of(job, "two_pass_sigmas"); !s.empty()) {
       rcfg["sigmas"] = s;
-    } else {
+    } else if (!second_grid(vp, tuned)) {
       rcfg["refine_start_sigma"] = jget(tuned, "two_pass_noise", 0.64);
     }
     if (cfg.contains("linear_branch")) {
       rcfg["linear_branch"] = cfg["linear_branch"];
+    }
+    // The map over the same frames: the second pass in the same chunks.
+    for (const char* k : {"video_attention_map",
+                          "video_attention_chunk_frames",
+                          "video_attention_pins"}) {
+      if (cfg.contains(k)) {
+        rcfg[k] = cfg[k];
+      }
     }
     rcfg = merged(rcfg, declared_of(job, "config"));
     stages.push_back(stage("refine-config", cfg_stage, Json::array(),
@@ -4023,6 +4073,23 @@ reply_budget(const JobSpec& job, int asked)
 {
   return asked + std::max(0, jget(job.params, "reasoning_tokens", 0));
 }
+
+}  // namespace
+
+std::string
+chat_finish(const JobSpec& job, const Json& turn)
+{
+  if (const auto f = jget<std::string>(turn, "finish", ""); !f.empty()) {
+    return f;
+  }
+  // The budget build_chat gave it (its default the graph's).
+  const int budget =
+      reply_budget(job, jget(job.params, "max_new_tokens", 2048));
+  const auto decoded = jget<std::int64_t>(turn, "decoded", 0);
+  return budget > 0 && decoded + 1 >= budget ? "length" : "stop";
+}
+
+namespace {
 
 Json
 helper_chat_config(const JobSpec& job)
@@ -5139,6 +5206,226 @@ build_interpolate_video(const JobSpec& job)
 }
 
 Result<BuiltGraph>
+build_to_3d(const JobSpec& job)
+{
+  const bool mesh = job.op == kOpMakeMesh;
+  if (!mesh && job.op != kOpMakeGaussians) {
+    return make_error(Code::InvalidArgument, "not a To 3D op");
+  }
+  if (job.model.dir.empty()) {
+    return make_error(Code::InvalidArgument, "To 3D needs its model");
+  }
+  BuiltGraph g;
+  const std::string jid = job.id.str();
+  g.output = job.output_dir /
+             std::format("{}.{}", jid, mesh ? "glb" : "ply");
+  const std::int64_t seed = jget<std::int64_t>(job.params, "seed", 0);
+  Json stages = Json::array();
+  // A SCENE's Gaussians (Depth Anything 3, vpipe's views-to-gaussians
+  // graph): its views -- a picture, or a clip's frames -- read whole (no
+  // alpha), stacked as one beat, read at `process_res` on the long side;
+  // its int8 tiers, never Sage (outside the model's accuracy bar).
+  if (!mesh && jget(job.params, "scene", false)) {
+    const Json files = jget(job.params, "view_files", Json::array());
+    if (!files.is_array() || files.empty()) {
+      return make_error(Code::InvalidArgument,
+                        "a scene needs its views (param \"view_files\")");
+    }
+    const bool moving = jget(job.params, "moving", false);
+    const double far_keep =
+        std::clamp(jget(job.params, "far_keep", 0.85), 0.5, 1.0);
+    // The photo's own lens (EXIF), where the engine found one: a photo's
+    // cloud alone. Never given to generate-gaussians: the Giant's Gaussians
+    // from ONE posed view have no scale (Umeyama on one camera: NaN in the
+    // reference, a cloud scaled tens of times over here).
+    const double lens = jget(job.params, "lens_f_px", 0.0);
+    const int vw = jget(job.params, "view_width", 0);
+    const int vh = jget(job.params, "view_height", 0);
+    const bool given = lens > 0 && vw > 0 && vh > 0 && files.size() == 1;
+    // A PHOTO'S CLOUD (Depth Anything 3's depth, not its Gaussian head):
+    // each view's depth, confidence and camera from depth-estimate -- a
+    // clip's frames as one video, its cameras in one world -- and the
+    // views' own pixels, placed by the engine (media/photo-cloud.h).
+    if (!moving && jget<std::string>(job.params, "output", "") == "photo") {
+      stages.push_back(stage("read", "load-image", Json::array(),
+                             {{"url", files}}));
+      // DEPTH PRO 2: its own config, its focal-length estimator where it
+      // is here (else no estimate: the lens given, or depth relative);
+      // its arithmetic its own (Sage allowed). Depth Anything 3 else.
+      const bool pro = jget(job.params, "depth_pro", false);
+      Json accel = accel_of(job);
+      if (pro) {
+        const auto focal = jget<std::string>(job.params, "focal_dir", "");
+        stages.push_back(stage(
+            "config", "depth-pro2-model-config", Json::array(),
+            {{"focal_dir", focal.empty() ? "none" : focal}}));
+      } else {
+        stages.push_back(stage(
+            "config", "depth-anything-3-model-config", Json::array(),
+            {{"process_res", jget(job.params, "process_res", 504)}}));
+        accel.erase("sage_attn");
+        accel.erase("sage_pv8");
+      }
+      Json depth_cfg = {{"hf_dir", job.model.dir.string()},
+                        {"mode", files.size() > 1 ? "video" : "picture"}};
+      // The lens given to the model itself where vpipe takes it
+      // (depth-anything3-picture/1: the backbone conditioned on it, its
+      // cameras port the given K); else the engine places the depths
+      // through it.
+      if (given && jget(job.params, "lens_to_model", false)) {
+        depth_cfg["f_px"] = lens;
+      }
+      stages.push_back(stage(
+          "depth", "depth-estimate",
+          Json::array({port("read"), unwired(), port("config")}),
+          merged(depth_cfg, accel)));
+      BuiltGraph::Photo ph;
+      ph.depth_sink = "depth-sink";
+      ph.confidence_sink = "confidence-sink";
+      ph.pixels_sink = "pixels-sink";
+      ph.far_keep = far_keep;
+      ph.drop_confidence = std::clamp(
+          jget(job.params, "drop_confidence", 0.4), 0.0, 0.95);
+      if (given) {
+        ph.f_px = lens;
+        ph.view_width = vw;
+        ph.view_height = vh;
+      }
+      g.cameras_sink = "cameras-sink";
+      stages.push_back(sink(ph.depth_sink, port("depth", 0), false));
+      stages.push_back(sink(ph.confidence_sink, port("depth", 3), false));
+      stages.push_back(sink(g.cameras_sink, port("depth", 4), false));
+      stages.push_back(sink(ph.pixels_sink, port("read"), false));
+      // A single-picture model's SKY (DA3 Mono / Metric: port 5).
+      if (jget(job.params, "sky", false)) {
+        ph.sky_sink = "sky-sink";
+        stages.push_back(sink(ph.sky_sink, port("depth", 5), false));
+      }
+      g.photo = ph;
+      g.spec = {{"id", "valtz-" + jid},
+                {"stages", stages},
+                {"subpipelines", Json::array()}};
+      return g;
+    }
+    stages.push_back(stage("read", "load-image", Json::array(),
+                           {{"url", files}}));
+    stages.push_back(stage("views", "temporal-stack",
+                           Json::array({port("read")}),
+                           {{"mode", "video"},
+                            {"group_size", files.size()}}));
+    // A MOVING scene (NoPo4D): the clip's frames one camera's, evenly
+    // over its time 0..1, the colour's DC term alone (Valtz draws no view
+    // dependence); its record kept whole through a sink -- the engine
+    // writes it as Valtz's moving cloud, no frame baked.
+    if (moving) {
+      stages.push_back(stage(
+          "config", "nopo4d-model-config", Json::array(),
+          {{"cameras", 1},
+           {"process_res", jget(job.params, "process_res", 448)},
+           {"sh_degree", 0}}));
+    } else {
+      // The model's own Gaussians, every depth kept here: the engine cuts
+      // them at `far_keep` by where each landed (photo-views.h).
+      stages.push_back(stage(
+          "config", "depth-anything-3-model-config", Json::array(),
+          {{"process_res", jget(job.params, "process_res", 504)},
+           {"depth_percentile", 1.0}}));
+      g.far_keep = far_keep;
+    }
+    Json accel = accel_of(job);
+    accel.erase("sage_attn");
+    accel.erase("sage_pv8");
+    stages.push_back(stage(
+        "gaussians", "generate-gaussians",
+        Json::array({port("views"), unwired(), unwired(), port("config")}),
+        merged({{"hf_dir", job.model.dir.string()}, {"seed", seed}},
+               accel)));
+    if (moving) {
+      g.gaussians_sink = "gaussians-sink";
+      g.moving_duration = jget(job.params, "moving_duration", 0.0);
+      stages.push_back(sink(g.gaussians_sink, port("gaussians"), false));
+    } else {
+      stages.push_back(stage("write", "save-gaussians",
+                             Json::array({port("gaussians")}),
+                             {{"path", g.output.string()}}));
+      g.cameras_sink = "cameras-sink";
+      stages.push_back(sink(g.cameras_sink, port("gaussians", 1), false));
+    }
+    g.spec = {{"id", "valtz-" + jid},
+              {"stages", stages},
+              {"subpipelines", Json::array()}};
+    return g;
+  }
+  const auto picture = jget<std::string>(job.params, "picture", "");
+  if (picture.empty()) {
+    return make_error(Code::InvalidArgument,
+                      "To 3D needs its cut-out picture (param \"picture\")");
+  }
+  // Pixal3D reads POSED VIEWS from a folder (`views`), no picture port.
+  const auto views = mesh ? jget<std::string>(job.params, "views", "")
+                          : std::string();
+  const bool posed = !views.empty() && views != "true";
+  if (!posed) {
+    stages.push_back(stage("read", "load-image", Json::array(),
+                           {{"url", Json::array({picture})},
+                            {"alpha", "keep"}}));
+  }
+  if (mesh) {
+    Json cfg = {{"hf_dir", job.model.dir.string()},
+                {"pipeline", jget<std::string>(job.params, "pipeline",
+                                               "1024_cascade")},
+                {"texture", jget<std::string>(job.params, "texture", "uv")},
+                {"faces", jget(job.params, "faces", 1000000)},
+                {"texture_size", jget(job.params, "texture_size", 2048)},
+                {"seed", seed}};
+    if (const int steps = jget(job.params, "steps", 0); steps > 0) {
+      cfg["steps"] = steps;
+    }
+    for (const auto& [k, from] :
+         {std::pair{"ss_decoder", "ss_decoder_dir"},
+          std::pair{"image_encoder", "image_encoder_dir"},
+          std::pair{"naf", "naf_dir"}}) {
+      if (const auto d = jget<std::string>(job.params, from, "");
+          !d.empty()) {
+        cfg[k] = d;
+      }
+    }
+    if (posed) {
+      cfg["views"] = views;
+    }
+    stages.push_back(stage("mesh", "generate-mesh",
+                           posed ? Json::array()
+                                 : Json::array({port("read")}),
+                           merged(cfg, accel_of(job))));
+    stages.push_back(stage("write", "save-mesh",
+                           Json::array({port("mesh")}),
+                           {{"path", g.output.string()}}));
+  } else {
+    stages.push_back(stage(
+        "config", "triposplat-model-config", Json::array(),
+        {{"steps", jget(job.params, "steps", 20)},
+         {"guidance_scale", jget(job.params, "guidance_scale", 3.0)},
+         {"gaussians", jget(job.params, "gaussians", 262144)}}));
+    // TripoSplat takes no Sage: its int8 tiers alone.
+    Json accel = accel_of(job);
+    accel.erase("sage_attn");
+    accel.erase("sage_pv8");
+    stages.push_back(stage(
+        "gaussians", "generate-gaussians",
+        Json::array({port("read"), unwired(), unwired(), port("config")}),
+        merged({{"hf_dir", job.model.dir.string()}, {"seed", seed}},
+               accel)));
+    stages.push_back(stage("write", "save-gaussians",
+                           Json::array({port("gaussians")}),
+                           {{"path", g.output.string()}}));
+  }
+  g.spec = {{"id", "valtz-" + jid},
+            {"stages", stages},
+            {"subpipelines", Json::array()}};
+  return g;
+}
+
+Result<BuiltGraph>
 build_guide(const JobSpec& job)
 {
   if (job.inputs.size() != 1 ||
@@ -5149,7 +5436,8 @@ build_guide(const JobSpec& job)
   }
   const bool depth = job.op == kOpEstimateDepth;
   const bool edges = job.op == kOpExtractEdges;
-  if (!depth && !edges && job.op != kOpEstimatePose) {
+  const bool clay = job.op == kOpExtractClay;
+  if (!depth && !edges && !clay && job.op != kOpEstimatePose) {
     return make_error(Code::InvalidArgument, "not a guide's op");
   }
   if (!edges && job.model.dir.empty()) {
@@ -5244,6 +5532,48 @@ build_guide(const JobSpec& job)
          {"invert", jget(job.params, "invert", false)},
          {"output_channels", 3}}));
     last = "edges";
+  } else if (clay) {
+    // A 2-D CLAY MODEL (the plugin's clay.h): people's normals by the
+    // job's model (Sapiens 2's normal-estimate), the rest's by a depth
+    // model's depth -- per frame, its scale nothing to the normals; the
+    // picture beside both, for Vision's person mask.
+    const auto subject = jget<std::string>(job.params, "subject", "people");
+    const bool people = subject != "scene";
+    const bool scene = subject != "people";
+    const auto depth_dir = subject == "scene"
+        ? job.model.dir.string()
+        : jget<std::string>(job.params, "depth_dir", "");
+    if (scene && depth_dir.empty()) {
+      return make_error(Code::InvalidArgument,
+                        "a clay model of the scene needs a depth model");
+    }
+    Json clay_in = Json::array({port("read")});
+    if (people) {
+      stages.push_back(stage(
+          "normals", "normal-estimate", Json::array({port("read")}),
+          merged({{"hf_dir", job.model.dir.string()}}, accel_of(job))));
+      clay_in.push_back(port("normals"));
+    } else {
+      clay_in.push_back(unwired());
+    }
+    if (scene) {
+      // One frame at a time: a window held ahead would wait on the clay,
+      // which reads its picture beside it.
+      stages.push_back(stage("depth-config", "depth-pro2-model-config",
+                             Json::array(),
+                             {{"focal_dir", "none"},
+                              {"video_mode", "unbuffered"}}));
+      stages.push_back(stage(
+          "depth", "depth-estimate",
+          Json::array({port("read"), unwired(), port("depth-config")}),
+          {{"hf_dir", depth_dir}, {"mode", clip ? "video" : "picture"}}));
+      clay_in.push_back(port("depth"));
+    }
+    stages.push_back(stage(
+        "clay", ex::kClayType, std::move(clay_in),
+        {{ex::kClayLight, jget<std::string>(job.params, "light", "left")},
+         {ex::kClayVideo, clip}}));
+    last = "clay";
   } else if (depth) {
     // No focal length estimated: a guide is the depth's shape, and a
     // relative depth draws the same grey (scaled by its own near end).
@@ -5301,10 +5631,14 @@ build_guide(const JobSpec& job)
         !f.empty() && fs::exists(at / f)) {
       at /= f;
     }
+    // `keypoint_score` is on 0...1 whatever the model: its scores are
+    // scaled so by the tidy stage below (the plugin's pose-tidy.h).
+    // pose-estimate's own cut (its overlay, unused here) on its scale.
     const double kp = jget(job.params, "keypoint_score", 0.3);
+    const double scale = jget(job.params, "score_scale", 1.0);
     Json pose_cfg = {{"hf_dir", at.string()},
                      {"min_box_score", conf},
-                     {"min_keypoint_score", kp}};
+                     {"min_keypoint_score", kp / scale}};
     if (!rtmw) {
       pose_cfg.update(accel_of(job));
     }
@@ -5313,9 +5647,28 @@ build_guide(const JobSpec& job)
         Json::array({port("read"), boxes.empty() ? unwired() : port(boxes),
                      port("pose-config")}),
         std::move(pose_cfg)));
-    Json draw_in = Json::array({port("pose")});
-    if (jget<std::string>(job.params, "over", "black") == "picture") {
-      draw_in.push_back(port("read"));
+    const bool over = jget<std::string>(job.params, "over", "black") ==
+                      "picture";
+    // Every pose guide's records TIDIED first: scores on 0...1, a
+    // sprawled hand -- a hidden one guessed -- taken out (pose-tidy.h).
+    stages.push_back(stage("tidy", ex::kPoseTidyType,
+                           Json::array({port("pose")}),
+                           {{ex::kPoseTidyScale, scale}}));
+    Json draw_in = Json::array({port("tidy")});
+    if (over) { draw_in.push_back(port("read")); }
+    if (jget(job.params, "mirror", false)) {
+      // A dancer and their mirror (the plugin's mirror-pose.h): the
+      // reflection's readout taken out, the kept one filled from it. The
+      // pictures pass through it, held as its records are.
+      Json mirror_in = Json::array({port("tidy")});
+      if (over) { mirror_in.push_back(port("read")); }
+      stages.push_back(stage(
+          "mirror", ex::kMirrorPoseType, std::move(mirror_in),
+          {{ex::kMirrorPoseWindow,
+            std::clamp(jget(job.params, "mirror_window", 90), 1, 900)},
+           {ex::kMirrorPoseScore, kp}}));
+      draw_in = Json::array({port("mirror")});
+      if (over) { draw_in.push_back(port("mirror", 1)); }
     }
     stages.push_back(stage(
         "draw", "skeleton-to-video", std::move(draw_in),
@@ -5821,7 +6174,8 @@ build_upscale_image(const JobSpec& job)
 // transcriber keeps the longest PCM it can (300 s) and takes every
 // stretch, however late it comes, rather than drop one.
 Result<BuiltGraph>
-build_transcribe(const JobSpec& job, const fs::path& wav)
+build_transcribe(const JobSpec& job, const fs::path& wav,
+                 const fs::path& voice)
 {
   const auto vad = jget<std::string>(job.params, "vad_path", "");
   const auto tagger = jget<std::string>(job.params, "tagger_path", "");
@@ -5845,8 +6199,22 @@ build_transcribe(const JobSpec& job, const fs::path& wav)
                           {"chunk_duration_s", 0.032},
                           {"oport_capacity", 256},
                           {"channels", 1}}));
+  // The voice apart, where it is given (the music taken out): what the
+  // voice detector and the speech model hear.
+  const char* speech = "pcm";
+  if (!voice.empty()) {
+    stages.push_back(stage("load-voice", "load-audio", Json::array(),
+                           {{"input_url", voice.string()}}));
+    stages.push_back(stage("pcm-voice", "audio-to-pcm",
+                           Json::array({port("load-voice")}),
+                           {{"output_sample_rate", 16000},
+                            {"chunk_duration_s", 0.032},
+                            {"oport_capacity", 256},
+                            {"channels", 1}}));
+    speech = "pcm-voice";
+  }
   stages.push_back(stage("voice", "audio-segment",
-                         Json::array({port("pcm")}),
+                         Json::array({port(speech)}),
                          {{"model_path", vad}}));
   Json asr = {{"hf_dir", job.model.dir.string()},
               {"pcm_buffer_s", 300.0},
@@ -5856,7 +6224,7 @@ build_transcribe(const JobSpec& job, const fs::path& wav)
     asr["language_hint"] = lang;
   }
   stages.push_back(stage("asr", "audio-transcribe",
-                         Json::array({port("pcm"), port("voice")}),
+                         Json::array({port(speech), port("voice")}),
                          std::move(asr)));
   stages.push_back(sink(g.transcript_sink, port("asr"), false));
   if (!tagger.empty()) {
@@ -6413,7 +6781,9 @@ build_summarize_video(const JobSpec& job, media::PixelSize size)
     return make_error(Code::InvalidArgument,
                       "a summary needs its model and a frame size");
   }
-  const double every = std::max(0.1, jget(job.params, "every", 1.0));
+  // A clip's own frames may come faster than ten a second (every two of
+  // a 24 fps clip: 1/12 s).
+  const double every = std::max(1.0 / 120, jget(job.params, "every", 1.0));
   BuiltGraph g;
   g.summary_sink = "summary-sink";
   g.samples = SampleFeed{"frames", job.inputs.front().path, every, size};
@@ -6422,12 +6792,20 @@ build_summarize_video(const JobSpec& job, media::PixelSize size)
               {ex::kSummaryEvery, every},
               {ex::kSummaryLanguage,
                jget<std::string>(job.params, "language", "English")},
-              {ex::kSummaryScenePrompt, assist::kSummaryScenePrompt},
+              {ex::kSummaryScenePrompt,
+               jget<std::string>(job.params, "prompt", "") == "shots"
+                   ? assist::kSummaryShotPrompt
+                   : assist::kSummaryScenePrompt},
               {ex::kSummaryOverallPrompt, assist::kSummaryOverallPrompt},
               {ex::kSummaryKeepLoaded, jget(job.params, "keep_loaded", 0.0)},
               {ex::kSummaryWireWeights, true},
               {ex::kSummaryPageTokens, kHelperPageTokens},
               {ex::kSummaryMaxPages, helper_max_pages(job)}};
+  // A shot told in moments too: room for them (and for a model that
+  // reasons before it answers, thinking off: Qwen4's 300 tokens first).
+  if (jget<std::string>(job.params, "prompt", "") == "shots") {
+    cfg[ex::kSummaryMaxTokens] = 1024;
+  }
   // Loaded as the helper's chat loads it, so either is handed the model
   // the other kept warm.
   if (auto mm = jget<std::string>(job.params, "mtp_model", "");
@@ -6454,21 +6832,53 @@ build_summarize_video(const JobSpec& job, media::PixelSize size)
       !d.empty()) {
     cfg[ex::kSummaryComputeDtype] = d;
   }
-  // A scene's frames at most: ~180 tokens each at 576 x 320, so 24 keep a
-  // prefill near 4,500 -- at one every two seconds 48 s of a shot, at
-  // eight a second 3 s. Larger frames, more tokens each (a token is 32 x
-  // 32 pixels on Qwen3-VL's grid: 720 at 1152 x 640), so no more than
-  // two fifths of the helper's context a scene.
+  // A scene's frames at most: as many as two fifths of the helper's
+  // context holds, up to 512 -- no lower cap of our own (24 once, from a
+  // small context's day: read at eight a second, a shot got three seconds
+  // of it). A Qwen3-VL tower merges two frames into one block (vpipe's
+  // VideoTurn pairs them), a token a 32 x 32 cell: 90 a frame at 576 x
+  // 320, 405 at 864 x 480, 360 at 1152 x 640 (two of them one block).
   const std::int64_t frame_tokens = std::max<std::int64_t>(
-      1, static_cast<std::int64_t>(size.width / 32) * (size.height / 32));
+      1, static_cast<std::int64_t>(size.width / 32) * (size.height / 32) /
+             2);
   const std::int64_t context = static_cast<std::int64_t>(
       helper_max_pages(job)) * kHelperPageTokens;
   int scene = static_cast<int>(std::clamp<std::int64_t>(
-      context * 2 / 5 / frame_tokens, 4, 24));
+      context * 2 / 5 / frame_tokens, 4, 512));
+  // And within what the tower's processor reads of one video: Qwen3-VL's
+  // video_max_pixels, its repos' 25,165,824 -- a scene's frames' pixels
+  // summed (about 12,288 tokens). The model was taught on video read so:
+  // past it, at twice, a shot lost its order (vpipe-plugin frame-fit.h).
+  // A shot cut at given cuts keeps every frame, each shrunk to fit; a
+  // scene cut where the picture changes is closed sooner instead (its
+  // frames are watched as they come).
+  const std::int64_t pixels = jget<std::int64_t>(
+      job.params, "scene_pixels", kVideoMaxPixels);
+  Json at = Json::array();
+  if (const Json cuts = jget(job.params, "cuts", Json()); cuts.is_array()) {
+    for (const auto& c : cuts) {
+      if (c.is_number()) {
+        at.push_back(c.get<double>());
+      }
+    }
+  }
+  if (!at.empty()) {
+    cfg[ex::kSummaryScenePixels] = pixels;
+  } else if (pixels > 0) {
+    const std::int64_t fits =
+        pixels / std::max<std::int64_t>(1, std::int64_t{size.width} *
+                                               size.height) / 2 * 2;
+    scene = static_cast<int>(std::clamp<std::int64_t>(fits, 4, scene));
+  }
   if (const int sf = jget(job.params, "scene_frames", 0); sf > 0) {
     scene = sf;
   }
   cfg[ex::kSummarySceneFrames] = scene;
+  // Cut where the shots begin (DESIGN §4ab), not where the picture seems
+  // to change.
+  if (!at.empty()) {
+    cfg[ex::kSummaryCuts] = std::move(at);
+  }
   // A scene's frames at least before a cut ends it: two, or a second's
   // where more come a second -- a flash, a fast turn, is not a scene.
   cfg[ex::kSummaryMinFrames] = std::max(
@@ -6495,6 +6905,71 @@ build_summarize_video(const JobSpec& job, media::PixelSize size)
   stages.push_back(stage("summary", ex::kSummaryType, std::move(in),
                          std::move(cfg)));
   stages.push_back(sink(g.summary_sink, port("summary"), false));
+  g.spec = {{"id", "valtz-" + job.id.str()},
+            {"stages", stages},
+            {"subpipelines", Json::array()}};
+  return g;
+}
+
+Result<BuiltGraph>
+build_detect_shots(const JobSpec& job, media::PixelSize size, double every)
+{
+  if (job.inputs.size() != 1 ||
+      job.inputs.front().info.type != media::MediaType::Video) {
+    return make_error(Code::InvalidArgument,
+                      "shots are found in one clip (role \"source\")");
+  }
+  if (size.width <= 0 || size.height <= 0 || !(every > 0)) {
+    return make_error(Code::InvalidArgument,
+                      "shots need a frame size and a frame time");
+  }
+  BuiltGraph g;
+  g.shots_sink = "shots-sink";
+  g.samples = SampleFeed{"frames", job.inputs.front().path, every, size};
+  Json cfg = Json::object();
+  if (const double c = jget(job.params, "cut_threshold", 0.0); c > 0) {
+    cfg[ex::kShotCutAt] = c;
+  }
+  if (const int m = jget(job.params, "min_shot_frames", 0); m > 0) {
+    cfg[ex::kShotMinFrames] = m;
+  }
+  // The picture's area, its bars left out (vpipe-engine finds it).
+  if (const Json a = jget(job.params, "area", Json()); a.is_array() &&
+                                                       a.size() == 4) {
+    const char* keys[] = {ex::kShotAreaX0, ex::kShotAreaY0, ex::kShotAreaX1,
+                          ex::kShotAreaY1};
+    for (std::size_t k = 0; k < 4; ++k) {
+      cfg[keys[k]] = a[k].is_number() ? a[k].get<double>() : (k < 2 ? 0 : 1);
+    }
+  }
+  Json stages = Json::array();
+  stages.push_back(stage("frames", ex::kSourceType, Json::array(),
+                         Json::object()));
+  // PEOPLE, where their models are here: YOLOX finds them, ByteTrack
+  // follows them, PersonViT names each across the clip's cuts (its
+  // gallery) -- their records into the shot stage, which leaves their
+  // boxes out of the camera and says who is in each shot.
+  Json in = Json::array({port("frames")});
+  const auto detector = jget<std::string>(job.params, "detector_path", "");
+  const auto reid = jget<std::string>(job.params, "reid_dir", "");
+  if (!detector.empty() && !reid.empty()) {
+    Json det = {{"model_path", detector}, {"confidence_threshold", 0.3}};
+    // CoreML's compute units: the GPU's (1) by default -- on the M5 Max
+    // 6% faster a frame than CoreML's own choice (2), the Neural Engine
+    // (3) slower by half; `detector_units` another.
+    det["compute_units"] = jget(job.params, "detector_units", 1);
+    stages.push_back(stage("detect", "yolo-detection",
+                           Json::array({port("frames")}), std::move(det)));
+    stages.push_back(stage("track", "byte-track",
+                           Json::array({port("detect")}), Json::object()));
+    stages.push_back(stage("reid", "person-reid",
+                           Json::array({port("frames"), port("track")}),
+                           {{"hf_dir", reid}, {"emit_embeddings", false}}));
+    in.push_back(port("reid"));
+  }
+  stages.push_back(stage("shots", ex::kShotType, std::move(in),
+                         std::move(cfg)));
+  stages.push_back(sink(g.shots_sink, port("shots"), false));
   g.spec = {{"id", "valtz-" + job.id.str()},
             {"stages", stages},
             {"subpipelines", Json::array()}};
@@ -6533,6 +7008,30 @@ build_fetch_model(const JobSpec& job)
   }
   Json stages = Json::array();
   stages.push_back(stage("model-fetch", "model-fetch", Json::array(), cfg));
+  g.spec = {{"id", "valtz-" + job.id.str()},
+            {"stages", stages},
+            {"subpipelines", Json::array()}};
+  return g;
+}
+
+Result<BuiltGraph>
+build_remux(const JobSpec& job)
+{
+  if (job.inputs.size() != 1 || job.output_dir.empty()) {
+    return make_error(Code::InvalidArgument,
+                      "a remux copies one file (role \"source\") into "
+                      "an output folder");
+  }
+  BuiltGraph g;
+  const fs::path& src = job.inputs.front().path;
+  g.output = job.output_dir / (src.stem().string() + ".mov");
+  // A file cut short by a read error is no import: refused, not kept.
+  Json cfg = {{"src_path", src.string()},
+              {"dst_path", g.output.string()},
+              {"format", "mov"},
+              {"on_read_error", "fail"}};
+  Json stages = Json::array();
+  stages.push_back(stage("remux", "media-remux", Json::array(), cfg));
   g.spec = {{"id", "valtz-" + job.id.str()},
             {"stages", stages},
             {"subpipelines", Json::array()}};

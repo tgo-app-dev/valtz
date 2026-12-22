@@ -766,7 +766,7 @@ extension AppDelegate {
             m.regenerateDraft(model: x.started?.model ?? m.atlasNodeModel(x),
                               width: x.width, height: x.height)
         }.map { "\($0.width)x\($0.height)" } ?? "-"
-        let e0 = "typed=\(typed.isEmpty ? "-" : typed) regen=\(regen) tuneRegen=\(m.atlasNodeTuning?.tuningRegenerates ?? false)"
+        let e0 = "typed=\(typed.isEmpty ? "-" : typed) regen=\(regen) tuneRegen=\(m.atlasNodeTuning?.tuningInfo?.tuning.twoPassBy ?? "-")"
         let e = "\(e0) gen=\(gens.isEmpty ? "-" : gens.joined(separator: ",")) open=\(m.atlasNodeOpen.map { String($0.suffix(6)) } ?? "-") tune=\(m.atlasNodeTuneOpen && m.atlasNodeTuning != nil ? (m.atlasNodeTuning?.tuningInfo?.tuning.numbers["steps"]).map { "steps\(Int($0))" } ?? "on" : "-") cuts=\(cutCount)"
         // The graph moving (AtlasMotion): how far as last drawn, nodes
         // moved, come and gone, edges come and gone.

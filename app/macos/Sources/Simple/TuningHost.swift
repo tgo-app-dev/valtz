@@ -12,8 +12,9 @@ protocol TuningHost: AnyObject {
     var tuningInfo: TuningInfo? { get }
     /// Whose they are, as the panel's title says it.
     var tuningTitle: String { get }
-    /// The refine's group shows (a clip regenerated past 768P).
-    var tuningRegenerates: Bool { get }
+    /// The size of the clip they are for (its draft's beside it); nil:
+    /// not a clip's, or not known.
+    var tuningSize: PixelSize? { get }
     var tuningCore: CoreService? { get }
     /// The values given to the core to settle, then kept. With
     /// `stepsFollow` the steps are left to the preset's count for what
@@ -93,7 +94,11 @@ extension TuningHost {
         var t = info.tuning
         for (k, v) in flags { t.flags[k] = v }
         for (k, v) in choices { t.choices[k] = v }
-        for k in resets { t.numbers[k] = nil }
+        for k in resets {
+            t.numbers[k] = nil
+            t.choices[k] = nil
+            t.schedules[k] = nil
+        }
         let follow = (flags.keys.map { $0 } + choices.keys.map { $0 })
             .contains { k in
                 info.options.first { $0.key == k }?.fixedSteps != nil

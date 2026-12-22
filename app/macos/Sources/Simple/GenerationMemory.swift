@@ -44,20 +44,31 @@ struct GenerationMemoryButtons: View {
     /// M's width: MC's, so it does not change as ⌘ is pressed.
     private static let mWidth: CGFloat = 30
 
+    /// The card on the Multi-shot Planner: a plan is not settings a slot
+    /// keeps, so M is greyed; a number still recalls a model's settings,
+    /// asked first (AppModel.recallGenerationMemory).
+    private var onPlan: Bool {
+        node == nil && keep == nil && model.isPlanner
+    }
+
     var body: some View {
         let clears = armed == .clear || (overM && command)
         HStack(spacing: 0) {
             button(Text(verbatim: clears ? "MC" : "M"),
-                   width: Self.mWidth, lit: armed != .none, filled: true) {
+                   width: Self.mWidth, lit: armed != .none,
+                   filled: !onPlan) {
                 pressM()
             }
+            .disabled(onPlan)
             .tourTarget("gen.memory.m", if: tour)
             .onHover { inside in
                 overM = inside
                 command = NSEvent.modifierFlags.contains(.command)
                 watchCommand(inside)
             }
-            .help(clears
+            .help(onPlan
+                  ? String(localized: "A multi-shot plan is not kept in memory: a number brings back a model's settings, leaving the plan")
+                  : clears
                   ? String(localized: "Clear: click a number to empty that memory")
                   : armed == .store
                       ? String(localized: "Click a number to keep the settings there")
@@ -76,6 +87,7 @@ struct GenerationMemoryButtons: View {
                       ? String(localized: "Clear memory \(n)")
                       : armed == .store
                           ? String(localized: "Keep the settings in memory \(n)")
+                          : set && onPlan ? String(localized: "Leave the plan for the settings kept in memory \(n)")
                           : set ? String(localized: "Recall the settings kept in memory \(n)")
                                 : String(localized: "Memory \(n) is empty: click M, then \(n), to keep the settings there"))
                 .accessibilityLabel(Text("Memory \(n)"))
@@ -84,6 +96,10 @@ struct GenerationMemoryButtons: View {
         .background(Capsule().fill(.quaternary.opacity(0.6)))
         .overlay(Capsule().strokeBorder(.separator, lineWidth: 0.5))
         .fixedSize()
+        // The planner chosen while M waited: it waits no more.
+        .onChange(of: onPlan) { _, on in
+            if on { armed = .none }
+        }
         .onDisappear {
             armed = .none
             watchCommand(false)

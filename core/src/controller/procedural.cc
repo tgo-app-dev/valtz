@@ -7,9 +7,12 @@
 #include "valtz/base/log.h"
 #include "valtz/base/message.h"
 #include "valtz/base/text.h"
+#include "valtz/media/mesh3d.h"
 #include "valtz/media/movie.h"
 #include "valtz/media/probe.h"
+#include "valtz/media/program-scene.h"
 
+#include <algorithm>
 #include <cmath>
 #include <format>
 #include <fstream>
@@ -101,7 +104,13 @@ Controller::render_procedural(ProceduralRequest req)
   std::lock_guard lk(_bg_mu);
   _bg.emplace_back([this, j = std::move(j)] {
     CoreWrites own;
-    (void)procedural_run_(j);
+    // A scene's looks are its caller's to see: none here.
+    if (auto out = procedural_run_(j); out.ok()) {
+      for (const auto& l : out->run.looks) {
+        std::error_code ec;
+        fs::remove(l, ec);
+      }
+    }
   });
   return started;
 }
@@ -226,7 +235,10 @@ Controller::procedural_define_(const ProceduralRequest& req)
               {"fps_den", fps.den},
               {"seed", seed},
               {"epoch_ms", project::now_ms()},
-              {"codec", frames > 0 ? codec : std::string()}};
+              {"codec", frames > 0 && !req.scene ? codec : std::string()}};
+  if (req.scene) {
+    r.params["output"] = "scene";
+  }
   r.inputs = {{"program", program, 0}};
   // Its assets: inputs of the drawing, each under the name the program
   // reads it by -- kept, whatever the asset is called later.
@@ -262,7 +274,9 @@ Controller::procedural_define_(const ProceduralRequest& req)
   // The same program, size, clock and seed draw the same frames.
   r.deterministic = true;
   r.created_ms = project::now_ms();
-  const AssetKind kind = frames > 0 ? AssetKind::Video : AssetKind::Image;
+  const AssetKind kind = req.scene     ? AssetKind::Scene
+                         : frames > 0 ? AssetKind::Video
+                                      : AssetKind::Image;
   // Drawn again: the drawing asked for, of this program and this kind,
   // its next version -- its recipe pointed at this one once it is drawn
   // (pointed there first, a try that failed left it "recipe changed").
@@ -329,6 +343,7 @@ Controller::procedural_job_(ProjectId pid, AssetId aid,
   if (j.render.codec.empty()) {
     j.render.codec = std::string(media::kDefaultIntermediate);
   }
+  j.render.scene = jget<std::string>(q, "output", "") == "scene";
 
   JobRecord rec;
   rec.id = j.job;
@@ -514,9 +529,10 @@ Controller::procedural_run_(const ProceduralJob& j,
     spec.assets = std::move(*files);
   }
   const bool hevc = spec.codec == "hevc";
-  spec.out = tmp / (j.job.str() + (spec.frames == 0 ? ".png"
-                                   : hevc           ? ".mp4"
-                                                    : ".mov"));
+  spec.out = tmp / (j.job.str() + (spec.scene        ? ".scene"
+                                   : spec.frames == 0 ? ".png"
+                                   : hevc             ? ".mp4"
+                                                      : ".mov"));
   struct Gone {
     fs::path p;
     ~Gone()
@@ -554,7 +570,7 @@ Controller::procedural_run_(const ProceduralJob& j,
   };
   // A clip's soundtrack, when its program makes one: at the project's
   // sample rate, joined to its picture.
-  if (spec.frames > 0) {
+  if (spec.frames > 0 && !spec.scene) {
     spec.sound = tmp / (j.job.str() + ".wav");
     if (auto o = p->output(); o.ok() && o->sample_rate > 0) {
       spec.sample_rate = o->sample_rate;
@@ -578,8 +594,13 @@ Controller::procedural_run_(const ProceduralJob& j,
   } wav{spec.sound};
   if (!run.ok()) {
     std::error_code ec;
-    fs::remove(spec.out, ec);
+    fs::remove_all(spec.out, ec);
     return failed(run.error(), log);
+  }
+  if (spec.scene) {
+    return procedural_scene_(j, spec, *run, log,
+                             [&](const Error& e) { return failed(e, log); },
+                             [&] { forget(); });
   }
   // Nothing drawn -- the page clear at its first and its last frame: no
   // picture to keep (a helper's first try left an empty clip in Assets).
@@ -665,7 +686,168 @@ Controller::procedural_run_(const ProceduralJob& j,
          {"errors", run->errors},
          {"log", log_json(log)}});
   forget();
-  return ProceduralOutcome{*run, j.program, j.asset};
+  return ProceduralOutcome{*run, j.program, j.asset, Json()};
+}
+
+Result<Controller::ProceduralOutcome>
+Controller::procedural_scene_(
+    const ProceduralJob& j, const media::ProgramRender& spec,
+    const media::ProgramRun& run, const std::vector<media::ProgramLog>& log,
+    const std::function<Error(const Error&)>& failed,
+    const std::function<void()>& forget)
+{
+  struct Gone {
+    fs::path p;
+    ~Gone()
+    {
+      std::error_code ec;
+      fs::remove_all(p, ec);
+    }
+  } gone{spec.out};
+  auto ps = media::read_program_scene(spec.out);
+  if (!ps.ok()) {
+    return failed(ps.error());
+  }
+  if (ps->scene.objects.empty()) {
+    std::string why = "the program's scene holds nothing a 3-D "
+                      "composition keeps -- meshes, cameras, lights";
+    for (const auto& n : ps->notes) {
+      why += "; " + n;
+    }
+    return failed(make_error(Code::Engine, why));
+  }
+  project::Project* p = project(j.project);
+  if (!p) {
+    return failed(make_error(Code::NotFound, msg::kProjectNotOpen));
+  }
+  const fs::path tmp = p->blobs().tmp_dir();
+  // Its looks kept past the capture: whoever drew it sees them.
+  media::ProgramRun kept = run;
+  kept.looks.clear();
+  for (const auto& l : run.looks) {
+    const fs::path to = tmp / (j.job.str() + "-" + l.filename().string());
+    std::error_code ec;
+    fs::copy_file(l, to, fs::copy_options::overwrite_existing, ec);
+    if (!ec) {
+      kept.looks.push_back(to);
+    }
+  }
+  // Its meshes, one file: a node each.
+  const fs::path glb = tmp / (j.job.str() + ".glb");
+  if (auto st = media::write_mesh_nodes(ps->nodes, glb); !st.ok()) {
+    return failed(st.error());
+  }
+  media::MediaInfo info;
+  info.type = media::MediaType::Mesh;
+  info.uti = "org.khronos.gltf";
+  info.codec = "gltf";
+  info.codec_name = std::format("glTF 2.0, a program's scene's {} meshes",
+                                ps->nodes.size());
+  Json nodes = Json::array();
+  media::Bounds all;
+  std::size_t vertices = 0, parts = 0;
+  for (const auto& m : ps->nodes) {
+    const media::Bounds b = m.bounds();
+    all.add(b.lo);
+    all.add(b.hi);
+    vertices += m.vertices();
+    parts += m.parts.size();
+    Json n = {{"vertices", m.vertices()},
+              {"triangles", m.triangles()},
+              {"parts", m.parts.size()},
+              {"bounds", {b.lo.x, b.lo.y, b.lo.z, b.hi.x, b.hi.y, b.hi.z}}};
+    // Seen from inside alone -- a sky dome, a room -- a BACKDROP: the
+    // viewport frames and picks the rest.
+    if (!m.parts.empty() &&
+        std::ranges::all_of(m.parts, &media::MeshPart::back_side)) {
+      n["backdrop"] = true;
+    }
+    nodes.push_back(std::move(n));
+  }
+  info.model3d = {{"vertices", vertices}, {"triangles", ps->triangles},
+                  {"parts", parts}, {"nodes", std::move(nodes)}};
+  if (!all.empty) {
+    info.model3d["bounds"] = {all.lo.x, all.lo.y, all.lo.z,
+                              all.hi.x, all.hi.y, all.hi.z};
+  }
+  Json summary = {{"objects", ps->objects},
+                  {"primitives", ps->primitives},
+                  {"meshes", ps->nodes.size()},
+                  {"triangles", ps->triangles},
+                  {"cameras", ps->cameras},
+                  {"lights", ps->lights},
+                  {"left_out", ps->left_out},
+                  {"frames", ps->frames},
+                  {"notes", ps->notes}};
+
+  auto undo = join_(j.project, j.job);
+  if (j.recipe) {
+    if (auto st = p->set_recipe(j.asset, *j.recipe); !st.ok()) {
+      return failed(st.error());
+    }
+  }
+  if (j.code) {
+    if (auto v = p->update_text(j.program, *j.code); !v.ok()) {
+      return failed(v.error());
+    }
+    post_("assets.changed", JobId{}, {{"project", j.project},
+                                      {"asset", j.program},
+                                      {"reason", "program"}});
+  }
+  VALTZ_ASSIGN(project::Asset a, p->asset(j.asset));
+  VALTZ_ASSIGN(project::Recipe r, p->recipe(a.recipe));
+  auto inputs = p->resolve_inputs(r);
+  if (!inputs.ok()) {
+    return failed(inputs.error());
+  }
+  project::Project::BuildRecord b;
+  b.recipe = std::move(r);
+  b.inputs = std::move(*inputs);
+  b.output = glb;
+  b.info = std::move(info);
+  b.engine = "WebKit (valtz-procedural), three.js taken as a scene";
+  b.host = _host;
+  b.outputs["log"] = log_json(log);
+  b.outputs["errors"] = run.errors;
+  b.outputs["scene"] = summary;
+  b.timing = {{"total", run.seconds}};
+  auto v = p->commit_build(j.asset, std::move(b));
+  if (!v.ok()) {
+    return failed(v.error());
+  }
+  // The drawing a 3-D composition: the scene's objects naming its own
+  // file's nodes, its length the program's.
+  media::Scene scene = std::move(ps->scene);
+  for (auto& o : scene.objects) {
+    if (o.kind == media::SceneObjectKind::Mesh) {
+      o.source = j.asset.str();
+    }
+  }
+  const Rational fps = spec.fps.num > 0 ? spec.fps : Rational{24, 1};
+  auto st = p->update_asset(j.asset, [&](project::Asset& x) {
+    x.cls = project::AssetClass::Scene;
+    x.scene = std::move(scene);
+    x.rate = fps;
+    x.timeline_frames = spec.frames > 0 ? spec.frames : 250;
+    return ok_status();
+  });
+  if (!st.ok()) {
+    return failed(st.error());
+  }
+  post_("assets.changed", j.job, {{"project", j.project},
+                                  {"asset", j.asset},
+                                  {"version", v->number},
+                                  {"reason", "built"}});
+  finish_job_(j.job, JobState::Finished, "");
+  post_("job.finished", j.job,
+        {{"project", j.project},
+         {"asset", j.asset},
+         {"program", j.program},
+         {"errors", run.errors},
+         {"scene", summary},
+         {"log", log_json(log)}});
+  forget();
+  return ProceduralOutcome{kept, j.program, j.asset, summary};
 }
 
 }  // namespace valtz

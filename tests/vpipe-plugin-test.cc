@@ -22,6 +22,7 @@
 #include "valtz/models/catalog.h"
 #include "valtz/models/read-speed.h"
 #include "valtz-vpipe/exchange.h"
+#include "frame-fit.h"
 #include "scene-cut.h"
 
 #include "common/perf-flops.h"
@@ -1822,6 +1823,20 @@ TEST(vpipe_plugin, the_engine_says_which_picture_families_band)
 #ifdef VPIPE_FEATURE_TENSOR_PARALLEL_FLASH
   CHECK(has("h3-flash"));
 #endif
+  // ...and one that masks its heads by a video token attention map
+  // (tensor-parallel-video-attention/1): a clip in chunks asks both Macs.
+#ifdef VPIPE_FEATURE_TENSOR_PARALLEL_VIDEO_ATTENTION
+  CHECK(has("h3-video-attention") == e->video_attention());
+#else
+  CHECK(!has("h3-video-attention"));
+#endif
+  // ...and one that runs Spark-Attn on its share's heads
+  // (tensor-parallel-spark-attn/1).
+#ifdef VPIPE_FEATURE_TENSOR_PARALLEL_SPARK_ATTN
+  CHECK(has("h3-spark"));
+#else
+  CHECK(!has("h3-spark"));
+#endif
 }
 
 TEST(vpipe_plugin, throughput_is_the_meter_read)
@@ -2096,6 +2111,61 @@ TEST(vpipe_plugin, scenes_are_cut_where_the_shot_changes)
   CHECK(at.size() == 2);
 }
 
+// A scene's frames FITTED as Qwen3-VL's video processor sizes a clip
+// (valtz-vpipe frame-fit.h): within the budget, as they are; past it,
+// each side by the square root of how far over, a multiple of 32 -- 127
+// frames of 864 x 480 at 576 x 320, 64 at 832 x 448 -- the odd count
+// padded to the pair; and each shrunk pixel the mean of what it covers.
+TEST(vpipe_plugin, a_scenes_frames_are_fitted_as_the_processor_sizes_them)
+{
+  using plugin::fit_scene;
+  const std::int64_t budget = 25165824;
+  auto f = fit_scene(127, 480, 864, budget);
+  CHECK(f.w == 576 && f.h == 320);
+  f = fit_scene(64, 480, 864, budget);
+  CHECK(f.w == 832 && f.h == 448);
+  f = fit_scene(60, 480, 864, budget);
+  CHECK(f.w == 864 && f.h == 480);
+  // 61 is read as 62: over by a little.
+  f = fit_scene(61, 480, 864, budget);
+  CHECK(f.w < 864 && f.h < 480);
+  // The odd count padded to the pair: three frames read as four, over
+  // the budget -- sized to the grid (beta from the three, as the
+  // processor's) -- where four exactly within it are left.
+  f = fit_scene(3, 70, 70, 3 * 70 * 70 + 1);
+  CHECK(f.w == 64 && f.h == 64);
+  f = fit_scene(4, 70, 70, 4 * 70 * 70);
+  CHECK(f.w == 70 && f.h == 70);
+  f = fit_scene(127, 480, 864, 0);
+  CHECK(f.w == 864 && f.h == 480);
+  // Never past 32 a side, however many.
+  f = fit_scene(100000, 480, 864, budget);
+  CHECK(f.w == 32 && f.h == 32);
+
+  // A 4 x 6 two-plane frame halved: each pixel its 2 x 2 block's mean;
+  // a third of the way (6 -> 4 across) weighs the cells it straddles.
+  std::vector<std::uint8_t> src(2 * 4 * 6);
+  for (int p = 0; p < 2; ++p) {
+    for (int y = 0; y < 4; ++y) {
+      for (int x = 0; x < 6; ++x) {
+        src[(p * 4 + y) * 6 + x] =
+            static_cast<std::uint8_t>(p * 100 + y * 10 + x * 2);
+      }
+    }
+  }
+  std::vector<std::uint8_t> dst(2 * 2 * 3);
+  plugin::shrink_planar(src.data(), 2, 4, 6, dst.data(), 2, 3);
+  CHECK(dst[0] == 6);      // (0 + 2 + 10 + 12) / 4
+  CHECK(dst[2] == 14);     // x 4, 5; y 0, 1
+  CHECK(dst[3] == 26);     // y 2, 3
+  CHECK(dst[6] == 106);    // the second plane alike
+  std::vector<std::uint8_t> third(1 * 4);
+  plugin::shrink_planar(src.data(), 1, 4, 6, third.data(), 1, 4);
+  // Row mean 15; across, 1.5 cells each: (0 + 2 x 0.5) / 1.5 -> 0.67 + 15
+  CHECK(third[0] == 16);
+  CHECK(third[3] == 24);   // (8 x 0.5 + 10) / 1.5 + 15 = 24.33
+}
+
 namespace {
 
 // The summary stage run on `frames` (each with its time, a second
@@ -2103,8 +2173,14 @@ namespace {
 std::vector<Json>
 summarized(TestSession& ts, const char* vlm, int scene_frames,
            const std::vector<std::vector<std::uint8_t>>& frames, int w,
-           int h)
+           int h, const Json& cuts = Json())
 {
+  Json cfg = {{ex::kSummaryModel, vlm}, {ex::kSummaryEvery, 1.0},
+              {ex::kSummaryMaxTokens, 96},
+              {ex::kSummarySceneFrames, scene_frames}};
+  if (cuts.is_array()) {
+    cfg[ex::kSummaryCuts] = cuts;
+  }
   const Json g = {
     {"id", "summary"},
     {"stages", Json::array({
@@ -2112,9 +2188,7 @@ summarized(TestSession& ts, const char* vlm, int scene_frames,
        {"iports", Json::array()}, {"config", Json::object()}},
       {{"id", "sum"}, {"type", ex::kSummaryType},
        {"iports", Json::array({{{"src", "src"}, {"oport", 0}}})},
-       {"config", {{ex::kSummaryModel, vlm}, {ex::kSummaryEvery, 1.0},
-                   {ex::kSummaryMaxTokens, 96},
-                   {ex::kSummarySceneFrames, scene_frames}}}},
+       {"config", cfg}},
       {{"id", "sink"}, {"type", ex::kSinkType},
        {"iports", Json::array({{{"src", "sum"}, {"oport", 0}}})},
        {"config", {{ex::kSinkPolicy, ex::kSinkPolicyQueue},
@@ -2218,6 +2292,33 @@ TEST(vpipe_plugin, a_clip_is_told_scene_by_scene)
     CHECK(jget(parts[i], ex::kFrames, 0) == 2);
     CHECK(!jget(parts[i], ex::kAtCut, true));
   }
+
+  // Cut at given SHOTS: a shot longer than a scene takes is ONE scene,
+  // its frames thinned over the whole of it (between half the most and
+  // the most), its span the shot's.
+  std::vector<std::vector<std::uint8_t>> shots;
+  for (int i = 0; i < 12; ++i) {
+    shots.push_back(i < 9 ? shot_frame(W, H, {200, 40, 30}, {250, 120, 60},
+                                       20 + 20 * i)
+                          : shot_frame(W, H, {10, 30, 120}, {40, 110, 220},
+                                       200 - 40 * (i - 9)));
+  }
+  std::vector<Json> whole;
+  for (const auto& meta :
+       summarized(ts, vlm, 4, shots, W, H, Json::array({0.0, 9.0}))) {
+    if (jget<std::string>(meta, ex::kKind, "") == ex::kSummaryKindScene) {
+      whole.push_back(meta);
+    }
+  }
+  REQUIRE(whole.size() == 2);
+  CHECK(jget(whole[0], ex::kStart, -1.0) == 0.0);
+  CHECK(jget(whole[0], ex::kEnd, -1.0) == 9.0);
+  CHECK(jget(whole[0], ex::kFrames, 0) >= 2);
+  CHECK(jget(whole[0], ex::kFrames, 0) <= 4);
+  CHECK(jget(whole[0], ex::kAtCut, false));
+  CHECK(jget(whole[1], ex::kStart, -1.0) == 9.0);
+  CHECK(jget(whole[1], ex::kEnd, -1.0) == 12.0);
+  CHECK(jget(whole[1], ex::kFrames, 0) == 3);
 }
 
 // Every download Valtz offers names ONE of vpipe's catalogue entries, as
@@ -2334,4 +2435,197 @@ TEST(vpipe_plugin, a_checkpoint_is_read_as_vpipe_loads_it)
   CHECK(rs.error.empty());
   CHECK(rs.read == a + b && rs.engine == rs.read && rs.whole);
   CHECK(resident() == 0);
+}
+
+namespace {
+
+// The shot stage run on `frames` (planar u8 RGB, 24 a second) with
+// `config`: the first frame of each shot after the first.
+std::vector<Json>
+shot_records(TestSession& ts,
+             const std::vector<std::vector<std::uint8_t>>& frames, int w,
+             int h, const Json& config, bool& ok)
+{
+  ok = false;
+  const Json g = {
+    {"id", "shots"},
+    {"stages", Json::array({
+      {{"id", "src"}, {"type", ex::kSourceType},
+       {"iports", Json::array()}, {"config", Json::object()}},
+      {{"id", "shots"}, {"type", ex::kShotType},
+       {"iports", Json::array({{{"src", "src"}, {"oport", 0}}})},
+       {"config", config}},
+      {{"id", "sink"}, {"type", ex::kSinkType},
+       {"iports", Json::array({{{"src", "shots"}, {"oport", 0}}})},
+       {"config", {{ex::kSinkPolicy, ex::kSinkPolicyQueue},
+                   {ex::kSinkDepth, 64}}}},
+    })},
+    {"subpipelines", Json::array()},
+  };
+  vpipe::PipelineHandle ph = ts.s->load_pipeline(g.dump());
+  if (!ph || ts.s->launch_pipeline(ph).code != 0) {
+    return {};
+  }
+  Collected got;
+  vp::SinkReader reader(ph.stage("sink"), got.fn());
+  vp::SourceWriter src(ph.stage("src"));
+  Unloader unload{ts, ph};
+  for (std::size_t i = 0; i < frames.size(); ++i) {
+    auto l = src.lease(Tensor::DType::U8, {3, h, w},
+                       {{"pts_us", static_cast<std::uint64_t>(i) * 1000000 /
+                                       24}});
+    if (!l.ok()) {
+      return {};
+    }
+    std::memcpy(l->data(), frames[i].data(), frames[i].size());
+    l->commit();
+  }
+  if (!src.finish().ok() || ts.s->wait_pipelines(120000).code != 0) {
+    return {};
+  }
+  reader.join();
+  unload.release();
+  ts.s->unload_pipeline(ph);
+  std::vector<Json> out;
+  for (const auto& b : got.beats) {
+    if (jget<std::string>(b.meta, ex::kKind, "") == "shot") {
+      out.push_back(b.meta);
+    }
+  }
+  ok = true;
+  return out;
+}
+
+// Where each shot after the first begins ({-1}: the graph failed).
+std::vector<std::int64_t>
+shots_begun(TestSession& ts,
+            const std::vector<std::vector<std::uint8_t>>& frames, int w,
+            int h, const Json& config)
+{
+  bool ok = false;
+  const auto recs = shot_records(ts, frames, w, h, config, ok);
+  if (!ok) {
+    return {-1};
+  }
+  std::vector<std::int64_t> out;
+  for (const auto& m : recs) {
+    if (jget(m, "index", 0) > 0) {
+      out.push_back(jget<std::int64_t>(m, "first_frame", -1));
+    }
+  }
+  return out;
+}
+
+}
+
+// A letterboxed clip (DESIGN §4ab): a quarter of the frame bars each side,
+// a cut in the picture at frame 40, and a white SUBTITLE in the lower bar
+// now and then. Told the picture's area, the stage reads it alone: one
+// cut. Not told, the subtitle's coming and going are steps of a quarter
+// of the frame -- cuts that are none.
+TEST(vpipe_plugin, a_letterboxed_clip_is_cut_in_its_picture)
+{
+  REQUIRE(plugin_present());
+  TestSession ts(test::temp_dir("vpx-shots"));
+  REQUIRE(ts.s);
+  const int W = 160, H = 96, bar = 24;
+  std::vector<std::vector<std::uint8_t>> frames;
+  const std::size_t plane = static_cast<std::size_t>(W) * H;
+  for (int i = 0; i < 80; ++i) {
+    const auto pic = i < 40
+        ? shot_frame(W, H - 2 * bar, {200, 40, 30}, {250, 120, 60}, 20 + i)
+        : shot_frame(W, H - 2 * bar, {10, 30, 120}, {40, 110, 220},
+                     120 - i);
+    const bool sub = (i >= 15 && i < 30) || (i >= 55 && i < 70);
+    std::vector<std::uint8_t> f(3 * plane, 0);
+    for (int c = 0; c < 3; ++c) {
+      for (int y = 0; y < H - 2 * bar; ++y) {
+        std::memcpy(&f[c * plane + static_cast<std::size_t>(y + bar) * W],
+                    &pic[c * static_cast<std::size_t>(W) * (H - 2 * bar) +
+                         static_cast<std::size_t>(y) * W],
+                    W);
+      }
+      for (int y = H - bar + 4; sub && y < H - 4; ++y) {
+        std::memset(&f[c * plane + static_cast<std::size_t>(y) * W + 8],
+                    255, W - 16);
+      }
+    }
+    frames.push_back(std::move(f));
+  }
+  const auto framed = shots_begun(
+      ts, frames, W, H,
+      {{ex::kShotAreaX0, 0.0}, {ex::kShotAreaY0, bar / double(H)},
+       {ex::kShotAreaX1, 1.0}, {ex::kShotAreaY1, (H - bar) / double(H)}});
+  CHECK(framed == (std::vector<std::int64_t>{40}));
+  const auto whole = shots_begun(ts, frames, W, H, Json::object());
+  CHECK(whole.size() > 1);
+}
+
+// A camera HELD on a ship's deck (DESIGN §4ab): the lower half -- the
+// deck -- still; the upper -- sea and sky -- drifting, each frame a
+// fraction of a pixel, which a frame's fit took for a zoom summed over
+// seconds ("dolly in" on a shot that never moved); and something close
+// crossing over the deck, hiding all of it for most of a second -- the
+// camera found where it was after it (a frame seconds back held). Told
+// static.
+// The same drift over the whole frame -- a real slow zoom -- is one.
+TEST(vpipe_plugin, a_camera_held_on_a_deck_is_static)
+{
+  REQUIRE(plugin_present());
+  TestSession ts(test::temp_dir("vpx-held"));
+  REQUIRE(ts.s);
+  const int W = 160, H = 96;
+  const auto tex = [](double x, double y, double phase) {
+    return 128 + 55 * std::sin(0.37 * x + 0.11 * y + phase) *
+                     std::cos(0.23 * y - 0.05 * x) +
+           40 * std::sin(0.9 * x + phase) * std::sin(0.7 * y);
+  };
+  const auto clip = [&](bool deck_still) {
+    std::vector<std::vector<std::uint8_t>> frames;
+    const std::size_t plane = static_cast<std::size_t>(W) * H;
+    for (int i = 0; i < 96; ++i) {
+      std::vector<std::uint8_t> f(3 * plane);
+      const double z = std::pow(1.005, i);
+      for (int y = 0; y < H; ++y) {
+        for (int x = 0; x < W; ++x) {
+          const bool deck = y >= H / 2;
+          const double zz = deck && deck_still ? 1.0 : z;
+          const double sx = (x - W / 2.0) / zz + W / 2.0;
+          const double sy = (y - H / 2.0) / zz + H / 2.0;
+          double v = tex(sx, sy, deck ? 1.7 : 0.0);
+          // Frames 30-90: a close thing crossing over the deck, in from
+          // the left edge and out at the right, hiding all of it for
+          // frames 50-70.
+          const int at = (i - 30) * 8 - 320;
+          if (deck_still && deck && x >= at && x < at + 320) {
+            v = tex(x - at, y, 3.1) * 0.6;
+          }
+          const auto px = static_cast<std::uint8_t>(std::clamp(v, 0.0, 255.0));
+          for (int c = 0; c < 3; ++c) {
+            f[c * plane + static_cast<std::size_t>(y) * W + x] = px;
+          }
+        }
+      }
+      frames.push_back(std::move(f));
+    }
+    return frames;
+  };
+  const auto words = [&](bool deck_still) {
+    bool ok = false;
+    const auto recs =
+        shot_records(ts, clip(deck_still), W, H, Json::object(), ok);
+    std::vector<std::string> out;
+    if (ok && recs.size() == 1) {
+      for (const auto& w : jget(jget(recs[0], "camera", Json::object()),
+                                "words", Json::array())) {
+        out.push_back(w.get<std::string>());
+      }
+    }
+    return out;
+  };
+  const auto held = words(true);
+  CHECK(held == std::vector<std::string>{"static"});
+  const auto zoom = words(false);
+  REQUIRE(!zoom.empty());
+  CHECK(zoom.front().find("in") != std::string::npos);
 }

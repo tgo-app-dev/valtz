@@ -40,8 +40,11 @@ constexpr std::array<AssetOpTake, 1> kInterpolate = {{
 constexpr std::array<std::string_view, 1> kInterpolated = {"interpolated"};
 
 // A sound -- a song -- split into its voice and the rest (§4j).
-constexpr std::array<AssetOpTake, 1> kSeparate = {{
+constexpr std::array<AssetOpTake, 2> kSeparate = {{
   {AssetKind::Audio, engine::kOpSeparateAudio, Capability::AudioSeparate},
+  // A clip's sound (its voice taken from the music before a plan's
+  // transcription hears it: DESIGN §4ab).
+  {AssetKind::Video, engine::kOpSeparateAudio, Capability::AudioSeparate},
 }};
 constexpr std::array<std::string_view, 2> kStems = {"vocals",
                                                     "accompaniment"};
@@ -63,6 +66,13 @@ constexpr std::array<AssetOpTake, 2> kBeats = {{
 }};
 constexpr std::array<std::string_view, 1> kBeatTimes = {"beats"};
 
+// A clip's shots and the camera in each (§4ab): no model, the plugin's
+// valtz-shot-detect.
+constexpr std::array<AssetOpTake, 1> kShots = {{
+  {AssetKind::Video, engine::kOpDetectShots, std::nullopt},
+}};
+constexpr std::array<std::string_view, 1> kShotsMade = {"shots"};
+
 // GUIDES (§4e): a picture's or a clip's depth, its people's poses -- what
 // a ControlNet follows -- and, reserved for an engine that has it, its
 // edges (no model: an engine op alone).
@@ -81,8 +91,30 @@ constexpr std::array<AssetOpTake, 2> kEdges = {{
   {AssetKind::Video, engine::kOpExtractEdges, std::nullopt},
 }};
 constexpr std::array<std::string_view, 1> kEdgesMade = {"edges"};
+// A 2-D CLAY MODEL: people by a normal model (Sapiens 2), the rest by a
+// depth model -- which it takes is the person's choice (its `subject`),
+// so no one capability is its readiness: the engine's op.
+constexpr std::array<AssetOpTake, 2> kClay = {{
+  {AssetKind::Image, engine::kOpExtractClay, std::nullopt},
+  {AssetKind::Video, engine::kOpExtractClay, std::nullopt},
+}};
+constexpr std::array<std::string_view, 1> kClayMade = {"clay"};
 
-constexpr std::array<AssetOperation, 10> kOperations = {{
+// TO 3D (§6c): a picture's object made a textured mesh (TRELLIS.2) or a
+// cloud of 3-D Gaussians (TripoSplat), its subject cut out first.
+constexpr std::array<AssetOpTake, 1> kMesh = {{
+  {AssetKind::Image, engine::kOpMakeMesh, Capability::MakeMesh},
+}};
+constexpr std::array<std::string_view, 1> kMeshMade = {"mesh"};
+// A clip too: a model that rebuilds a scene from views (Depth Anything
+// 3), its frames spread over it.
+constexpr std::array<AssetOpTake, 2> kGaussians = {{
+  {AssetKind::Image, engine::kOpMakeGaussians, Capability::MakeGaussians},
+  {AssetKind::Video, engine::kOpMakeGaussians, Capability::MakeGaussians},
+}};
+constexpr std::array<std::string_view, 1> kGaussiansMade = {"gaussians"};
+
+constexpr std::array<AssetOperation, 14> kOperations = {{
   {"transcribe", "Transcribe", kTranscribe, false, kTranscript},
   {"summarize", "Summarize Video", kSummarize, false, kSummary},
   {"separate", "Separate Vocals and Accompaniment", kSeparate, false,
@@ -90,12 +122,16 @@ constexpr std::array<AssetOperation, 10> kOperations = {{
   {"separate-lead", "Separate Lead and Backing Vocals", kSeparateLead,
    false, kVoices, "lead"},
   {"beats", "Detect Beats", kBeats, false, kBeatTimes},
+  {"shots", "Detect Shots", kShots, false, kShotsMade},
   {"upscale", "Render Upscaled", kUpscale, true, kUpscaled},
   {"interpolate", "Render Interpolated", kInterpolate, true,
    kInterpolated},
   {"depth", "Extract Depth", kDepth, false, kDepthMade},
   {"pose", "Extract Pose", kPose, false, kPoseMade},
   {"edges", "Extract Edges", kEdges, false, kEdgesMade},
+  {"clay", "Extract Clay", kClay, false, kClayMade},
+  {"mesh", "Make a Textured Mesh", kMesh, false, kMeshMade},
+  {"gaussians", "Make 3-D Gaussians", kGaussians, false, kGaussiansMade},
 }};
 
 }

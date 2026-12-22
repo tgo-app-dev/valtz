@@ -442,8 +442,17 @@ inline constexpr Message kBeatsGoOnSound{
     "Beats go on a sound or a clip: {name} is neither."};
 inline constexpr Message kNotBookmarks{
     "core.not_bookmarks",
-    "{name} holds no bookmarks: a transcript or a video summary makes "
-    "them."};
+    "{name} holds no bookmarks: a transcript, a video summary or Detect "
+    "Shots makes them."};
+inline constexpr Message kShotsNeedPicture{
+    "core.shots_need_picture",
+    "{name} has no picture to find shots in: a clip does."};
+inline constexpr Message kPlanFromVideoNeedsClip{
+    "core.plan_from_video_needs_clip",
+    "{name} is not a clip: a multi-shot plan is written from a clip."};
+inline constexpr Message kPlanFromVideoNoShots{
+    "core.plan_from_video_no_shots",
+    "No plan was written from {name}: its shots were not found ({why})."};
 inline constexpr Message kBookmarksGoOnSound{
     "core.bookmarks_go_on_sound",
     "Bookmarks go on a sound or a clip: {name} is neither."};
@@ -1001,6 +1010,34 @@ inline constexpr Message kSplitPins{
     "core.split_pins",
     "Made whole: the paired Mac's vpipe does not pin pictures or hold a "
     "soundtrack -- update it."};
+inline constexpr Message kSplitSpark{
+    "core.split_spark",
+    "Made whole: a vpipe on one of the two Macs does not split a clip with "
+    "Spark-Attn -- update both."};
+inline constexpr Message kSplitAttentionMap{
+    "core.split_attention_map",
+    "Made whole: a vpipe on one of the two Macs does not split a clip with "
+    "an attention map -- update both."};
+// A VIDEO TOKEN ATTENTION MAP (assist/attention-map.h; vpipe's
+// minimax-h3-video-attention/1).
+inline constexpr Message kAttentionMapEmpty{
+    "core.attention_map_empty",
+    "The attention map has fewer than two chunks inside the clip."};
+inline constexpr Message kAttentionGroupShort{
+    "core.attention_group_short",
+    "Part {n} of the attention map (from frame {frame}) is too short for "
+    "the clip's frames: make it longer, or take fewer chunks."};
+inline constexpr Message kAttentionMapNotForModel{
+    "core.attention_map_not_for_model",
+    "{model} takes no attention map: MiniMax H3 FL2VA and Ref2VA do."};
+inline constexpr Message kAttentionMapNeedsEngine{
+    "core.attention_map_needs_engine",
+    "This engine has no attention map for MiniMax H3. Update Valtz to make "
+    "a clip in chunks in one pass."};
+inline constexpr Message kAttentionMapWithOption{
+    "core.attention_map_with_option",
+    "{option} replaces the attention an attention map shapes: turn one of "
+    "them off."};
 inline constexpr Message kPixelDraftEngine{
     "core.pixel_draft_engine",
     "On this engine DWD UltraFrame's draft is enlarged by its latent "
@@ -1111,10 +1148,22 @@ inline constexpr Message kNoPoseModel{
     "core.no_pose_model",
     "No pose model is here: get Sapiens or RTMW, and the person detector "
     "beside it, in Settings › Capabilities › Pose Estimation."};
+inline constexpr Message kNoNormalModel{
+    "core.no_normal_model",
+    "No surface-normal model is here for people's clay: get Sapiens 2 "
+    "Normal in Settings › Capabilities › Surface Normals, or make the "
+    "scene's clay from its depth alone."};
+inline constexpr Message kClayNeedsEngine{
+    "core.clay_needs_engine",
+    "This engine draws no clay model: update Valtz for a newer one."};
 inline constexpr Message kNoPoseDetector{
     "core.no_pose_detector",
     "{model} finds people with the YOLOX person detector: get it in "
     "Settings › Capabilities › Pose Estimation."};
+inline constexpr Message kMirrorNeedsTwins{
+    "core.mirror_needs_twins",
+    "{model}'s keypoints have no mirror twins Valtz holds: a mirror's two "
+    "readouts are read as one with RTMW or Sapiens 2."};
 inline constexpr Message kEdgesNeedEngine{
     "core.edges_need_engine",
     "This engine has no edge detector (vpipe's edge-detect): update "
@@ -1152,6 +1201,21 @@ inline constexpr Message kEngineCannotRun{
 inline constexpr Message kImportFailedSome{
     "core.import_failed_some",
     "{failed} of {total} files could not be imported."};
+// A Matroska or AVI file (an .mkv, .webm, .avi): read by copying its
+// streams into a QuickTime file first (vpipe's media-remux), which an
+// engine without it cannot; or copied, and macOS cannot decode them.
+inline constexpr Message kImportNeedsRemux{
+    "core.import_needs_remux",
+    "{name} cannot be imported: its {container} streams are read by "
+    "copying them into a QuickTime file, which needs a newer engine."};
+inline constexpr Message kImportNotCopied{
+    "core.import_not_copied",
+    "{name} cannot be imported: its streams could not be copied out of "
+    "the {container} file ({why})."};
+inline constexpr Message kImportNotDecodable{
+    "core.import_not_decodable",
+    "{name} cannot be imported: its streams were copied out of the "
+    "{container} file, but macOS cannot decode them ({why})."};
 inline constexpr Message kEnhanceUnreadable{
     "core.enhance_unreadable",
     "The assistant's answer could not be read. Try again."};
@@ -1275,6 +1339,72 @@ inline constexpr Message kTrainReferenceMissing{
 inline constexpr Message kCacheMoveFailed{
     "core.cache_move_failed",
     "The cache could not be moved to {path}: {why}"};
+// 3-D compositions (DESIGN §6c).
+inline constexpr Message kNotScene{
+    "core.not_scene",
+    "“{name}” is not a 3-D composition."};
+inline constexpr Message kSceneObjectMissing{
+    "core.scene_object_missing",
+    "“{name}” holds no object {id}."};
+inline constexpr Message kSceneSource{
+    "core.scene_source",
+    "“{name}” cannot go into a 3-D scene: only meshes and Gaussians can."};
+inline constexpr Message kSceneParentLoop{
+    "core.scene_parent_loop",
+    "An object cannot be put under itself or one of its children."};
+inline constexpr Message kSceneOpUnknown{
+    "core.scene_op_unknown",
+    "A 3-D scene has no operation “{op}”."};
+inline constexpr Message kSceneExportFormat{
+    "core.scene_export_format",
+    "A 3-D scene is saved as GLB (meshes, cameras, lights) or PLY "
+    "(Gaussians)."};
+inline constexpr Message kScenePlyEmpty{
+    "core.scene_ply_empty",
+    "“{name}” holds no Gaussians to save as a PLY: save it as GLB."};
+inline constexpr Message kSceneGlbEmpty{
+    "core.scene_glb_empty",
+    "“{name}” holds nothing GLB can carry (its Gaussians save as a PLY)."};
+inline constexpr Message kTo3DKind{
+    "core.to3d_kind",
+    "“{name}” cannot be made 3-D: To 3D takes one picture, or a clip for "
+    "3-D Gaussians."};
+inline constexpr Message kNoSceneModel{
+    "core.no_scene_model",
+    "3-D Gaussians from a clip need a model that rebuilds a scene from "
+    "its frames: download NoPo4D or Depth Anything 3 Giant in Settings › "
+    "Capabilities › To 3D."};
+inline constexpr Message kMovingNeedsClip{
+    "core.moving_needs_clip",
+    "{model} makes moving 3-D Gaussians from a clip; {name} is a "
+    "picture."};
+inline constexpr Message kPictureOnlyModel{
+    "core.picture_only_model",
+    "{model} makes one picture's 3-D cloud; {name} is a clip: use Depth "
+    "Anything 3 Giant or NoPo4D for a clip."};
+inline constexpr Message kNoMeshModel{
+    "core.no_mesh_model",
+    "No model here makes a mesh from a picture: download TRELLIS.2 in "
+    "Settings › Capabilities › To 3D."};
+inline constexpr Message kNoGaussiansModel{
+    "core.no_gaussians_model",
+    "No model here makes 3-D Gaussians from a picture: download "
+    "TripoSplat in Settings › Capabilities › To 3D."};
+inline constexpr Message kNoCleanUpModel{
+    "core.no_clean_up_model",
+    "Cleaning the picture up first needs Qwen-Image 2.1 (or its Turbo): "
+    "download one, or make it 3-D without cleaning up."};
+inline constexpr Message kNoSubject{
+    "core.no_subject",
+    "No object stands out in “{name}” to cut out: try Clean Up First, or "
+    "a picture with its background already removed."};
+inline constexpr Message kNoTransparency{
+    "core.no_transparency",
+    "{model} makes no transparent background: Qwen-Image 2.1 (or its "
+    "Turbo) does."};
+inline constexpr Message kSceneFileUnreadable{
+    "core.scene_file_unreadable",
+    "“{name}” cannot be read as 3-D: {why}"};
 
 }  // namespace msg
 

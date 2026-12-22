@@ -9,13 +9,13 @@ namespace valtz::project {
 
 namespace {
 
-constexpr std::array<const char*, 9> kKindNames = {
+constexpr std::array<const char*, 12> kKindNames = {
   "text", "image", "video", "audio", "contact-sheet", "mask", "latent",
-  "other", "refmod",
+  "other", "refmod", "mesh", "gaussians", "scene",
 };
 
-constexpr std::array<const char*, 5> kClassNames = {
-  "flat", "markup", "generated", "still", "composition",
+constexpr std::array<const char*, 6> kClassNames = {
+  "flat", "markup", "generated", "still", "composition", "scene",
 };
 
 Json
@@ -134,6 +134,8 @@ asset_kind_for(media::MediaType t)
   case media::MediaType::Audio: return AssetKind::Audio;
   case media::MediaType::Text:  return AssetKind::Text;
   case media::MediaType::RefMod: return AssetKind::RefMod;
+  case media::MediaType::Mesh: return AssetKind::Mesh;
+  case media::MediaType::Gaussians: return AssetKind::Gaussians;
   case media::MediaType::Unknown: break;
   }
   return AssetKind::Other;
@@ -344,6 +346,9 @@ to_json(Json& j, const Asset& a)
   if (a.markup) {
     j["markup"] = to_json_markup(*a.markup);
   }
+  if (a.scene) {
+    j["scene"] = media::to_json(*a.scene);
+  }
   if (!a.from.is_null()) {
     j["from"] = a.from;
   }
@@ -418,6 +423,11 @@ from_json(const Json& j, Asset& a)
   } else {
     a.markup.reset();
   }
+  if (const Json sc = jget(j, "scene", Json()); sc.is_object()) {
+    a.scene = media::scene_from_json(sc);
+  } else {
+    a.scene.reset();
+  }
   a.from = jget(j, "from", Json());
   a.folder = jget<std::string>(j, "folder", "");
   a.beats.reset();
@@ -472,7 +482,7 @@ from_json(const Json& j, Asset& a)
                        "recipe", "tags", "created", "modified",
                        "source_path", "linked", "link", "extra",
                        "modifiers", "canvas", "timeline", "rate_num",
-                       "rate_den", "pages", "transitions", "markup",
+                       "rate_den", "pages", "transitions", "markup", "scene",
                        "from", "folder", "layers", "layer_folders",
                        "beats", "bookmarks"});
 }
@@ -859,6 +869,9 @@ to_json(Json& j, const MediaInfo& m)
   if (m.refmod.is_object()) {
     j["refmod"] = m.refmod;
   }
+  if (m.model3d.is_object()) {
+    j["model3d"] = m.model3d;
+  }
 }
 
 void
@@ -871,6 +884,8 @@ from_json(const Json& j, MediaInfo& m)
            : t == "audio" ? MediaType::Audio
            : t == "text"  ? MediaType::Text
            : t == "refmod" ? MediaType::RefMod
+           : t == "mesh"  ? MediaType::Mesh
+           : t == "gaussians" ? MediaType::Gaussians
                           : MediaType::Unknown;
   m.uti = jget<std::string>(j, "uti", "");
   m.codec = jget<std::string>(j, "codec", "");
@@ -897,6 +912,7 @@ from_json(const Json& j, MediaInfo& m)
     m.exif = Json::object();
   }
   m.refmod = jget(j, "refmod", Json());
+  m.model3d = jget(j, "model3d", Json());
 }
 
 }

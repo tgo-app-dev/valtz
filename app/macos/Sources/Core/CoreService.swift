@@ -257,6 +257,11 @@ final class CoreService: @unchecked Sendable {
     func setMicro(_ changes: [String: Any]) -> CoreReply {
         send(core.choose_assistant, ["micro": changes])
     }
+    /// Plan writing's parts (DESIGN §4ab): any of "people", "summary",
+    /// "transcript", "tempo", "subtitles", "text".
+    func setPlanWriting(_ changes: [String: Any]) -> CoreReply {
+        send(core.choose_assistant, ["plan_writing": changes])
+    }
     func setAssistantKeepLoaded(_ seconds: Double) -> CoreReply {
         send(core.choose_assistant, ["keep_loaded": seconds])
     }
@@ -961,11 +966,19 @@ final class CoreService: @unchecked Sendable {
     /// laid on, settled by the core (models/tuning.h).
     func tuning(model: String, preference: String, edit: Bool,
                 continues: Bool = false, controls: Bool = false,
+                size: PixelSize? = nil, regenerate: Bool = true,
                 overrides: [String: Any]) -> TuningInfo? {
-        let req: [String: Any] = ["model": model, "preference": preference,
+        var req: [String: Any] = ["model": model, "preference": preference,
                                   "edit": edit, "continues": continues,
                                   "controls": controls,
                                   "tuning": overrides]
+        // A clip's size: past the one its model was trained at, it is made
+        // in two passes by its refiner -- unless one pass was asked.
+        if let size {
+            req["width"] = size.width
+            req["height"] = size.height
+            req["regenerate"] = regenerate
+        }
         guard let d = try? JSONSerialization.data(withJSONObject: req),
               let s = String(data: d, encoding: .utf8) else { return nil }
         let r = reply(core.tuning(std.string(s)))

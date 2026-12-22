@@ -43,6 +43,7 @@
 #include "valtz/media/crop.h"
 #include "valtz/media/format.h"
 #include "valtz/media/movie.h"
+#include "valtz/media/scene.h"
 
 #include <cstdint>
 #include <optional>
@@ -66,9 +67,14 @@ enum class AssetKind : std::uint8_t {
   Latent,        // cached model latents (derived only)
   Other,
   // MiniMax H3 reference latents, a .safetensors (media/refmod.h, DESIGN
-  // §4s): imported, or made from the prompt's row. Last, so the kinds
-  // before it keep their numbers.
+  // §4s): imported, or made from the prompt's row.
   RefMod,
+  // 3-D (DESIGN §6c): a glTF mesh, a cloud of Gaussians (flat assets, a
+  // file each), and a 3-D composition's scene. Appended: the kinds before
+  // keep their numbers.
+  Mesh,
+  Gaussians,
+  Scene,
 };
 
 enum class Origin : std::uint8_t {
@@ -87,6 +93,9 @@ enum class Origin : std::uint8_t {
 //   Still        a still composition: layers on a frame (kind Image).
 //   Composition  layers on a frame and a timeline (kind Video; Audio with
 //                a 0 x 0 frame).
+//   Scene        a 3-D composition (kind Scene, DESIGN §6c): objects in a
+//                tree, each keyed over a timeline -- no frame of its own
+//                (it is seen through a camera); `scene` holds it.
 // Only compositions have layers; the looks are their layers'.
 enum class AssetClass : std::uint8_t {
   Flat,
@@ -94,6 +103,7 @@ enum class AssetClass : std::uint8_t {
   Generated,
   Still,
   Composition,
+  Scene,
 };
 
 const char* to_str(AssetKind);
@@ -289,6 +299,10 @@ struct Asset {
   std::vector<Transition>  transitions;
   // A markup's content.
   std::optional<Markup>    markup;
+  // A 3-D composition's scene (DESIGN §6c): its objects point at mesh and
+  // Gaussians assets by id; its frame rate and length are `rate` and
+  // `timeline_frames`.
+  std::optional<media::Scene> scene;
   // A flat asset FLATTENED from another: {"asset", "version"} -- where it
   // came from, a note and not a dependency. Null otherwise.
   Json                     from;

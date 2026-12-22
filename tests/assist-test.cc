@@ -3,6 +3,7 @@
 #include <cmath>
 
 #include "valtz/assist/assistant.h"
+#include "valtz/assist/attention-map.h"
 #include "valtz/assist/micro.h"
 #include "valtz/assist/drama3.h"
 #include "valtz/assist/magi2.h"
@@ -1596,6 +1597,14 @@ TEST(assist, a_video_summary_is_written)
   CHECK(sc->frames == 11);
   CHECK(sc->at_cut);
   CHECK(!assist::summary_scene({{"kind", "scene"}, {"text", ""}}));
+  // A model that reasoned first, thinking off: its words after it alone.
+  const auto th = assist::summary_scene(
+      {{"kind", "scene"},
+       {"text", "Let me look.<|__vpipe_think_end__|>\nA dock."}});
+  REQUIRE(th);
+  CHECK(th->text == "A dock.");
+  CHECK(!assist::summary_scene(
+      {{"kind", "scene"}, {"text", "Still thinking<|__vpipe_think_end__|>"}}));
   CHECK(!assist::summary_scene({{"kind", "overall"}, {"text", "x"}}));
   CHECK(assist::summary_overall({{"kind", "overall"}, {"text", "All."}}) ==
         "All.");
@@ -1891,6 +1900,18 @@ TEST(assist, a_reply_with_a_key_folded_into_a_value_is_mended)
   CHECK(open_thinking(ts + "{\"a\": 1}") == "{\"a\": 1}");
   CHECK(open_thinking(ts + "x" + te + "{\"a\": 1}").empty());
   CHECK(open_thinking("{\"a\": 1}").empty());
+  // Reasoning before the answer, its quotes and colons throwing the
+  // mending off (Qwen4 writing a plan's actions, 2026-12-21): the
+  // answer whole, never an object inside it with more keys.
+  auto told = extract_json_object(
+      "Moment 1: \"the girl, seen only in part\" -- name her \"<Person "
+      "2>\"? Hmm: \"the second girl's arm\nis visible.\n\nJSON output.\n"
+      "{\"shots\": [[\"<Person 1> kneels.\", \"<Person 2> laughs.\"]],\n"
+      "\"environments\": [{\"name\": \"Room\", \"look\": \"A room.\", "
+      "\"shots\": [1]}]}");
+  REQUIRE_OK(told);
+  CHECK(told->contains("shots"));
+  CHECK(told->contains("environments"));
   // A plain object untouched.
   auto k = extract_json_object("text {\"a\": \"b: c\", \"n\": 1} more");
   REQUIRE_OK(k);
@@ -2062,6 +2083,55 @@ TEST(assist, a_plans_segments_snap_and_continue)
   d = edited(d, {{"op", "add_segment"}, {"after", g1}}, &g2);
   CHECK(d["segments"][1]["start"] == 107);
   CHECK(d["segments"][1]["end"] == 107 + 124);
+  // The SEAM between them dragged: the second's end kept, its length
+  // taking the change, both on the grid (17n + 5) -- 107 + 34 = 141, the
+  // second 90; without "seam", the second laid on at its length.
+  {
+    std::string g3;
+    Json t = edited(d, {{"op", "add_segment"}, {"after", g2}}, &g3);
+    const auto at = [&](const Json& x, int k, const char* f) {
+      return x["segments"][k][f].get<std::int64_t>();
+    };
+    const std::int64_t far = at(t, 1, "end"), third = at(t, 2, "end");
+    Json m = edited(t, {{"op", "set_segment"}, {"segment", g1},
+                        {"end", 140}, {"seam", true}});
+    CHECK(at(m, 0, "end") == 141);
+    CHECK(at(m, 1, "start") == 141);
+    CHECK(at(m, 1, "end") == far);
+    CHECK((at(m, 1, "end") - at(m, 1, "start") - 5) % 17 == 0);
+    CHECK(at(m, 2, "end") == third);
+    // Back the other way.
+    m = edited(m, {{"op", "set_segment"}, {"segment", g1},
+                   {"end", 90}, {"seam", true}});
+    CHECK(at(m, 0, "end") == 90);
+    CHECK(at(m, 1, "start") == 90 && at(m, 1, "end") == far);
+    // Past the next's end: the next at its least, the rest laid on.
+    m = edited(t, {{"op", "set_segment"}, {"segment", g1},
+                   {"end", 1000}, {"seam", true}});
+    CHECK(at(m, 1, "start") == at(m, 0, "end"));
+    CHECK(at(m, 1, "end") > at(m, 1, "start"));
+    CHECK(at(m, 2, "start") == at(m, 1, "end"));
+    // The last one's: no seam, its end alone.
+    m = edited(t, {{"op", "set_segment"}, {"segment", g3},
+                   {"end", third + 40}, {"seam", true}});
+    CHECK(at(m, 1, "end") == far);
+    CHECK(at(m, 2, "end") > third);
+    // The next's end off the grid (a plan written from a clip lays its
+    // segments at its shots): snapped too, its length on the grid.
+    Json off = t;
+    off["segments"][1]["end"] = far + 3;
+    off["segments"][2]["start"] = far + 3;
+    off["segments"][2]["end"] = third + 3;
+    m = edited(off, {{"op", "set_segment"}, {"segment", g1},
+                     {"end", 140}, {"seam", true}});
+    CHECK(at(m, 1, "start") == 141);
+    CHECK((at(m, 1, "end") - at(m, 1, "start") - 5) % 17 == 0);
+    CHECK(at(m, 2, "start") == at(m, 1, "end"));
+    // No seam asked: those after laid on at their lengths.
+    m = edited(t, {{"op", "set_segment"}, {"segment", g1}, {"end", 140}});
+    CHECK(at(m, 1, "start") == 141);
+    CHECK(at(m, 1, "end") == far + 34);
+  }
   // Through its end: 22 frames redone before it, its own a multiple of 17.
   d = edited(d, {{"op", "set_segment"}, {"segment", g2},
                  {"continue", {{"method", "through"}}}});
@@ -2570,4 +2640,139 @@ TEST(assist, a_segments_prompt_is_at_the_clips_times)
   Json empty = edited(d, {{"op", "set_prompt"}, {"segment", g1},
                           {"enhanced_text", ""}, {"use", "enhanced"}});
   CHECK(prompt_of(empty)["use"] == "raw");
+}
+
+namespace {
+
+std::vector<std::string>
+split(const std::string& s, char by)
+{
+  std::vector<std::string> out(1);
+  for (char ch : s) {
+    if (ch == by) {
+      out.emplace_back();
+    } else {
+      out.back() += ch;
+    }
+  }
+  return out;
+}
+
+}  // namespace
+
+TEST(assist, a_segments_attention_map_is_chunks_sharing_guides)
+{
+  // H3's latent clock, as vpipe counts it.
+  CHECK(h3_latent_frames(362) == 107);
+  CHECK(h3_latent_frames(124) == 37);
+  CHECK(h3_latent_frames(22) == 7);
+  CHECK(h3_latent_frames(1) == 1);
+  CHECK(h3_latent_of(0) == 0);
+  CHECK(h3_latent_of(1) == 1);
+  CHECK(h3_latent_of(4) == 1);
+  CHECK(h3_latent_of(5) == 2);
+  CHECK(h3_latent_of(16) == 4);
+  CHECK(h3_latent_of(17) == 5);
+  CHECK(h3_latent_of(18) == 6);
+  // Three chunks, guides both ways, the opening read by all: vpipe's own
+  // example's map (docs/MINIMAX-H3.md, "Chunks in one pass").
+  const Json a = attention_preset(362, 3, 24, 16);
+  REQUIRE(a["groups"].size() == 6);
+  const std::vector<std::string> kinds = {"reference", "chunk", "guide",
+                                          "chunk", "guide", "chunk"};
+  for (std::size_t i = 0; i < kinds.size(); ++i) {
+    CHECK(a["groups"][i]["kind"] == kinds[i]);
+  }
+  CHECK(a["map"] == Json::parse("[[1,1,1,0,0,0],[1,1,1,0,0,0],"
+                                "[1,1,1,1,1,0],[1,0,1,1,1,0],"
+                                "[1,0,1,1,1,1],[1,0,0,0,1,1]]"));
+  CHECK(a["groups"][2]["start"] == 120 - 24);
+  // In latent frames: every one in some group.
+  auto k = attention_keys(a, 0, 362);
+  REQUIRE(k.ok());
+  int sum = 0;
+  std::vector<int> lens;
+  for (const auto& p : split(k->chunk_frames, ',')) {
+    lens.push_back(std::stoi(p));
+    sum += lens.back();
+  }
+  CHECK(sum == 107);
+  REQUIRE(lens.size() == 6);
+  CHECK(lens[0] == 4);
+  // 24 frames shared: 8 latent frames on H3's clock (1 + 4 + 4 + 4 + 4).
+  CHECK(lens[2] == 8);
+  CHECK(k->map == "[[1,1,1,0,0,0],[1,1,1,0,0,0],[1,1,1,1,1,0],"
+                  "[1,0,1,1,1,0],[1,0,1,1,1,1],[1,0,0,0,1,1]]");
+  CHECK(!k->pins_follow);
+  // Continued through a clip's end: the redone tail joins the first.
+  auto through = attention_keys(attention_preset(340, 2, 24, 0), 22, 362);
+  REQUIRE(through.ok());
+  const auto parts = split(through->chunk_frames, ',');
+  REQUIRE(parts.size() == 3);
+  CHECK(std::stoi(parts[0]) > 107 / 2 - 6);
+  // Held to its rules: sorted, the diagonal set, those past the clip
+  // gone with their rows and columns, pins "chunk" or "all".
+  Json loose = {{"groups", Json::parse(R"([{"start":60},{"start":5},
+                                          {"start":500}])")},
+                {"map", Json::parse("[[0,0,1],[0,0,0],[1,1,1]]")},
+                {"pins", "chunk"}};
+  const Json n = normalize_attention(loose, 124);
+  REQUIRE(n.is_object());
+  CHECK(n["groups"].size() == 2);
+  CHECK(n["groups"][0]["start"] == 0);
+  CHECK(n["groups"][1]["start"] == 60);
+  CHECK(n["map"] == Json::parse("[[1,0],[0,1]]"));
+  CHECK(n["pins"] == "chunk");
+  // One group left: no map.
+  CHECK(normalize_attention({{"groups", Json::parse(R"([{"start":0}])")},
+                             {"map", Json::parse("[[1]]")}},
+                            124)
+            .is_null());
+  // A group shorter than a latent frame: said, not sent.
+  const Json tight = {{"groups", Json::parse(R"([{"start":0},{"start":2},
+                                                {"start":3}])")},
+                      {"map", Json::parse("[[1,1,0],[1,1,1],[0,1,1]]")}};
+  CHECK(!attention_keys(tight, 0, 124).ok());
+}
+
+TEST(assist, a_pseudo_multisegment_is_set_on_a_segment)
+{
+  Json d = new_plan({24, 1}, 960, 544);
+  std::string a1, a2, a3, seg;
+  d = edited(d, {{"op", "add_block"}, {"track", "actions"},
+                 {"text", "walks in"}, {"end", 120}}, &a1);
+  d = edited(d, {{"op", "add_block"}, {"after", a1}, {"shot", "new"},
+                 {"text", "a close-up"}}, &a2);
+  d = edited(d, {{"op", "add_block"}, {"after", a2}, {"shot", "new"},
+                 {"text", "rides off"}}, &a3);
+  d = edited(d, {{"op", "add_segment"}, {"frames", 362}}, &seg);
+  const std::string before = segment_settings_digest(d, seg);
+  // Cut where its shots begin: three chunks.
+  d = edited(d, {{"op", "attention_preset"}, {"segment", seg},
+                 {"by", "shots"}, {"guide", 24}, {"pins", "chunk"}});
+  const Json at = d["segments"][0]["attention"];
+  REQUIRE(at.is_object());
+  CHECK(at["preset"]["chunks"] == 3);
+  CHECK(at["pins"] == "chunk");
+  CHECK(at["groups"][2]["start"] == 120);
+  // A take made before it is made again.
+  CHECK(segment_settings_digest(d, seg) != before);
+  // Edited by hand: a cell turned off, kept.
+  Json edit = at;
+  edit["map"][2][0] = 0;
+  edit.erase("preset");
+  d = edited(d, {{"op", "set_segment"}, {"segment", seg},
+                 {"attention", edit}});
+  CHECK(d["segments"][0]["attention"]["map"][2][0] == 0);
+  // Null, or a preset of one chunk: dense again.
+  d = edited(d, {{"op", "set_segment"}, {"segment", seg},
+                 {"attention", nullptr}});
+  CHECK(!d["segments"][0].contains("attention"));
+  d = edited(d, {{"op", "attention_preset"}, {"segment", seg},
+                 {"chunks", 3}});
+  CHECK(d["segments"][0]["attention"]["groups"].size() == 5);
+  d = edited(d, {{"op", "attention_preset"}, {"segment", seg},
+                 {"chunks", 1}});
+  CHECK(!d["segments"][0].contains("attention"));
+  CHECK(segment_settings_digest(d, seg) == before);
 }

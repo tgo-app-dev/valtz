@@ -369,9 +369,11 @@ struct EditorWindow: View {
                     // The window's width, for the title bar's groups to
                     // fit (read here: in the toolbar, a folded item's
                     // view leaves the window and hears no resize).
-                    .background(WindowWidthReader {
-                        if abs($0 - model.titleBarWidth) > 0.5 {
-                            model.titleBarWidth = $0
+                    .background(WindowWidthReader { w in
+                        model.measureTitle {
+                            if abs(w - model.titleBarWidth) > 0.5 {
+                                model.titleBarWidth = w
+                            }
                         }
                     })
             } else {

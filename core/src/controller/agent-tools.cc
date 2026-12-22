@@ -1065,6 +1065,10 @@ constexpr ModelTask kModelTasks[] = {
      "depth guides -- control clips -- of pictures and clips"},
     {"pose", "extract_guide with kind pose",
      "pose guides -- people's skeletons -- of pictures and clips"},
+    {"mesh", "make_3d with kind mesh",
+     "textured 3-D meshes of a picture's object"},
+    {"gaussians", "make_3d with kind gaussians",
+     "3-D Gaussian clouds of a picture's object"},
 };
 
 const ModelTask*
@@ -1104,6 +1108,8 @@ task_capability(std::string_view task, const models::ModelEntry& m)
   if (task == "separate_lead") return C::AudioSeparateLead;
   if (task == "depth") return C::EstimateDepth;
   if (task == "pose") return C::EstimatePose;
+  if (task == "mesh") return C::MakeMesh;
+  if (task == "gaussians") return C::MakeGaussians;
   return m.has(C::UpscaleVideo) ? C::UpscaleVideo : C::UpscaleImage;
 }
 
@@ -1151,6 +1157,8 @@ does_task(const models::ModelEntry& m, std::string_view task)
   if (task == "separate_lead") return m.has(C::AudioSeparateLead);
   if (task == "depth") return m.has(C::EstimateDepth);
   if (task == "pose") return m.has(C::EstimatePose);
+  if (task == "mesh") return m.has(C::MakeMesh);
+  if (task == "gaussians") return m.has(C::MakeGaussians);
   if (task == "upscale") {
     return m.has(C::UpscaleVideo) || m.has(C::UpscaleImage);
   }
@@ -2633,10 +2641,27 @@ constexpr OptionWords kOptionWords[] = {
      "smaller draft (two_pass_scale of the size) with the steps and LoRAs "
      "set, enlarged (two_pass_upscaler), then refined at the size over "
      "two_pass_steps from two_pass_noise, its sound carried through both; "
-     "not for a clip continued or following a control clip"},
+     "not for a clip continued or following a control clip -- or refined "
+     "by NVIDIA's refiner instead (two_pass_by), as a clip past 768P is "
+     "by itself. HyperFlow, HyperFlow H3 Flash, Pika, AnyFlow and TaoMate "
+     "as a LoRA run in both passes"},
+    {"two_pass_by", "What refines the draft",
+     "second pass by|refined by|refine with|refiner|regenerate 2k|"
+     "regenerate in context",
+     "\"own\" the model itself, \"regenerate\" Open-H3-Regenerate-2K, "
+     "\"regenerate-ic\" its in-context version (the draft held as a "
+     "reference, on Ref2VA: slower, truer to it)"},
     {"two_pass_scale", "Two Passes' draft size",
      "draft size|draft scale|first pass size|first pass scale",
-     "the draft's side as a share of the clip's, 0.4 to 1 (0.8)"},
+     "the draft's side as a share of the clip's, 0.25 to 1 (0.8; "
+     "UltraFrame's 0.53), while two_pass_size_by is \"ratio\""},
+    {"two_pass_size_by", "How the draft's size is said",
+     "draft size by",
+     "\"ratio\" (two_pass_scale) or \"edge\" (two_pass_edge)"},
+    {"two_pass_edge", "The draft's short side",
+     "draft short edge|draft edge|draft pixels",
+     "the draft's short side in pixels (768), while two_pass_size_by is "
+     "\"edge\""},
     {"two_pass_upscaler", "Two Passes' upscaler",
      "two pass upscaler|second pass upscaler|between the passes",
      "what enlarges the draft: \"latent\", or its frames by \"relayvsr\", "
@@ -2646,7 +2671,8 @@ constexpr OptionWords kOptionWords[] = {
      "the noise the second pass starts from, 0.05 to 1 (0.64): lower keeps "
      "more of the draft"},
     {"two_pass_steps", "Second pass steps", "second pass steps",
-     "the second pass's steps (3)"},
+     "the second pass's steps (3) -- under HyperFlow, Flash, Pika or "
+     "AnyFlow the last ones of its own grid, which says where they start"},
     {"two_pass_sigmas", "Second pass sigmas", "second pass sigmas",
      "the second pass's schedule as run, \"0.636,0.498,0.1579,0\": its "
      "noise and steps in one"},
@@ -2688,6 +2714,16 @@ constexpr OptionWords kOptionWords[] = {
      "Sol's flavour: diag (the default) or exact"},
     {"sol_tau", "Sol threshold", "sol tau|sol threshold|tau",
      "Sol's threshold: higher keeps fewer blocks"},
+    {"spark_attn", "Spark-Attn",
+     "spark|spark attn|spark attention|spark-attn|spark h3",
+     "Sol's alternative on H3: the video's rows regrouped per head, a "
+     "share of key blocks exact, the rest one term each -- faster on "
+     "long clips, a little less exact; takes some memory (not with Sol)"},
+    {"spark_topk", "Spark top-k", "spark topk|spark top k|spark share",
+     "with Spark: the share of key blocks kept exact (0.1 the default)"},
+    {"spark_mode", "Spark mode", "spark mode|spark parts",
+     "with Spark: full (the default), reblock_only, reweight_only or "
+     "topk_only"},
     {"sage_attn", "SageAttention",
      "sage|sage attention|sageattention|sage attn|sageattn",
      "int8 QK in attention (an M5's matrix cores)"},
@@ -4043,6 +4079,12 @@ Controller::AgentHost::tools()
                       {"long_side", integer("its longer side, pixels, up to "
                                             "the model's max_side; about a "
                                             "megapixel by default")},
+                      {"transparent", boolean("its background CLEAR -- a "
+                                              "PNG with transparency, the "
+                                              "subject alone (Qwen-Image "
+                                              "2.1 or its Turbo alone): an "
+                                              "object to lay over others, "
+                                              "or for make_3d")},
                       {"seed", integer("the same number, model and words: "
                                        "the same picture again "
                                        "(get_recipe tells one's); another: "
@@ -4167,12 +4209,24 @@ Controller::AgentHost::tools()
          "a shot FOLLOWS: give it as generate_video's `control` (MiniMax "
          "H3 FL2VA's ControlNet) to make a new shot with that motion or "
          "that layout, in other words. Pose needs a pose model AND the "
-         "person detector downloaded; depth a Depth Pro 2.",
+         "person detector downloaded; depth a Depth Pro 2. Or a 2-D CLAY "
+         "MODEL of it (kind clay): grey matte clay under one light, its "
+         "shapes alone -- people from Sapiens 2 Normal (where Vision finds "
+         "them), the rest from a depth model; to look at, or a reference.",
          schema({{"asset", str("the picture's or the clip's id")},
-                 {"kind", one_of({"depth", "pose", "edges"},
+                 {"kind", one_of({"depth", "pose", "edges", "clay"},
                                  "depth: what is near and far; pose: the "
                                  "people's bodies, hands and faces; edges: "
-                                 "every outline, the most exact")},
+                                 "every outline, the most exact; clay: it "
+                                 "as grey clay")},
+                 {"subject", one_of({"people", "scene", "both"},
+                                    "clay: people alone (Sapiens 2 Normal, "
+                                    "the rest black), the scene (a depth "
+                                    "model) or both -- people where a "
+                                    "normal model is here by default")},
+                 {"light", one_of({"left", "right", "top", "front"},
+                                  "clay: where its key light comes from "
+                                  "(left)")},
                  {"low_threshold", num("edges: a gradient past this is "
                                        "an edge where it joins a strong "
                                        "one (100; lower finds more "
@@ -4191,9 +4245,88 @@ Controller::AgentHost::tools()
                  {"over", one_of({"black", "picture"},
                                  "pose: drawn on black (the default, a "
                                  "ControlNet's) or over the picture")},
+                 {"mirror", boolean("pose: a dancer facing a MIRROR -- "
+                                    "they and their reflection read as "
+                                    "one: the figure facing the camera "
+                                    "most of the clip kept, the other "
+                                    "filling in what it missed (false). "
+                                    "RTMW or Sapiens 2")},
                  {"model", str(kModelDoc)}},
                 {"asset", "kind"}),
          &H::t_extract_guide});
+    t.push_back(
+        {"make_3d", "generate", "Make a picture's object 3-D",
+         "A picture's OBJECT made 3-D, in the background (DESIGN §6c): a "
+         "textured MESH (TRELLIS.2: triangles with base colour and metal "
+         "/ roughness textures) or a cloud of 3-D GAUSSIANS (TripoSplat: "
+         "seconds; its unseen sides invented). The object is cut out "
+         "first -- the picture's own transparency, else the subject Vision "
+         "finds; clean_up has Qwen-Image 2.1 keep it alone first, whole "
+         "and nothing in front of it. Best from a picture of ONE object "
+         "on a plain or clear background (generate_image with "
+         "`transparent`). Or a SCENE's gaussians: Depth Anything 3 Giant "
+         "(model \"da3-giant-1.1\") rebuilds what a picture shows, whole "
+         "-- nothing cut out -- or what a CLIP walks round, from `views` "
+         "of its frames; a clip takes kind gaussians alone. Its `output` "
+         "is a PHOTO's cloud by default: each pixel placed at its depth "
+         "in the photo's own colours, the way to see what the picture "
+         "shows in 3-D; \"gaussians\" the model's own Gaussian head's "
+         "(softer, harder to read). Either opens in the viewport as the "
+         "photo was taken. ONE PICTURE's depth by Depth Anything 3's "
+         "single-picture models -- \"da3-metric-large\" (in metres) or "
+         "\"da3-mono-large\" -- a photo's cloud alone, its sky left "
+         "out, through the photo's own lens (else a standard one); a "
+         "clip is refused them. Or a clip made "
+         "MOVING gaussians: NoPo4D (model \"nopo4d\", Auto's for a clip "
+         "where it is here) keeps what moves in it -- people, water, a "
+         "car -- moving, played over the clip's length in a 3-D scene "
+         "(a picture is refused it). The result is a mesh or gaussians "
+         "asset a 3-D scene can hold.",
+         schema({{"asset", str("the picture's (or, for a scene, the "
+                               "clip's) id")},
+                 {"kind", one_of({"mesh", "gaussians"},
+                                 "mesh: textured triangles (a GLB); "
+                                 "gaussians: a 3DGS cloud (a PLY)")},
+                 {"favor", one_of({"fast", "med", "fine"},
+                                  "fast (int8), med (the default), fine")},
+                 {"clean_up", boolean("Qwen-Image 2.1 keeps the object "
+                                      "alone on a clear background first "
+                                      "(false)")},
+                 {"detail", one_of({"full", "draft"},
+                                   "mesh: full (1024, the default) or "
+                                   "draft (512, faster)")},
+                 {"texture", one_of({"uv", "vertex", "none"},
+                                    "mesh: baked textures (uv, the "
+                                    "default), vertex colours, or none")},
+                 {"gaussians", integer("gaussians: how many, 32768 to "
+                                       "262144 (the default)")},
+                 {"views", integer("a scene from a clip: how many of its "
+                                   "frames, 2 to 24 (12); a moving one's "
+                                   "(NoPo4D) 2 to 32 (16)")},
+                 {"size", integer("a scene: the long side it is read at, "
+                                  "504 (the default), 756 or 1008")},
+                 {"output", one_of({"photo", "gaussians"},
+                                   "a scene (Depth Anything 3): photo -- "
+                                   "the default: its pixels at their "
+                                   "depth in its own colours -- or the "
+                                   "model's own gaussians")},
+                 {"far_keep", num("a scene: how much of each view's "
+                                     "depth is kept, nearest first, 0.5 "
+                                     "to 1 (0.85); less leaves out the "
+                                     "far, stretched end")},
+                 {"drop_confidence", num("a photo's cloud: the share of "
+                                         "each view the model is least "
+                                         "sure of left out, 0 to 0.95 "
+                                         "(0.4)")},
+                 {"lens", one_of({"auto", "model"},
+                                 "a photo's cloud from a picture: auto "
+                                 "-- the default -- its own lens where "
+                                 "its camera recorded one (EXIF), else "
+                                 "the model's guess; model: always the "
+                                 "model's guess")},
+                 {"model", str(kModelDoc)}},
+                {"asset", "kind"}),
+         &H::t_make_3d});
     // ---- beats and bookmarks: a timeline's marks (DESIGN §4v, §4w)
     t.push_back(
         {"detect_beats", "read", "Find the beats",
@@ -4865,7 +4998,14 @@ Controller::AgentHost::tools()
          "and regenerated; false, made at its size in ONE pass; unset, "
          "regenerated where the refiner is here), continue: "
          "{method: \"\" | reference | latents | through | cleaned, "
-         "seconds}, frames | end} | remove_segment {segment} | "
+         "seconds}, frames | end, attention: null (dense) or its map "
+         "as get_plan shows it} | attention_preset {segment, chunks "
+         "(2-8), by: equal | shots, guide (frames two chunks share "
+         "both ways: 24), opening (the first chunk's frames every later "
+         "one reads: 0), pins: all | chunk} (a PSEUDO MULTI-SEGMENT: the "
+         "segment made in ONE pass as chunks continued one from another "
+         "-- one prompt, one take, attention about halved; MiniMax H3) | "
+         "remove_segment {segment} | "
          "set_prompt {segment, raw?, enhanced_text?, use: raw | "
          "enhanced} (the words a segment is made from: its raw "
          "prompt or its enhanced one) | "
@@ -4935,7 +5075,7 @@ Controller::AgentHost::chat_tools()
         "stop_download", "model_versions", "set_model_version",
         "get_composition",
         "view_page",    "view_asset",    "get_exif",     "get_recipe",
-        "grab_frame",   "make_refmod",   "extract_guide",
+        "grab_frame",   "make_refmod",   "extract_guide", "make_3d",
         "view_frames",  "describe_clip", "transcribe",
         "detect_beats", "get_timeline_marks",
         "enhance_prompt", "apply_enhancement", "prompt_skill",
@@ -4969,6 +5109,10 @@ Controller::AgentHost::chat_tools()
                  {"long_side", integer("its longer side, pixels, up to "
                                        "the model's max_side; about a "
                                        "megapixel by default")},
+                 {"transparent", boolean("its background CLEAR -- a PNG "
+                                         "with transparency, the subject "
+                                         "alone (Qwen-Image 2.1 or its "
+                                         "Turbo alone): for make_3d")},
                  {"seed", integer("the same number, model and words: the "
                                   "same picture again; another: another "
                                   "take")},
@@ -5177,6 +5321,10 @@ Controller::AgentHost::auto_for_(std::string_view task) const
     add(_c.operation_model_(C::EstimateDepth, "auto"));
   } else if (task == "pose") {
     add(_c.operation_model_(C::EstimatePose, "auto"));
+  } else if (task == "mesh") {
+    add(_c.operation_model_(C::MakeMesh, "auto"));
+  } else if (task == "gaussians") {
+    add(_c.operation_model_(C::MakeGaussians, "auto"));
   } else if (task == "upscale") {
     for (const auto c : {C::UpscaleVideo, C::UpscaleImage}) {
       add(_c.operation_model_(c, "auto", _c.chosen_upscaler_(c)));
@@ -6958,6 +7106,34 @@ Controller::AgentHost::t_get_project(Session& s, Step&, const Json&,
               {"can_extract_depth", ready["depth/image"]},
               {"can_extract_poses", ready["pose/image"]},
               {"can_extract_edges", ready["edges/image"]},
+              {"can_make_meshes", ready["mesh/image"]},
+              {"can_make_gaussians", ready["gaussians/image"]},
+              // A scene's (Depth Anything 3): a picture whole, a clip.
+              {"can_make_scene_gaussians", [&] {
+                 for (const auto& e : _c._catalog.models()) {
+                   if (e.has(models::Capability::MakeGaussians) &&
+                       jget(jget(jget(e.engine, "vpipe", Json::object()),
+                                 "gaussians", Json::object()),
+                            "scene", false) &&
+                       _c.ready_(e) && _c.upscaler_runs_(e)) {
+                     return true;
+                   }
+                 }
+                 return false;
+               }()},
+              // ...a clip made MOVING Gaussians (NoPo4D), its motion kept.
+              {"can_make_moving_gaussians", [&] {
+                 for (const auto& e : _c._catalog.models()) {
+                   if (e.has(models::Capability::MakeGaussians) &&
+                       jget(jget(jget(e.engine, "vpipe", Json::object()),
+                                 "gaussians", Json::object()),
+                            "moving", false) &&
+                       _c.ready_(e) && _c.upscaler_runs_(e)) {
+                     return true;
+                   }
+                 }
+                 return false;
+               }()},
               {"can_follow_control_clips", follows},
               {"can_inpaint", follows},
               {"can_pin_pictures", video && _c.pins_pictures()},
@@ -10365,8 +10541,9 @@ Controller::AgentHost::runs_with_(const Json& values,
             {"steps", jget(values, "steps", 0)}};
   Json on = Json::array();
   for (const char* k : {"pika_flex", "anyflow2", "hyperflow", "taomate",
-                        "taomate_lora", "vdn", "motion_cache", "sol_attn", "sage_attn",
-                        "sage_pv8", "i8_gemm", "vae_i8_gemm", "ane_ffn"}) {
+                        "taomate_lora", "vdn", "motion_cache", "sol_attn",
+                        "spark_attn", "sage_attn", "sage_pv8", "i8_gemm",
+                        "vae_i8_gemm", "ane_ffn"}) {
     if (jget(values, k, false)) {
       on.push_back(option_words(k)->label);
     }
@@ -11642,6 +11819,9 @@ Controller::AgentHost::t_generate_image(Session& s, Step& step,
   req.mode = edit ? "edit" : "generate";
   req.preference = tuned.preference;
   req.tuning = tuned.tuning;
+  req.transparent = args.contains("transparent") &&
+                    args["transparent"].is_boolean() &&
+                    args["transparent"].get<bool>();
   // A seed: the same take again with the same model and words, or
   // another -- the model pinned, as Auto's could change.
   const bool seeded =
@@ -12837,14 +13017,20 @@ Controller::AgentHost::t_extract_guide(Session& s, Step& step,
   const std::string kind = squeezed(text_arg(args, "kind"));
   const bool pose = kind.starts_with("pose") || kind.starts_with("skel");
   const bool edges = kind.starts_with("edge") || kind == "canny";
-  if (!pose && !edges && !kind.starts_with("depth")) {
+  const bool clay = kind.starts_with("clay");
+  if (!pose && !edges && !clay && !kind.starts_with("depth")) {
     return make_error(Code::InvalidArgument,
                       "kind is depth (near and far), pose (people's "
-                      "skeletons) or edges (outlines)");
+                      "skeletons), edges (outlines) or clay (grey clay)");
   }
-  // Edges need no model: Canny, the engine's own.
+  // Edges need no model: Canny, the engine's own; clay its models by
+  // its subject (the operation picks them; a model named is passed on).
   const models::ModelEntry* named = nullptr;
-  if (!edges) {
+  if (clay) {
+    if (const auto m = text_arg(args, "model"); !m.empty()) {
+      named = _c._catalog.find(m);
+    }
+  } else if (!edges) {
     VALTZ_ASSIGN(named, model_for_(pose ? "pose" : "depth",
                                    text_arg(args, "model")));
   }
@@ -12853,12 +13039,13 @@ Controller::AgentHost::t_extract_guide(Session& s, Step& step,
   Controller::AssetOpRequest req;
   req.project = s.project;
   req.asset = *asset;
-  req.operation = pose ? "pose" : edges ? "edges" : "depth";
+  req.operation = pose ? "pose" : edges ? "edges" : clay ? "clay"
+                                                       : "depth";
   if (named) {
     req.model = named->id;
   }
   req.options = Json::object();
-  for (const char* k : {"look", "over"}) {
+  for (const char* k : {"look", "over", "subject", "light"}) {
     if (const auto v = text_arg(args, k); !v.empty()) {
       req.options[k] = squeezed(v);
     }
@@ -12871,7 +13058,7 @@ Controller::AgentHost::t_extract_guide(Session& s, Step& step,
       req.options[k] = args[k].get<double>();
     }
   }
-  for (const char* k : {"hands", "face", "feet"}) {
+  for (const char* k : {"hands", "face", "feet", "mirror"}) {
     if (args.contains(k) && args[k].is_boolean()) {
       req.options[k] = args[k].get<bool>();
     }
@@ -12884,6 +13071,64 @@ Controller::AgentHost::t_extract_guide(Session& s, Step& step,
   }
   r["note"] = "Made in the background: wait_for_generations, then give a "
               "clip's guide to generate_video as `control`.";
+  return r;
+}
+
+Result<Json>
+Controller::AgentHost::t_make_3d(Session& s, Step& step, const Json& args,
+                                 std::vector<fs::path>&)
+{
+  const auto asset = AssetId::parse(text_arg(args, "asset"));
+  if (!asset) {
+    return make_error(Code::InvalidArgument, "which picture?");
+  }
+  const std::string kind = squeezed(text_arg(args, "kind"));
+  const bool mesh = kind.starts_with("mesh") || kind == "glb";
+  if (!mesh && !kind.starts_with("gauss") && kind != "3dgs" &&
+      kind != "splats") {
+    return make_error(Code::InvalidArgument,
+                      "kind is mesh (textured triangles) or gaussians "
+                      "(a 3DGS cloud)");
+  }
+  VALTZ_ASSIGN(const models::ModelEntry* named,
+               model_for_(mesh ? "mesh" : "gaussians",
+                          text_arg(args, "model")));
+  auto undo = _c.command_(s.project, "agent", AssetId{}, "",
+                          {{"tool", step.tool}, {"title", step.title}});
+  Controller::AssetOpRequest req;
+  req.project = s.project;
+  req.asset = *asset;
+  req.operation = mesh ? "mesh" : "gaussians";
+  if (named) {
+    req.model = named->id;
+  }
+  req.options = Json::object();
+  for (const char* k : {"favor", "detail", "texture", "output", "lens"}) {
+    if (const auto v = text_arg(args, k); !v.empty()) {
+      req.options[k] = squeezed(v);
+    }
+  }
+  if (args.contains("clean_up") && args["clean_up"].is_boolean()) {
+    req.options["clean_up"] = args["clean_up"].get<bool>();
+  }
+  for (const char* k : {"far_keep", "drop_confidence"}) {
+    if (args.contains(k) && args[k].is_number()) {
+      req.options[k] = args[k].get<double>();
+    }
+  }
+  for (const char* k : {"gaussians", "views", "size"}) {
+    if (args.contains(k) && args[k].is_number()) {
+      req.options[k] = args[k].get<int>();
+    }
+  }
+  VALTZ_ASSIGN(auto made, _c.run_asset_operation(std::move(req)));
+  book_(s, step, made.job);
+  Json r = {{"job", made.job.str()}, {"queued", true}};
+  if (!made.made.empty()) {
+    r[mesh ? "mesh" : "gaussians"] = made.made.back().str();
+  }
+  r["note"] = "Made in the background: wait_for_generations. A 3-D scene "
+              "holds it (the person's 3-D viewport shows it).";
   return r;
 }
 
@@ -14858,6 +15103,11 @@ Controller::AgentHost::t_generate_video(Session& s, Step& step,
     }
     req.latents_only.push_back(*id);
   }
+  // Two passes of the model's own asked for (a draft smaller than the
+  // clip, refined at it): high_res already, no refiner's.
+  if (regenerated && models::own_two_pass(tuned.tuning)) {
+    regenerated = false;
+  }
   if (regenerated) {
     req.regenerate = true;
   } else if (one_pass) {
@@ -15690,8 +15940,16 @@ Controller::AgentHost::card_text_(const Json& render)
   const double secs = jget(render, "seconds", 0.0);
   const double fps = jget(render, "fps", 0.0);
   const bool sized = w > 0 && h > 0;
-  if (!sized && !render.contains("seconds")) {
+  const bool scene = jget(render, "scene", false);
+  if (!sized && !render.contains("seconds") && !scene) {
     return {};
+  }
+  if (scene) {
+    // A 3-D scene: its motion's length; the size only its camera's shape.
+    return secs > 0
+               ? std::format("a 3-D scene (`scene`: true) moving over "
+                             "{:.3g} s", secs)
+               : std::string("a 3-D scene (`scene`: true), one pose");
   }
   std::string t = sized ? std::format("at {} x {} pixels, ", w, h) : "";
   t += secs > 0 ? std::format("a clip of {:.3g} s{}", secs,
@@ -15723,7 +15981,12 @@ Controller::AgentHost::program_tools()
        "code. The program and its drawing are kept as assets of the "
        "project (in Assets, not placed). Answers what the page said -- "
        "its console, each error with its line -- and shows you the "
-       "picture, or frames of the clip.",
+       "picture, or frames of the clip. With `scene` true a three.js "
+       "program makes a 3-D COMPOSITION instead: the scene it renders "
+       "(or names with valtz.scene(scene, camera)) taken as Valtz's own "
+       "-- meshes, primitives, materials, cameras, lights, each "
+       "object's motion over `seconds` -- the viewport drawing it "
+       "natively; you see three.js's own frames of it.",
        schema({{"code", str("the program: an ES module of plain "
                             "JavaScript, whole")},
                {"name", str("what it shows, a few words")},
@@ -15752,7 +16015,14 @@ Controller::AgentHost::program_tools()
                {"fps", num("a clip's frames a second; the project's by "
                            "default")},
                {"seed", integer("Math.random's seed: the same draws the "
-                                "same; another, another take")}},
+                                "same; another, another take")},
+               {"scene", boolean("a 3-D SCENE, not pictures: the "
+                                 "three.js scene the program renders "
+                                 "made a 3-D composition of Valtz's "
+                                 "own (an object's moves over "
+                                 "`seconds` its keys). For a 3-D scene, "
+                                 "a model, a set to look around in; "
+                                 "the person's card says by default")}},
               {}),
        &H::t_render_program});
   t.push_back({"read_program", "read", "Read a program",
@@ -16014,6 +16284,8 @@ Controller::AgentHost::render_program_(Session& s, Step& step,
   if (const double seed = number(args, "seed", -1); seed >= 0) {
     req.seed = static_cast<std::uint64_t>(seed);
   }
+  // A 3-D scene: asked, or the person's card's.
+  req.scene = flag(args, "scene") || jget(card, "scene", false);
 
   auto undo = _c.command_(s.project, "agent", {}, "",
                           {{"tool", step.tool}, {"title", step.title}});
@@ -16075,10 +16347,20 @@ Controller::AgentHost::render_program_(Session& s, Step& step,
   VALTZ_ASSIGN(project::Asset a, p->asset(out->asset));
   const int frames = j.render.frames;
   const double fps = j.render.fps.to_double();
+  const bool scene = j.render.scene;
+  // Its looks are this turn's: gone once seen.
+  struct Looks {
+    std::vector<fs::path> l;
+    ~Looks()
+    {
+      std::error_code ec;
+      for (const auto& f : l) { fs::remove(f, ec); }
+    }
+  } looks{out->run.looks};
   Json r = {{"asset", out->asset.str()},
             {"program", out->program.str()},
             {"name", a.name},
-            {"kind", frames > 0 ? "clip" : "picture"},
+            {"kind", scene ? "scene" : frames > 0 ? "clip" : "picture"},
             {"width", j.render.width},
             {"height", j.render.height},
             {"seed", j.render.seed},
@@ -16092,6 +16374,11 @@ Controller::AgentHost::render_program_(Session& s, Step& step,
   if (!lines.empty()) {
     r["log"] = std::move(lines);
   }
+  if (scene) {
+    r.erase("width");
+    r.erase("height");
+    r["scene"] = out->scene;
+  }
   std::string note;
   // What it asked for and did not get: said, for it to tell the person.
   if (!held.empty()) {
@@ -16102,9 +16389,32 @@ Controller::AgentHost::render_program_(Session& s, Step& step,
             "(\"a 10 s loop\"). ";
   }
   // Shown as it is drawn: the picture, or a clip's start, middle, end.
+  if (scene) {
+    note += "A 3-D composition of Valtz's own: the viewport draws it, "
+            "three.js not run again; `scene` says what it holds and what "
+            "was left out. ";
+  }
   if (!s.backend->sees()) {
     r["shown"] = false;
     note += blind_(s) + ". Only what the page said.";
+  } else if (scene) {
+    // three.js's own frames of it: what was built, seen.
+    std::string at;
+    for (const auto& l : looks.l) {
+      const fs::path small = s.dir / std::format(
+          "program-{}-{}.jpg", step.n, l.stem().string());
+      if (media::write_thumbnail(l, media::MediaType::Image, 640, small)
+              .ok()) {
+        shown.push_back(small);
+        const std::string n = l.stem().string();
+        at += (at.empty() ? "" : ", ") +
+              ("frame " + n.substr(n.rfind('-') + 1));
+      }
+    }
+    if (!at.empty()) {
+      note += "three.js's own frames of it (" + at + ") follow.";
+    }
+    r["shown"] = !at.empty();
   } else {
     VALTZ_ASSIGN(fs::path file, p->media_path(out->asset));
     if (frames == 0) {

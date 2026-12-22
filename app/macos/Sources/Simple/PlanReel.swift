@@ -92,6 +92,16 @@ final class PlanReel {
         player.pause()
     }
 
+    /// A STEP's sound: a frame's (60 ms at least) at `frame`, as the
+    /// stage's frame steps sound -- to find a place by ear.
+    @ObservationIgnored private let scrubber = AudioScrubber()
+    func sound(at frame: Int) {
+        guard ready, let cut, let item = player.currentItem,
+              !player.isMuted else { return }
+        let fps = Double(max(1, cut.fps[0])) / Double(max(1, cut.fps[1]))
+        scrubber.play(item, at: cut.time(frame), seconds: max(1 / fps, 0.06))
+    }
+
     /// Where it is while it plays, in seconds; nil: not playing, or past
     /// its last take.
     var playing: Double? {

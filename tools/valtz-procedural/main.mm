@@ -16,12 +16,16 @@
 // the project's files the page may read, served by place, read-only;
 // a byte range of one as a <video> asks), "rate" (the soundtrack's sample
 // rate), "sound" (where a clip's soundtrack goes, a WAV), "previews" (a
-// folder: a frame every quarter second, small, planar RGB)}.
+// folder: a frame every quarter second, small, planar RGB), "scene" (a
+// 3-D SCENE taken from its three.js, not pictures: "out" a folder the
+// capture is written into -- media/program-scene.h -- with a look at
+// its first, middle and last frame as three.js draws them, look-<n>.png)}.
 // It says what happens as JSON lines on stdout: {"event": "log",
 // "level", "text", "source", "line", "column"}, {"event": "loaded"},
 // {"event": "frame", "frame", "of"}, {"event": "done", "frames",
 // "width", "height", "empty", "why"}, {"event": "sound", "file",
 // "seconds"}, {"event": "preview", "file", "width", "height", "frame"},
+// {"event": "look", "file", "frame"} (a scene's),
 // {"event": "failed", "text"}. Exit 0 when the file is written.
 //
 // A PROCESS OF ITS OWN, which the core starts for each render and kills
@@ -60,6 +64,7 @@
 #include <fstream>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -158,6 +163,7 @@ struct Spec {
   int         rate = 48000;
   fs::path    sound;
   fs::path    previews;
+  bool        scene = false;
 
   double fps() const { return static_cast<double>(fps_num) / fps_den; }
 };
@@ -192,6 +198,7 @@ read_spec(const char* path)
   s.rate = j.value("rate", 48000);
   s.sound = j.value("sound", std::string());
   s.previews = j.value("previews", std::string());
+  s.scene = j.value("scene", false);
   for (const auto& a : j.value("assets", Json::array())) {
     Asset x;
     x.id = a.value("id", std::string());
@@ -288,6 +295,7 @@ spin(bool (^done)(void))
 @property(nonatomic) NSData* page;
 @property(nonatomic) NSData* loader;
 @property(nonatomic) NSData* program;
+@property(nonatomic) NSData* scene;
 @property(nonatomic) NSString* libs;
 // Tasks the page stopped before their answer came (a clip's frame).
 @property(nonatomic) NSMutableSet<id<WKURLSchemeTask>>* stopped;
@@ -467,6 +475,8 @@ spin(bool (^done)(void))
     body = self.loader;
   } else if ([path isEqualToString:@"/program.js"]) {
     body = self.program;
+  } else if ([path isEqualToString:@"/scene.js"] && self.scene) {
+    body = self.scene;
   } else if ([path hasPrefix:@"/lib/"]) {
     body = [self library:[path substringFromIndex:5] type:&type];
   } else if ([path hasPrefix:@"/assets/"] &&
@@ -513,6 +523,12 @@ spin(bool (^done)(void))
 {
   const std::string r = str(rel);
   fs::path file;
+  if (self.scene &&
+      r == "three/" + std::string(hp::kWebGpuShimFile)) {
+    *type = @"text/javascript";
+    return [ns(hp::kWebGpuShim)
+        dataUsingEncoding:NSUTF8StringEncoding];
+  }
   if (r == "babylon.js") {
     file = fs::path(str(self.libs)) / "babylonjs" / "babylon.js";
   } else if (r == "three/three.module.js" || r == "three/three.core.js" ||
@@ -1144,6 +1160,166 @@ content_rules(const fs::path& dir)
   return list;
 }
 
+// A script's value, waited for: what `return` gives (nil and the error's
+// words where it threw).
+id
+evaluate(WKWebView* view, NSString* code, NSDictionary* args,
+         NSString** why)
+{
+  __block id got = nil;
+  __block NSString* err = nil;
+  __block bool done = false;
+  [view callAsyncJavaScript:code
+                  arguments:args
+                    inFrame:nil
+             inContentWorld:WKContentWorld.pageWorld
+          completionHandler:^(id value, NSError* e) {
+            got = value;
+            err = e ? (e.userInfo[@"WKJavaScriptExceptionMessage"]
+                           ?: e.localizedDescription)
+                    : nil;
+            done = true;
+          }];
+  spin(^{ return done; });
+  if (why) { *why = err; }
+  return got;
+}
+
+// SCENE MODE: each frame stepped and the scene walked (harness.h's
+// kSceneModule); a look taken at the first, middle and last frame as
+// three.js draws them; then the capture written -- capture.json and each
+// geometry's, instance set's and texture's bytes.
+int
+take_scene(WKWebView* view, const Spec& s,
+           std::chrono::steady_clock::time_point t0, VPMessages* messages,
+           WKUserContentController* ucc)
+{
+  std::error_code ec;
+  fs::create_directories(s.out, ec);
+  if (ec) {
+    fail("cannot make " + s.out.string());
+  }
+  const int n = s.frames > 0 ? s.frames : 1;
+  const std::set<int> looks = {0, n / 2, n - 1};
+  int taken = 0;
+  for (int i = 0; i < n; ++i) {
+    @autoreleasepool {
+      expect_within(s.frame_timeout, i);
+      const bool look = looks.count(i) > 0;
+      NSString* why = nil;
+      evaluate(view, @"window.__valtz_scene_draw(on);",
+               @{@"on" : @(look)}, nullptr);
+      evaluate(view, @"return await window.__valtz_step(i);",
+               @{@"i" : @(i)}, &why);
+      if (why) {
+        say({{"event", "log"}, {"level", "error"},
+             {"text", "frame " + std::to_string(i) + ": " + str(why)}});
+      }
+      if (look) {
+        CGImageRef img = snapshot(view, s);
+        const fs::path f = s.out / ("look-" + std::to_string(i) + ".png");
+        write_png(img, f);
+        CGImageRelease(img);
+        say({{"event", "look"}, {"file", f.string()}, {"frame", i}});
+        evaluate(view, @"window.__valtz_scene_draw(false);", @{}, nullptr);
+      }
+      id got = evaluate(view,
+                        @"return window.__valtz_scene_capture(i);",
+                        @{@"i" : @(i)}, &why);
+      if (why) {
+        say({{"event", "log"}, {"level", "error"},
+             {"text", "frame " + std::to_string(i) + ": the scene: " +
+                          str(why)}});
+      }
+      if ([got isKindOfClass:[NSNumber class]] && [got boolValue]) {
+        ++taken;
+      }
+      say({{"event", "frame"}, {"frame", i + 1}, {"of", n}});
+    }
+  }
+  expect_within(300, n);
+  NSString* why = nil;
+  id manifest = evaluate(view, @"return window.__valtz_scene_manifest();",
+                         @{}, &why);
+  if (![manifest isKindOfClass:[NSString class]]) {
+    fail("the scene could not be read: " + str(why));
+  }
+  const std::string text = str(manifest);
+  const Json j = Json::parse(text, nullptr, false);
+  if (!j.is_object() || j.value("none", false) || taken == 0) {
+    fail("the program rendered no three.js scene: render one with "
+         "renderer.render(scene, camera), or name it with "
+         "valtz.scene(scene, camera)");
+  }
+  // Its files, a chunk at a time.
+  std::vector<std::string> names;
+  for (const char* list : {"geometries", "textures", "streams"}) {
+    for (const auto& g : j.value(list, Json::array())) {
+      names.push_back(g.value("file", std::string()));
+    }
+  }
+  for (const auto& o : j.value("objects", Json::array())) {
+    const Json in = o.contains("mesh") ? o["mesh"].value("instances", Json())
+                                       : Json();
+    if (in.is_object()) {
+      names.push_back(in.value("file", std::string()));
+    }
+  }
+  std::size_t bytes = 0;
+  for (const auto& name : names) {
+    if (name.empty() || name.find('/') != std::string::npos ||
+        name.find("..") != std::string::npos) {
+      continue;
+    }
+    std::ofstream f(s.out / name, std::ios::binary | std::ios::trunc);
+    bool none = false;
+    for (int c = 0;; ++c) {
+      @autoreleasepool {
+        id part = evaluate(view, @"return window.__valtz_scene_chunk(f, c);",
+                           @{@"f" : ns(name), @"c" : @(c)}, nullptr);
+        if (![part isKindOfClass:[NSString class]]) {
+          none = true;
+          break;
+        }
+        if ([part length] == 0) {
+          break;
+        }
+        NSData* d = [[NSData alloc] initWithBase64EncodedString:part
+                                                        options:0];
+        f.write(static_cast<const char*>(d.bytes),
+                static_cast<std::streamsize>(d.length));
+        bytes += d.length;
+      }
+    }
+    f.close();
+    if (none) {
+      fs::remove(s.out / name, ec);   // a texture that could not be read
+    } else if (!f) {
+      fail("cannot write " + (s.out / name).string());
+    }
+  }
+  {
+    std::ofstream f(s.out / "capture.json", std::ios::binary);
+    f << text;
+    if (!f) {
+      fail("cannot write the scene's capture");
+    }
+  }
+  g_deadline = 0;
+  say({{"event", "done"},
+       {"scene", true},
+       {"frames", s.frames},
+       {"width", s.width},
+       {"height", s.height},
+       {"errors", static_cast<int>(messages.errors)},
+       {"objects", j.value("objects", Json::array()).size()},
+       {"bytes", bytes},
+       {"empty", false},
+       {"ms", static_cast<int>(seconds_since(t0) * 1000)}});
+  [ucc removeAllScriptMessageHandlers];
+  return 0;
+}
+
 int
 render(const Spec& s)
 {
@@ -1194,20 +1370,27 @@ render(const Spec& s)
   scheme.stopped = [NSMutableSet set];
   scheme->assets = s.assets;
   const bool babylon = code.find("BABYLON") != std::string::npos;
-  scheme.page = [ns(replaced(replaced(std::string(hp::kPage), "@CSP@",
-                                      hp::kContentSecurityPolicy),
-                             "@BABYLON@",
-                             babylon ? hp::kBabylonTag : ""))
+  scheme.page = [ns(replaced(
+      replaced(replaced(std::string(hp::kPage), "@CSP@",
+                        hp::kContentSecurityPolicy),
+               "@BABYLON@", babylon ? hp::kBabylonTag : ""),
+      "@WEBGPU@", s.scene ? hp::kWebGpuShimFile : "three.webgpu.js"))
       dataUsingEncoding:NSUTF8StringEncoding];
   scheme.loader = [ns(hp::kLoader) dataUsingEncoding:NSUTF8StringEncoding];
   scheme.program = program;
+  if (s.scene) {
+    scheme.scene = [ns(hp::kSceneModule)
+        dataUsingEncoding:NSUTF8StringEncoding];
+  }
   scheme.libs = @(s.libs.c_str());
   [cfg setURLSchemeHandler:scheme forURLScheme:ns(hp::kScheme)];
 
   Json params = {{"width", s.width},   {"height", s.height},
                  {"fps", s.fps()},     {"frames", s.frames},
                  {"seed", s.seed},     {"epoch", s.epoch},
-                 {"rate", s.rate},     {"assets", Json::array()}};
+                 {"rate", s.rate},     {"assets", Json::array()},
+                 {"scene", s.scene},
+                 {"webgpu", code.find("three/webgpu") != std::string::npos}};
   // The assets, by place; a small one's bytes written in as well.
   for (std::size_t i = 0; i < s.assets.size(); ++i) {
     const Asset& a = s.assets[i];
@@ -1283,6 +1466,9 @@ render(const Spec& s)
        {"ok", static_cast<bool>(messages.loadedOk)},
        {"ms", static_cast<int>(seconds_since(t0) * 1000)}});
 
+  if (s.scene) {
+    return take_scene(view, s, t0, messages, ucc);
+  }
   const int n = s.frames > 0 ? s.frames : 1;
   std::optional<MovieWriter> movie;
   if (s.frames > 0) {

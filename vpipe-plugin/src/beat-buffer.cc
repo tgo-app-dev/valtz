@@ -41,6 +41,10 @@ element_type_of(TensorBeat::DType d) noexcept
   case TensorBeat::DType::Bf16: return ElementType::BF16;
   case TensorBeat::DType::F16:  return ElementType::F16;
   case TensorBeat::DType::F32:  return ElementType::F32;
+  // Kinds Valtz exchanges none of (vpipe a997f393's U32, a mesh's
+  // indices): a default, so the plugin builds against vpipe before and
+  // after them.
+  default: break;
   }
   return ElementType::U8;
 }

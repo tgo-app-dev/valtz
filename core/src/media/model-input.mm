@@ -903,6 +903,18 @@ clip_turn(const fs::path& src)
 
 }
 
+PixelSize
+packed_size(PixelSize upright, int most)
+{
+  const double w = std::max(1, upright.width);
+  const double h = std::max(1, upright.height);
+  const double s = std::min(1.0, std::max(1, most) / std::max(w, h));
+  const int pw = std::max(64, static_cast<int>(w * s) / 64 * 64);
+  const int ph = std::max(
+      2, static_cast<int>(std::lround(pw * h / w / 2)) * 2);
+  return {pw, ph};
+}
+
 Result<PixelSize>
 sampled_size(const fs::path& src, PixelSize most, int align)
 {

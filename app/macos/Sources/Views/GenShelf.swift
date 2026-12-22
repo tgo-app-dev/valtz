@@ -733,6 +733,12 @@ struct GenTile: View {
             image = await AudioWaveform.image(url, width: 384, height: 384)
             return
         }
+        // A 3-D asset: drawn by the app's renderer (the core draws none).
+        if model.isSceneAsset(asset) {
+            image = SceneThumbnails.shared.image(for: asset, model: model,
+                                                 pixels: 384)
+            return
+        }
         // A plan's look: its first take's, once one is made.
         let id = isPlan ? asset.plan?.take ?? "" : asset.id
         guard !id.isEmpty else {

@@ -31,6 +31,7 @@ struct PlanBlockEditor: View {
         switch track {
         case "actions": return d.actions
         case "lighting": return d.lighting
+        case "subtitles": return d.subtitles
         default: return d.camera
         }
     }
@@ -68,6 +69,13 @@ struct PlanBlockEditor: View {
                     String(localized: "A new lighting before this one, what follows moved later (a click: a second long)"),
                     String(localized: "Delete this lighting"),
                     String(localized: "Setup, source, direction, quality, effects"))
+        case "subtitles":
+            return ({ String(localized: "Subtitle \($0)") },
+                    String(localized: "The subtitle before"),
+                    String(localized: "The subtitle after"),
+                    String(localized: "A new subtitle before this one, what follows moved later (a click: a second long)"),
+                    String(localized: "Delete this subtitle"),
+                    String(localized: "The words shown at the foot of the picture (no model reads them)"))
         default:
             return ({ String(localized: "Camera \($0)") },
                     String(localized: "The camera move before"),
@@ -1255,6 +1263,15 @@ struct PlanBlockText: NSViewRepresentable {
         }
     }
 
+    private func subjectTint(_ name: String) -> NSColor {
+        let track = planner.doc?.subjects.first {
+            planner.subjectName($0) == name
+        }
+        return PlannerTimelineView.color(
+            .subject(track?.id ?? ""),
+            environment: track?.kind == "environment")
+    }
+
     private func thumbFor(_ name: String) -> CGImage? {
         guard mentions == .references, let d = planner.doc,
               let i = d.refs.indices.first(where: { d.refLabel($0) == name })
@@ -1264,12 +1281,14 @@ struct PlanBlockText: NSViewRepresentable {
 
     /// "@[Name]" drawn as its chip.
     func chip(_ name: String) -> NSAttributedString {
-        // A subject a label alone; a reference its thumbnail beside.
+        // A subject a label alone, in its track's block colour on the
+        // timeline (muted: an environment's, a subject's); a reference its
+        // thumbnail beside.
         let image = PromptTextView.refTagChip(
             kind: "img", index: 0, bound: mentions == .references,
             thumb: thumbFor(name),
             label: name,
-            tint: mentions == .subjects ? .systemPurple : nil)
+            tint: mentions == .subjects ? subjectTint(name) : nil)
         let piece = NSMutableAttributedString(
             attachment: PlanNameAttachment(name: "@[\(name)]",
                                            image: image))

@@ -57,7 +57,9 @@ struct PromptTabRail: View {
                                 number: i + 1, title: titles[i],
                                 length: lengths[i],
                                 open: i == model.activePromptTab,
-                                closable: n > 1
+                                // The last one too: its (x) shrinks the
+                                // editor, its words kept in the box.
+                                closable: n > 1 || model.promptImmersive
                                     || !model.promptTabTitleIsEmpty(i),
                                 lookOnly: model.tabDoNotApply(i),
                                 locked: tab.readOnly,
@@ -685,6 +687,13 @@ extension AppModel {
     /// Closing never changes the prompt box.
     func requestClosePromptTab(_ i: Int) {
         guard promptTabs.indices.contains(i) else { return }
+        // The last tab in the full editor: closed as Shrink Editor -- the
+        // box keeps its words (emptied and opened again, it left a new
+        // prompt with no (x) of its own).
+        if promptTabs.count == 1 && promptImmersive {
+            withAnimation(Self.motion) { exitImmersivePrompt() }
+            return
+        }
         // A plan is an asset already.
         if promptTabs[i].plan != nil {
             withAnimation(Self.motion) { closePromptTab(i) }

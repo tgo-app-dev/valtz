@@ -45,6 +45,16 @@ inline constexpr std::size_t kExifAllItems = 64;
 inline constexpr std::size_t kExifAllChars = 512;
 Json exif_all(const std::filesystem::path&);
 
+// The focal length in PIXELS of a picture of `view` size (upright) drawn
+// from the file `exif` was read from (exif_all's), from what its camera
+// recorded: FocalLenIn35mmFilm over the frame's diagonal (as Depth Pro's
+// fpx_from_f35, the reference vpipe follows), else FocalLength x
+// FocalPlaneXResolution over the file's own pixels. 0 when it recorded
+// neither, or one giving a field of view across under 10 or past 150
+// degrees (a value no lens took). A photo's own lens, for a model that
+// would otherwise guess it (DESIGN §6c).
+double focal_px_of(const Json& exif, PixelSize view);
+
 // `src`'s EXIF as a raw TIFF block (what JPEG's APP1 "Exif" segment and
 // PNG's eXIf chunk hold) for a picture made from it: `size` pixels and
 // upright -- Orientation is 1, because the pixels were turned as they

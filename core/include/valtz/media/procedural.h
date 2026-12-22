@@ -71,6 +71,11 @@ struct ProgramRender {
   // asked).
   int                   sample_rate = 48000;
   std::filesystem::path sound;
+  // A 3-D SCENE taken, not pictures (media/program-scene.h): its three.js
+  // intercepted, the scene walked at each frame; `out` a folder the
+  // capture is written into (read_program_scene reads it). `frames` 0:
+  // one pose; more: its motion over them.
+  bool                  scene = false;
 };
 
 // A clip's frame as the stage previews it: small (480 at most on its
@@ -105,6 +110,9 @@ struct ProgramRun {
   // Its soundtrack's WAV (ProgramRender::sound), when it made one --
   // silent, none.
   std::filesystem::path   sound;
+  // A scene's LOOKS: its first, middle and last frame as three.js drew
+  // them (PNGs in its capture folder), for whoever wrote it to see.
+  std::vector<std::filesystem::path> looks;
 };
 
 // The program drawn and written to `r.out`. `progress` (frames done, of)

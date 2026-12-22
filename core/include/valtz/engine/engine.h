@@ -114,6 +114,18 @@ inline constexpr std::string_view kOpUpscaleRelay = "upscale-relayvsr";
 // DESIGN §4f): an upscale-image whose model is it, on a vpipe with its
 // stage (kandinsky-image-sr, §15 0zzzzu): supports() says.
 inline constexpr std::string_view kOpUpscaleKandinsky = "upscale-kandinsky";
+// ...a SCENE's 3-D Gaussians (catalog gaussians `scene`: Depth Anything 3,
+// DESIGN §6c): a make-gaussians whose model is it, on a vpipe with its
+// config stage (depth-anything-3-model-config, vpipe 8d2d6453).
+inline constexpr std::string_view kOpSceneGaussians = "scene-gaussians";
+// ...a MOVING scene's 4-D Gaussians (catalog gaussians `moving`: NoPo4D,
+// DESIGN §6c): on a vpipe with its config stage (nopo4d-model-config,
+// vpipe 5312e37a).
+inline constexpr std::string_view kOpMovingGaussians = "moving-gaussians";
+// ONE PICTURE's depth by Depth Anything 3's single-picture models (Mono,
+// Metric: their DPT head and sky) and a given focal length as its camera:
+// vpipe's depth-anything3-picture/1.
+inline constexpr std::string_view kOpScenePicture = "scene-picture";
 // ...by an ESRGAN (the `upscale` block's `kind` "esrgan": 4x-UltraSharp),
 // on a vpipe with its stage (esrgan-upscale, §15 0zzzzzzzzzzzzzzzzzzzz).
 inline constexpr std::string_view kOpUpscaleEsrgan = "upscale-esrgan";
@@ -185,6 +197,12 @@ inline constexpr std::string_view kOpSeparateAudio = "separate-audio";
 // A text file telling them (param "name" the sound's); the Output
 // event's data {"beats": media::Beats}.
 inline constexpr std::string_view kOpTrackBeats = "track-beats";
+// A clip's SHOTS found (DESIGN §4ab): input "source" (a clip), read EVERY
+// frame, small, by the plugin's valtz-shot-detect -- where each shot
+// begins (a cut, a dissolve, a fade) and how the camera moves in it, no
+// model. A text file telling them (param "name" the clip's); the Output
+// event's data {"shots": media::Shots}. Its progress phase "shots".
+inline constexpr std::string_view kOpDetectShots = "detect-shots";
 // A RefMod MADE (DESIGN §4s): inputs "picture", "clip", "sound" -- the
 // row's, in order -- each fitted as params "sources" says and encoded by
 // MiniMax H3's video or audio VAE (ModelRef::dir, a partition's folder),
@@ -213,6 +231,25 @@ inline constexpr std::string_view kOpInterpolateVideo = "interpolate-video";
 inline constexpr std::string_view kOpEstimateDepth = "estimate-depth";
 inline constexpr std::string_view kOpEstimatePose = "estimate-pose";
 inline constexpr std::string_view kOpExtractEdges = "extract-edges";
+// A 2-D CLAY MODEL of a picture or a clip (DESIGN §4e Guides): grey
+// matte clay under one light, by the plugin's valtz-clay -- PEOPLE from a
+// normal model's normals (the job's model: Sapiens 2's, vpipe's
+// normal-estimate) where Vision finds a person, the REST from a depth
+// model's depth (params "depth_dir", its folder: Depth Pro 2's) -- params
+// "subject" people | scene | both, "light" left | right | top | front,
+// "short_side". The job's model is the depth model's for "scene".
+inline constexpr std::string_view kOpExtractClay = "extract-clay";
+// TO 3D (DESIGN §6c): one picture (role "source") made an OBJECT -- its
+// subject cut out first (media::cut_out_subject: Vision's subject mask;
+// a picture already transparent taken as it is) -- a textured MESH by
+// vpipe's generate-mesh (TRELLIS.2: params "pipeline" 512 | 1024_cascade,
+// "texture" uv | vertex | none, "faces", "texture_size", "steps", "seed",
+// "ss_decoder_dir" and "image_encoder_dir" its two companions' folders)
+// written as a .glb by save-mesh, or a cloud of GAUSSIANS by
+// generate-gaussians (TripoSplat: "steps", "guidance_scale", "gaussians",
+// "seed") written as a 3DGS .ply by save-gaussians.
+inline constexpr std::string_view kOpMakeMesh = "make-mesh";
+inline constexpr std::string_view kOpMakeGaussians = "make-gaussians";
 inline constexpr std::string_view kOpFetchModel = "fetch-model";
 // One input (role "source") written again in another format: a still as
 // a 16-bit PNG / TIFF, OpenEXR, or 8-bit; a movie as ProRes 4444 (with
@@ -223,6 +260,12 @@ inline constexpr std::string_view kOpFetchModel = "fetch-model";
 // input, role "file"). Param `format`: one of export_formats(). The
 // output is the file, in `output_dir`.
 inline constexpr std::string_view kOpExportMedia = "export-media";
+// One input (role "source") -- a file AVFoundation cannot open, a
+// Matroska (.mkv, .webm) or an AVI -- its video and audio streams copied,
+// packets unchanged, into a QuickTime file in `output_dir` (vpipe's
+// media-remux, FFmpeg's `-c copy`): what the import then probes. Whether
+// they decode is AVFoundation's to say. Runs in the export lane.
+inline constexpr std::string_view kOpRemuxMedia = "remux-media";
 
 // A format export-media writes: the name a request uses, the file's
 // extension, whether it is for movies or for sounds (else stills), and
@@ -542,6 +585,19 @@ public:
   // a SECOND PASS of the clip (vpipe's minimax-h3-second-pass/1): its
   // sound denoised again, its keyframes, pins and references kept.
   virtual bool second_passes() const { return false; }
+  // ...under a method whose step grid is its own (Pika H3 Flex, AnyFlow
+  // 2.0, HyperFlow H3 Flash): the second pass its grid's last steps
+  // (vpipe's minimax-h3-second-pass-grid/1). HyperFlow's always did.
+  virtual bool second_pass_grids() const { return false; }
+  // MiniMax H3's generate-video takes Spark-Attn, Sol's alternative
+  // (vpipe's minimax-h3-spark-attn/1). An older vpipe takes its keys as
+  // no error and runs dense: it is offered only where this says so.
+  virtual bool spark_attention() const { return false; }
+  // MiniMax H3's model config takes a VIDEO TOKEN ATTENTION MAP -- which
+  // generated frames attend which (vpipe's minimax-h3-video-attention/1).
+  // An older vpipe ignores the keys and attends densely: a map is asked
+  // for only where this says so.
+  virtual bool video_attention() const { return false; }
   // FAR MEMORY MEASURED (valtzctl far-bench; DESIGN §11e): valtz-far
   // opened with `params` -- the lender's links, as a chat's far_memory
   // names them -- `sizes` written, then read back `rounds` times by

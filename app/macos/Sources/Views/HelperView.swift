@@ -72,6 +72,9 @@ struct HelperView: View {
                 if let m = list.micro {
                     microSection(m)
                 }
+                if let pw = list.planWriting {
+                    planWritingSection(pw)
+                }
                 AgentSettingsSection(model: model)
                 contextSection(list)
             } else {
@@ -143,6 +146,184 @@ struct HelperView: View {
                  : "A small model for short tasks, kept loaded as the helper is. A new prompt is named a moment after Start, in the background, and what is made from it takes that name. A clip from references past 768P waits a few seconds for its 2K pass's words. It enhances faster than the helper, and less carefully.")
                 .foregroundStyle(.secondary)
         }
+    }
+
+    /// PLAN WRITING (Write Plan from Video, DESIGN §4ab): what it reads of
+    /// a clip, a part a row -- each on or off by its switch, said ready or
+    /// not, what it needs that is not here offered for download.
+    @ViewBuilder
+    private func planWritingSection(_ pw: HelperList.PlanWriting)
+        -> some View {
+        Section {
+            Picker("Written In", selection: Binding(
+                get: { pw.language ?? "en" },
+                set: { model.setPlanWriting("language", $0) })) {
+                Text("English").tag("en")
+                Text("Simplified Chinese").tag("zh")
+            }
+            .help("The language of the plan's subjects and places, actions, camera and lighting. What is said in the clip -- its dialogue, subtitles, words on screen -- stays as said.")
+            .settingsMark(String(localized: "Written In"),
+                          String(localized: "Simplified Chinese"))
+            ForEach(pw.features) { f in
+                VStack(alignment: .leading, spacing: 4) {
+                    if f.switchable {
+                        Toggle(isOn: Binding(
+                            get: { f.on },
+                            set: { model.setPlanWriting(f.id, $0) })) {
+                            planFeatureLabel(f)
+                        }
+                        .toggleStyle(.switch)
+                    } else {
+                        LabeledContent {
+                            Text("Always on").foregroundStyle(.secondary)
+                        } label: {
+                            planFeatureLabel(f)
+                        }
+                    }
+                    ForEach(f.models.filter { $0.state != "installed" }) { m in
+                        HStack {
+                            Text(m.need == "optional"
+                                 ? String(localized: "Optional: \(m.name)")
+                                 : m.need == "names"
+                                     ? String(localized: "To name them: \(m.name)")
+                                     : String(localized: "Needs \(m.name)"))
+                                .font(.callout)
+                                .foregroundStyle(m.need == "needs"
+                                                 ? .orange : .secondary)
+                            Spacer()
+                            if model.jobs.values.contains(where: {
+                                $0.purpose == "download" && $0.model == m.id
+                                    && ($0.state == "queued"
+                                        || $0.state == "running") }) {
+                                Text("Downloading…")
+                                    .font(.callout)
+                                    .foregroundStyle(.secondary)
+                            } else {
+                                Button("Download") {
+                                    model.download(model: m.id)
+                                }
+                                .controlSize(.small)
+                            }
+                        }
+                        .padding(.leading, 12)
+                    }
+                }
+                .settingsMark(planFeatureTitle(f.id))
+                if f.id == "summary" {
+                    planWatching(pw)
+                }
+            }
+        } header: {
+            Text("Plan Writing")
+                .settingsMark(String(localized: "Plan Writing"),
+                              String(localized: "Write Plan from Video"))
+        } footer: {
+            Text("Write Plan from Video lays a multi-shot plan on a clip's shots, then adds what each part below reads of it. A part turned off, or not ready here, is left out of the plan, and the plan says so.")
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    /// How often and how large the shots are watched for their words --
+    /// the plan's own (Write Plan reads every shot, however short), the
+    /// size by default the Video Summary's.
+    @ViewBuilder
+    private func planWatching(_ pw: HelperList.PlanWriting) -> some View {
+        Group {
+            Picker("Frames", selection: Binding(
+                // A frame in so many of the clip's own: tagged negative.
+                get: { (pw.everyFrames ?? 0) > 0
+                           ? -Double(pw.everyFrames ?? 0)
+                           : Self.everyChoice(pw.every ?? 0) },
+                set: { v in
+                    if v < 0 {
+                        model.setPlanWriting("every_frames", Int(-v))
+                    } else {
+                        model.setPlanWriting("every", v)
+                    }
+                })) {
+                Text("Auto (two of the shortest shot)").tag(0.0)
+                Divider()
+                Text("Every 2 frames").tag(-2.0)
+                Text("Every 4 frames").tag(-4.0)
+                Text("Every 8 frames").tag(-8.0)
+                Divider()
+                Text("8 a second").tag(0.125)
+                Text("4 a second").tag(0.25)
+                Text("2 a second").tag(0.5)
+                Text("One a second").tag(1.0)
+                Text("One every 2 seconds").tag(2.0)
+                Text("One every 3 seconds").tag(3.0)
+                Text("One every 5 seconds").tag(5.0)
+                Text("One every 10 seconds").tag(10.0)
+            }
+            Picker("Frame Size", selection: Binding(
+                get: { pw.size ?? "" },
+                set: { model.setPlanWriting("size", $0) })) {
+                Text("As Video Summary (\(Self.sizeName(pw.videoSize ?? "standard")))").tag("")
+                Divider()
+                Text("Standard (576 × 320)").tag("standard")
+                Text("High (864 × 480)").tag("high")
+                Text("Highest (1152 × 640)").tag("highest")
+            }
+        }
+        .padding(.leading, 12)
+        .settingsMark(String(localized: "Frames"),
+                      String(localized: "Frame Size"))
+    }
+
+    private static func sizeName(_ s: String) -> String {
+        switch s {
+        case "high": String(localized: "High")
+        case "highest": String(localized: "Highest")
+        default: String(localized: "Standard")
+        }
+    }
+
+    private func planFeatureLabel(_ f: HelperList.PlanWriting.Feature)
+        -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(planFeatureTitle(f.id))
+            Text(planFeatureStatus(f))
+                .font(.caption)
+                .foregroundStyle(f.ready ? Color.secondary : Color.orange)
+        }
+    }
+
+    private func planFeatureTitle(_ id: String) -> String {
+        switch id {
+        case "shots": String(localized: "Shots and camera")
+        case "people": String(localized: "Subjects and their pictures")
+        case "summary": String(localized: "What each shot shows")
+        case "transcript": String(localized: "Dialogue and sounds")
+        case "separate": String(localized: "Take the music out first")
+        case "tempo": String(localized: "Music tempo")
+        case "subtitles": String(localized: "Subtitles")
+        default: String(localized: "Words on screen")
+        }
+    }
+
+    /// What it does, and by what; or what it lacks.
+    private func planFeatureStatus(_ f: HelperList.PlanWriting.Feature)
+        -> String {
+        let what: String = switch f.id {
+        case "shots": String(localized: "Cuts, dissolves, fades and the camera's moves, by this Mac")
+        case "people": String(localized: "Each person found, followed and told apart across the clip, their clearest face their picture")
+        case "summary": String(localized: "Each shot described to be filmed again, and its light")
+        case "transcript": String(localized: "What is said and heard, where")
+        case "separate": String(localized: "The voice taken out of the music before the speech is heard, so a line over a score is heard right; the sounds still heard in the whole")
+        case "tempo": String(localized: "The music's beats, by this Mac")
+        case "subtitles": String(localized: "The subtitles over the picture, where each shows, read by this Mac")
+        default: String(localized: "Signs and titles in the picture, read by this Mac")
+        }
+        guard f.ready else {
+            return what + " · " + String(localized: "not ready here")
+        }
+        if f.id == "people",
+           let namer = f.models.first(where: { $0.need == "names" }),
+           namer.state == "installed" {
+            return what + " · " + String(localized: "named by \(namer.name)")
+        }
+        return f.by.isEmpty ? what : what + " · " + f.by
     }
 
     /// "Automatic (LFM3-VL 2B)" while one is at work.

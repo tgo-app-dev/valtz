@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
+import os
 
 /// The title bar, after Preview's: ☰, then the name of what is open
 /// (the window title), then -- docked right -- groups of controls, each
@@ -85,7 +86,7 @@ struct TitleBarContent: ToolbarContent {
             // wide for it into its own ">>" and never brings it back as it
             // narrows -- a new item, laid out fresh, does.
             let gen = model.genMode ? ".gen" : ""
-            ToolbarItem(id: "valtz.controls.\(model.screen.rawValue)\(gen).\(model.titleBarFit.count)",
+            ToolbarItem(id: "valtz.controls.\(model.screen.rawValue)\(gen).\(model.titleFitShown.count)",
                         placement: .primaryAction) {
                 TitleBarControls(model: model, scheme: scheme)
                     .disabled(model.windowGivenOver)
@@ -161,6 +162,16 @@ struct WindowTitleField: View {
                             .foregroundStyle(.secondary)
                             .help("Locked")
                     }
+                    // Saved by itself (the panel's Auto Save): shown
+                    // while the panel is not.
+                    if model.document.autosave != "off",
+                       !model.titlePanelOpen {
+                        Image(systemName: "clock.arrow.circlepath")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                            .help(model.autoSaveSummary)
+                            .accessibilityLabel(Text(model.autoSaveSummary))
+                    }
                     // Changes not saved yet (DESIGN §5b).
                     if model.document.dirty && !model.isAnonymous {
                         Text("Edited")
@@ -195,9 +206,11 @@ struct WindowTitleField: View {
         // long name shortened, not the zoom folded.
         .frame(maxWidth: max(120, model.titleBarWidth - 136 - 300),
                alignment: .leading)
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: {
-            if abs($0 - model.titleFieldWidth) > 0.5 {
-                model.titleFieldWidth = $0
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { w in
+            model.measureTitle {
+                if abs(w - model.titleFieldWidth) > 0.5 {
+                    model.titleFieldWidth = w
+                }
             }
         }
     }
@@ -295,8 +308,7 @@ struct TitleBarControls: View {
     typealias Fold = TitleBarFold
 
     var body: some View {
-        let fit = model.titleBarFit
-        controls(Set(fit))
+        controls(Set(model.titleBarShown))
             // (where a double-click is the controls', not the title bar's)
             .background(TitleBarHitProbe())
     }
@@ -310,9 +322,12 @@ struct TitleBarControls: View {
                     group(f)
                         .onGeometryChange(for: CGFloat.self) {
                             $0.size.width
-                        } action: {
-                            if abs((model.titleGroupWidths[f] ?? 0) - $0) > 0.5 {
-                                model.titleGroupWidths[f] = $0
+                        } action: { w in
+                            model.measureTitle {
+                                if abs((model.titleGroupWidths[f] ?? 0) - w)
+                                    > 0.5 {
+                                    model.titleGroupWidths[f] = w
+                                }
                             }
                         }
                 }
@@ -433,8 +448,11 @@ struct TitleBarControls: View {
                     ? "Done: the marked-up copy goes to the Scratch Tray"
                     : model.genMarkupOnClip
                     ? "A clip is marked up in Edit, on a timeline"
+                    : model.sceneOnStage
+                    ? "Edit the 3-D scene: select, insert, move, rotate, scale"
                     : "Mark up a copy of the picture on the stage",
-                on: model.genMarkupCopy != nil) {
+                on: model.genMarkupCopy != nil
+                    || (model.sceneOnStage && model.markupOpen)) {
                 model.toggleGenMarkup()
             }
             .disabled(!model.genMarkupOffered)
@@ -527,11 +545,71 @@ extension AppModel {
     /// then holding them. The room: the window, less the ☰ and its
     /// buttons (136), the name, the spacer item (8), the bar's margin (4)
     /// and a little to spare.
-    var titleBarFit: [TitleBarFold] {
+    var titleBarFit: [TitleBarFold] { titleBarFit(over: []) }
+
+    /// What the title bar shows: as settled, else -- its groups changed
+    /// since (another screen, view only) -- worked out now, and settled
+    /// after this pass.
+    var titleBarShown: [TitleBarFold] {
+        let groups = titleBarGroups
+        if titleFitFor == groups { return titleFitShown }
+        DispatchQueue.main.async { [weak self] in self?.settleTitleBar() }
+        return titleBarFit
+    }
+
+    /// A measurement from the title bar's layout, taken after it: written
+    /// in the pass, it asked for another (AppKit's layout-loop guard).
+    func measureTitle(_ write: @escaping () -> Void) {
+        titleMeasures.append(write)
+        guard !titleSettleAsked else { return }
+        titleSettleAsked = true
+        DispatchQueue.main.async { [weak self] in self?.settleTitleBar() }
+    }
+
+    /// The measurements taken, then the fold worked out again. A fold
+    /// that has changed four times in a second and a half is HELD two
+    /// seconds -- whatever feeds it, it cannot spin the layout -- and the
+    /// hold logged (category "title-bar").
+    func settleTitleBar() {
+        titleSettleAsked = false
+        let writes = titleMeasures
+        titleMeasures = []
+        for w in writes { w() }
+        let groups = titleBarGroups
+        let now = Date()
+        if titleFitFor == groups && now < titleFitHeldUntil {
+            DispatchQueue.main.asyncAfter(
+                deadline: .now() + titleFitHeldUntil.timeIntervalSince(now)
+            ) { [weak self] in self?.settleTitleBar() }
+            return
+        }
+        let fit = titleBarFit(over: titleFitFor == groups ? titleFitShown
+                                                           : [])
+        titleFitFor = groups
+        guard fit != titleFitShown else { return }
+        titleFitShown = fit
+        titleFitChanges = titleFitChanges.filter {
+            now.timeIntervalSince($0) < 1.5
+        } + [now]
+        if titleFitChanges.count >= 4 {
+            titleFitHeldUntil = now.addingTimeInterval(2)
+            titleFitChanges = []
+            Logger(subsystem: "com.tgous.valtz", category: "title-bar")
+                .notice("fold held: it changed 4 times in 1.5 s (width \(Int(self.titleBarWidth)), name \(Int(self.titleFieldWidth)))")
+        }
+    }
+
+    /// The fold for the room there is. `shown`, the fold on screen: a
+    /// group it left out comes back only with 8 points to spare, so a
+    /// width at the edge does not bring it in and out.
+    func titleBarFit(over shown: [TitleBarFold]) -> [TitleBarFold] {
         let all = titleBarGroups
         let spacing: CGFloat = 10
         let more: CGFloat = 36
-        let room = titleBarWidth - 136 - titleFieldWidth - 26
+        let base = titleBarWidth - 136 - titleFieldWidth - 26
+        func room(_ gs: [TitleBarFold]) -> CGFloat {
+            shown.isEmpty || gs.count <= shown.count ? base : base - 8
+        }
         let est: [TitleBarFold: CGFloat] = [
             .zoom: 130, .startOver: 36, .compare: 36, .light: 36,
             .markup: 36, .inspector: 66, .search: 260, .add: 36,
@@ -541,13 +619,13 @@ extension AppModel {
             gs.reduce(0) { $0 + (titleGroupWidths[$1] ?? est[$1] ?? 36) }
                 + spacing * CGFloat(max(0, gs.count - 1))
         }
-        if width(all) <= room { return all }
+        if width(all) <= room(all) { return all }
         var keep = all
         for f in [TitleBarFold.search, .inspector, .export, .markup, .light,
                   .arrange, .add, .clearStage, .compare, .startOver]
             where keep.contains(f) {
             keep.removeAll { $0 == f }
-            if width(keep) + spacing + more <= room { break }
+            if width(keep) + spacing + more <= room(keep) { break }
         }
         return keep
     }
@@ -1204,6 +1282,11 @@ struct ShareButton: View {
     /// from a SwiftUI action, a modal panel held the main queue -- and
     /// with it every main-actor task -- until it closed.
     static func save(_ model: AppModel) {
+        // A 3-D composition: GLB or PLY (DESIGN §6c).
+        if model.sceneOnStage {
+            model.exportScene()
+            return
+        }
         guard model.canExportStage else { return }
         let panel = NSSavePanel()
         let kind = model.currentAsset?.kind ?? "image"

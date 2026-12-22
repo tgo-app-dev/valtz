@@ -29,6 +29,8 @@ extension AppModel {
         /// Its file locked (the Finder's Locked): every change refused --
         /// the alert asks to unlock it or duplicate it (ProjectFile.swift).
         var locked = false
+        /// Saved by itself: "off", "generation", "5m", "1m".
+        var autosave = "off"
     }
 
     /// A file the project uses that is missing (the core's
@@ -111,7 +113,8 @@ extension AppModel {
                              path: $0["path"] as? String ?? "",
                              how: $0["how"] as? String ?? "")
             },
-            locked: p["locked"] as? Bool ?? false)
+            locked: p["locked"] as? Bool ?? false,
+            autosave: p["autosave"] as? String ?? "off")
         let took = next.agent && !document.agent
         // Its files missing from the first: what would change it put away,
         // and said once (the open's notice).

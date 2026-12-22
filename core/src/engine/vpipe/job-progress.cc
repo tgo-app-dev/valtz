@@ -404,7 +404,8 @@ JobProgress::read(const Json& doc, double now)
       }
       // An export's writer: the export's alone, never a generation's.
       const bool exporting =
-          desc == kExportReport || (_export && _alone && desc == "save video");
+          desc == kExportReport || desc.starts_with(kRemuxReportPrefix) ||
+          (_export && _alone && desc == "save video");
       if (!_download && exporting != _export) {
         continue;
       }

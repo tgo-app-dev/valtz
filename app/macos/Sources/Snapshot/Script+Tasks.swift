@@ -386,6 +386,13 @@ extension AppDelegate {
                     // tools -- Super Resolution's popover opened.
                     case "grab": m.genGrabFrame()
                     case "interp": m.genInterpolate()
+                    // "gen:writeplan": its Write Plan (DESIGN §4ab) --
+                    // asked; ASSETS' "planvideo:" waits for one.
+                    case "writeplan":
+                        let offered = m.genToolAsset?.kind == "video"
+                        m.genWritePlan()
+                        FileHandle.standardError.write(Data(
+                            "snapshot: gen-writeplan offered=\(offered) asked=\(!m.videoPlanRuns.isEmpty) clip=\(m.genToolAsset?.name.replacingOccurrences(of: " ", with: "_") ?? "-")\n".utf8))
                     // "gen:continue:through|cleaned|latent:<s>|ref:
                     // <s>": Continue's menu item; "gen:continuemenu"
                     // its items printed (`snapshot: gen-continue`).
@@ -595,6 +602,54 @@ extension AppDelegate {
                             try? await Task.sleep(for: .milliseconds(450))
                         }
                     case "play": m.genPlayback.toggle()
+                    // "gen:hear:<n|none>": the n-th clip or sound on the
+                    // stage heard (the mute popover's numbers), or none.
+                    case "hear":
+                        let pb = m.genPlayback
+                        let sounding = m.genStageAssets.filter {
+                            pb.players[$0.id] != nil
+                        }
+                        let n = parts.count > 1 ? Int(parts[1]) ?? 0 : 0
+                        pb.heard = n >= 1 && n <= sounding.count
+                            ? sounding[n - 1].id : nil
+                    // "gen:soundmenu[:<file.png>|close]": the mute
+                    // button's popover opened (or shut), its content
+                    // drawn to the file by ImageRenderer -- a popover is
+                    // a window of its own.
+                    case "soundmenu":
+                        let arg2 = parts.count > 1
+                            ? parts[1...].joined(separator: ":") : ""
+                        m.genPlayback.soundMenuOpen = arg2 != "close"
+                        if !arg2.isEmpty, arg2 != "close" {
+                            try? await Task.sleep(for: .milliseconds(300))
+                            let r = ImageRenderer(content: GenSoundChooser(
+                                model: m, playback: m.genPlayback)
+                                .background(Color(
+                                    nsColor: .windowBackgroundColor)))
+                            r.scale = 2
+                            if let img = r.nsImage,
+                               let tiff = img.tiffRepresentation,
+                               let rep = NSBitmapImageRep(data: tiff),
+                               let png = rep.representation(
+                                   using: .png, properties: [:]) {
+                                try? png.write(to: URL(
+                                    fileURLWithPath: arg2))
+                            }
+                        }
+                    // "gen:popovers": the popover windows on screen and
+                    // the sound menu's flag, sampled six times 0.4 s apart
+                    // (a menu that closed itself, or two of them).
+                    case "popovers":
+                        var seen: [String] = []
+                        for _ in 0..<6 {
+                            let n = NSApp.windows.filter {
+                                $0.isVisible && String(describing:
+                                    type(of: $0)).contains("Popover")
+                            }.count
+                            seen.append("\(n)/\(m.genPlayback.soundMenuOpen ? "open" : "shut")")
+                            try? await Task.sleep(for: .milliseconds(400))
+                        }
+                        print("snapshot: gen-popovers \(seen.joined(separator: " "))")
                     case "clearstage": m.clearGenStage()
                     // "gen:pick:<n>[:cmd|shift|double]": a click on
                     // the front panel's n-th tile, as with that key.
@@ -667,7 +722,7 @@ extension AppDelegate {
                     }
                     try? await Task.sleep(for: .milliseconds(400))
                     FileHandle.standardError.write(Data(
-                        "snapshot: gen \(arg) tray=\(m.trayItems.map { "\($0.kind.prefix(1))\($0.isScratch ? "" : "+")" }.joined(separator: ",")) library=\(m.libraryItems.count) stage=\(m.genStage.count)/\(m.genStageAssets.count) picked=\(m.genSelection.count) running=\(m.runningBatchAssets.count) shelf=\(m.genShelf.rawValue) compare=\(m.genCompare) markup=\(m.genMarkupCopy != nil) playing=\(m.genPlayback.playing) clipsMuted=\(m.genPlayback.clipsMuted) at=\(String(format: "%.2f", m.genPlayback.time))/\(String(format: "%.2f", m.genPlayback.duration)) zoom=\(m.genZoomable ? (m.genZoom.map { String(format: "%.2f", $0) } ?? "fit") + "@" + String(format: "%.2f", m.genFitZoom) + "+" + String(format: "%.0f,%.0f", m.genPan.width, m.genPan.height) : "-") batch=\(m.batchCount)/\(m.batchSeeds)/\(m.batchMode) previews=\(m.batchPreviews.count) clips=\(m.taskClips.values.map { "\($0.frames.count)f@\($0.step)" }.joined(separator: ",")) prompts=\(m.trayPrompts.map { "\($0.original != nil ? "e" : "p")\($0.made)" }.joined(separator: ",")) box=\(m.prompt.prefix(40).replacingOccurrences(of: " ", with: "_")) tasks=\(m.tasks.map { "\($0.badge):\($0.state)" }.joined(separator: ",")) notice=\((m.banner ?? "").prefix(60).replacingOccurrences(of: " ", with: "_")) stopped=\(m.batchStopped.count) offersCompare=\(m.genOffersCompare) tools=\(m.genToolAsset != nil) trim=\(m.genTrimShown.map { t in "\(t.markIn.map(String.init) ?? "-")-\(t.markOut.map(String.init) ?? "-")/\(t.length)@\(t.rate.num)/\(t.rate.den):\(m.genTrimAudioRate)" } ?? "-") crop=\(m.genCropShown.map { c in let o = c.output; return "\(Int(c.rect.minX)),\(Int(c.rect.minY)),\(Int(c.rect.width))x\(Int(c.rect.height)):\(c.ratio.rawValue):\(c.shownOrientation.rawValue):\(Int(o.width))x\(Int(o.height))" } ?? "-") stageKinds=\(m.genStageAssets.map { $0.isComposition ? "T" : String($0.kind.prefix(1)) }.joined()) played=\(m.genPlayback.players.count) row=\(m.promptAttachments.map { "\($0.kind.prefix(1))\($0.continues ? ">" : "")\($0.through ? "T" : $0.fromLatents ? "L" : "")" }.joined(separator: ",")) model=\(m.modelChoice) making=\(m.genStageAssets.filter { !$0.isMade }.map { m.genStagePlaceholderSource[$0.id] != nil ? "tool" : "gen" }.joined(separator: ",")) mode=\(m.genMode) targets=\(m.modalities.map(\.rawValue).joined(separator: ","))\n".utf8))
+                        "snapshot: gen \(arg) tray=\(m.trayItems.map { "\($0.kind.prefix(1))\($0.isScratch ? "" : "+")" }.joined(separator: ",")) library=\(m.libraryItems.count) stage=\(m.genStage.count)/\(m.genStageAssets.count) picked=\(m.genSelection.count) running=\(m.runningBatchAssets.count) shelf=\(m.genShelf.rawValue) compare=\(m.genCompare) markup=\(m.genMarkupCopy != nil) playing=\(m.genPlayback.playing) clipsMuted=\(m.genPlayback.clipsMuted) heard=\(m.genPlayback.heard.map { h in m.genStageAssets.filter { m.genPlayback.players[$0.id] != nil }.firstIndex { $0.id == h }.map { String($0 + 1) } ?? "?" } ?? "-") silent=\(m.genPlayback.silent) muted=\(m.genStageAssets.compactMap { a in m.genPlayback.players[a.id].map { $0.isMuted ? "m" : "S" } }.joined()) menu=\(m.genPlayback.soundMenuOpen) at=\(String(format: "%.2f", m.genPlayback.time))/\(String(format: "%.2f", m.genPlayback.duration)) zoom=\(m.genZoomable ? (m.genZoom.map { String(format: "%.2f", $0) } ?? "fit") + "@" + String(format: "%.2f", m.genFitZoom) + "+" + String(format: "%.0f,%.0f", m.genPan.width, m.genPan.height) : "-") batch=\(m.batchCount)/\(m.batchSeeds)/\(m.batchMode) previews=\(m.batchPreviews.count) clips=\(m.taskClips.values.map { "\($0.frames.count)f@\($0.step)" }.joined(separator: ",")) prompts=\(m.trayPrompts.map { "\($0.original != nil ? "e" : "p")\($0.made)" }.joined(separator: ",")) box=\(m.prompt.prefix(40).replacingOccurrences(of: " ", with: "_")) tasks=\(m.tasks.map { "\($0.badge):\($0.state)" }.joined(separator: ",")) notice=\((m.banner ?? "").prefix(60).replacingOccurrences(of: " ", with: "_")) stopped=\(m.batchStopped.count) offersCompare=\(m.genOffersCompare) tools=\(m.genToolAsset != nil) trim=\(m.genTrimShown.map { t in "\(t.markIn.map(String.init) ?? "-")-\(t.markOut.map(String.init) ?? "-")/\(t.length)@\(t.rate.num)/\(t.rate.den):\(m.genTrimAudioRate)" } ?? "-") crop=\(m.genCropShown.map { c in let o = c.output; return "\(Int(c.rect.minX)),\(Int(c.rect.minY)),\(Int(c.rect.width))x\(Int(c.rect.height)):\(c.ratio.rawValue):\(c.shownOrientation.rawValue):\(Int(o.width))x\(Int(o.height))" } ?? "-") stageKinds=\(m.genStageAssets.map { $0.isComposition ? "T" : String($0.kind.prefix(1)) }.joined()) played=\(m.genPlayback.players.count) row=\(m.promptAttachments.map { "\($0.kind.prefix(1))\($0.continues ? ">" : "")\($0.through ? "T" : $0.fromLatents ? "L" : "")" }.joined(separator: ",")) model=\(m.modelChoice) making=\(m.genStageAssets.filter { !$0.isMade }.map { m.genStagePlaceholderSource[$0.id] != nil ? "tool" : "gen" }.joined(separator: ",")) mode=\(m.genMode) targets=\(m.modalities.map(\.rawValue).joined(separator: ","))\n".utf8))
                 // "prompt:video|image|audio|agent": View › Video
                 // Prompt, ... (⌘1 to ⌘4: a background run's menu
                 // items take no key) -- the line's `target=`, `fr=`.
@@ -706,6 +761,14 @@ extension AppDelegate {
                     withAnimation(AppModel.motion) {
                         m.toggleImmersivePrompt()
                     }
+                // "reffocus:<n>": the row's n-th item clicked, as its
+                // thumbnail is -- the stage previews it (or lets it go).
+                case "reffocus":
+                    let n = Int(arg) ?? 0
+                    if n < m.promptAttachments.count {
+                        m.toggleReferenceFocus(m.promptAttachments[n].id)
+                    }
+                    print("snapshot: reffocus \(n) focused=\(m.focusedReference.map { _ in "on" } ?? "-") genMode=\(m.genMode) stageVisible=\(m.stageVisible) genStage=\(m.genStageShown)")
                 // "land:<asset id>|newest-video|newest-image": that
                 // asset landing as a result does, not watched -- a
                 // new layer of the active composition, then what
@@ -926,6 +989,11 @@ extension AppDelegate {
                 // Favor and a Custom number between steps:
                 // "favor:speed|balanced|quality|custom",
                 // "tune:steps=8" (Custom's panel's, as it settles).
+                // "titlebar": the title bar's fold now -- worked out and
+                // as settled (shown), the toolbar's items.
+                case "titlebar":
+                    FileHandle.standardError.write(Data(
+                        "snapshot: task-titlebar width=\(Int(m.titleBarWidth)) fit=\(m.titleBarFit.count) shown=\(m.titleFitShown.map { "\($0)" }.joined(separator: ",")) \(TitleBarZoom.items(m.editorWindow))\n".utf8))
                 case "favor":
                     if let p = Preference(rawValue: arg) {
                         m.choosePreference(p)
@@ -948,6 +1016,19 @@ extension AppDelegate {
                     if x.count > 1, let sec = Double(x[1]) {
                         m.proceduralSeconds = sec
                     }
+                // "planner:on|off": the Video card's model field on the
+                // Multi-shot Planner, or back to its model.
+                case "planner":
+                    withAnimation(AppModel.motion) {
+                        if arg == "on" {
+                            m.openPlannerSide()
+                        } else {
+                            m.plannerOn = false
+                        }
+                        m.syncPlannerSide()
+                    }
+                    FileHandle.standardError.write(Data(
+                        "snapshot: planner-pick planner=\(m.isPlanner)\n".utf8))
                 case "genmem":
                     let op = arg.split(separator: ":").map(String.init)
                     if op.count == 2, let k = Int(op[1]) {
@@ -967,7 +1048,7 @@ extension AppDelegate {
                             ? "-" : String($0)
                     }.joined()
                     FileHandle.standardError.write(Data(
-                        "snapshot: genmem \(arg) target=\(m.activeModality.rawValue) model=\(m.modelChoice.isEmpty ? "auto" : m.modelChoice) favor=\(m.preference.rawValue) base=\(m.customBase.rawValue) size=\(d.width)x\(d.height) frames=\(m.clipFrames) seed=\(m.seedText.isEmpty ? "random" : m.seedText) steps=\(steps) procedural=\(m.proceduralWidth)x\(m.proceduralHeight)@\(m.proceduralSeconds) slots=\(slots)\n".utf8))
+                        "snapshot: genmem \(arg) target=\(m.activeModality.rawValue) model=\(m.modelChoice.isEmpty ? "auto" : m.modelChoice) favor=\(m.preference.rawValue) base=\(m.customBase.rawValue) size=\(d.width)x\(d.height) frames=\(m.clipFrames) seed=\(m.seedText.isEmpty ? "random" : m.seedText) steps=\(steps) procedural=\(m.proceduralWidth)x\(m.proceduralHeight)@\(m.proceduralSeconds) planner=\(m.isPlanner) slots=\(slots)\n".utf8))
                 case "winsize":
                     let wh = arg.split(separator: "x").compactMap {
                         Double($0)

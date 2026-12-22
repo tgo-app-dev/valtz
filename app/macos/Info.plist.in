@@ -44,6 +44,36 @@
       <dict><key>public.filename-extension</key><array><string>valtz</string></array></dict>
     </dict>
   </array>
+  <!-- Matroska and WebM, which macOS declares no type for: imported here
+       as movies (an .mka as sound), so the file panels and drops take
+       them; the import copies their streams into a QuickTime file. -->
+  <key>UTImportedTypeDeclarations</key>
+  <array>
+    <dict>
+      <key>UTTypeIdentifier</key>  <string>org.matroska.mkv</string>
+      <key>UTTypeDescription</key> <string>Matroska Video</string>
+      <key>UTTypeConformsTo</key>  <array><string>public.movie</string></array>
+      <key>UTTypeTagSpecification</key>
+      <dict><key>public.filename-extension</key><array><string>mkv</string><string>mk3d</string></array>
+            <key>public.mime-type</key><array><string>video/x-matroska</string></array></dict>
+    </dict>
+    <dict>
+      <key>UTTypeIdentifier</key>  <string>org.matroska.mka</string>
+      <key>UTTypeDescription</key> <string>Matroska Audio</string>
+      <key>UTTypeConformsTo</key>  <array><string>public.audio</string></array>
+      <key>UTTypeTagSpecification</key>
+      <dict><key>public.filename-extension</key><array><string>mka</string></array>
+            <key>public.mime-type</key><array><string>audio/x-matroska</string></array></dict>
+    </dict>
+    <dict>
+      <key>UTTypeIdentifier</key>  <string>org.webmproject.webm</string>
+      <key>UTTypeDescription</key> <string>WebM Video</string>
+      <key>UTTypeConformsTo</key>  <array><string>public.movie</string></array>
+      <key>UTTypeTagSpecification</key>
+      <dict><key>public.filename-extension</key><array><string>webm</string></array>
+            <key>public.mime-type</key><array><string>video/webm</string></array></dict>
+    </dict>
+  </array>
   <key>CFBundleDocumentTypes</key>
   <array>
     <dict>

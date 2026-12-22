@@ -124,8 +124,14 @@ struct PlanSegment: Identifiable, Equatable {
     var held = false
     /// Its latents kept with its take, for the next to continue from.
     var keepLatents = true
+    /// Past 768P: drafted and regenerated where a refiner is here, or (off)
+    /// made in one pass.
+    var regenerate = true
     /// The person's name for it ("" its number).
     var name = ""
+    /// Its ATTENTION MAP (core assist/attention-map.h): made in one pass
+    /// as chunks continued one from another; nil dense.
+    var attention: PlanAttention?
     /// Which settings Make uses: "full" (its own) or "preview".
     var mode = "full"
     var previewModel = ""
@@ -183,6 +189,7 @@ struct PlanSegment: Identifiable, Equatable {
             && a.generationState == b.generationState
             && a.continuationState == b.continuationState
             && a.held == b.held && a.keepLatents == b.keepLatents
+            && a.regenerate == b.regenerate && a.attention == b.attention
             && a.name == b.name && a.mode == b.mode
             && a.previewConfig == b.previewConfig
             && a.previewWidth == b.previewWidth
@@ -198,6 +205,75 @@ struct PlanModelOption: Identifiable, Equatable {
     var methods: [String]
     var frames: Int
     var guide: Int
+}
+
+/// A segment's ATTENTION MAP (core assist/attention-map.h): GROUPS of its
+/// own frames -- chunks, the GUIDES two neighbours share both ways, the
+/// first chunk's opening read by every later one -- and which attend
+/// which. A pseudo multi-segment: one prompt, one pass.
+struct PlanAttention: Equatable {
+    struct Group: Equatable {
+        var start: Int
+        var kind: String   // chunk | guide | reference
+        var chunk: Int     // 1-based; a guide its next's too
+    }
+    var groups: [Group]
+    var map: [[Bool]]
+    var pinsFollow: Bool
+    /// The preset it was made from, as the section's controls show it.
+    var chunks: Int
+    var by: String         // equal | shots
+    var guide: Int
+    var opening: Int
+    /// A cell or an edge changed by hand since.
+    var edited: Bool
+
+    init(_ j: [String: Any]) {
+        func int(_ v: Any?) -> Int { (v as? NSNumber)?.intValue ?? 0 }
+        groups = (j["groups"] as? [[String: Any]] ?? []).map {
+            Group(start: int($0["start"]),
+                  kind: $0["kind"] as? String ?? "chunk",
+                  chunk: int($0["chunk"]))
+        }
+        map = (j["map"] as? [[Any]] ?? []).map { row in
+            row.map { int($0) != 0 }
+        }
+        pinsFollow = j["pins"] as? String == "chunk"
+        let p = j["preset"] as? [String: Any] ?? [:]
+        chunks = max(2, int(p["chunks"]))
+        by = p["by"] as? String ?? "equal"
+        guide = p["guide"] == nil ? 24 : int(p["guide"])
+        opening = int(p["opening"])
+        edited = j["edited"] as? Bool ?? false
+    }
+
+    /// As the core keeps it: what set_segment's `attention` takes.
+    var json: [String: Any] {
+        ["groups": groups.map {
+            ["start": $0.start, "kind": $0.kind, "chunk": $0.chunk]
+         },
+         "map": map.map { $0.map { $0 ? 1 : 0 } },
+         "pins": pinsFollow ? "chunk" : "all",
+         "preset": ["chunks": chunks, "by": by, "guide": guide,
+                    "opening": opening],
+         "edited": edited]
+    }
+
+    /// A group's short name: R the opening, 1, 2 the chunks, 1·2 the guide
+    /// they share.
+    func label(_ i: Int) -> String {
+        let g = groups[i]
+        switch g.kind {
+        case "reference": return "R"
+        case "guide": return "\(g.chunk)·\(g.chunk + 1)"
+        default: return String(g.chunk)
+        }
+    }
+
+    /// Group i's end, within `frames`.
+    func end(_ i: Int, frames: Int) -> Int {
+        i + 1 < groups.count ? groups[i + 1].start : frames
+    }
 }
 
 struct PlanShot: Identifiable, Equatable {
@@ -245,11 +321,22 @@ struct PlanDoc {
     var lighting: [PlanBlock]
     /// Its SOUND, four tracks (PlanSoundTrack).
     var sound: [PlanSoundTrack: [PlanBlock]]
+    /// Its SUBTITLES (a plan written from a clip: the words burned into
+    /// it, where they show) -- told to no model.
+    var subtitles: [PlanBlock] = []
+    /// The clip it was written from (Write Plan from Video), "" none: it
+    /// plays in the made clips' place when asked (PlanReel's source).
+    var source = ""
+    /// Still being written from its clip (a draft, the parts to come).
+    var writing = false
     var segments: [PlanSegment]
     var guides: [PlanGuide]
     var pins: [PlanPin]
     /// The engine pins pictures (vpipe's minimax-h3-pins/1).
     var pinsPictures: Bool
+    /// The engine makes a clip by an attention map (vpipe's
+    /// minimax-h3-video-attention/1).
+    var videoAttention = false
     var shots: [PlanShot]
     var length: Int
     var models: [PlanModelOption]
@@ -274,6 +361,8 @@ struct PlanDoc {
             }
         }
         let fps = d["fps"] as? [NSNumber] ?? [24, 1]
+        let source = (d["source"] as? [String: Any])?["asset"] as? String
+            ?? ""
         let states = p["states"] as? [String: [String: Any]] ?? [:]
         let takes = p["takes"] as? [String: [String: Any]] ?? [:]
         let runs = p["runs_on"] as? [String: String] ?? [:]
@@ -322,7 +411,10 @@ struct PlanDoc {
                 seg.clipFrames = int(st["clip_frames"])
                 seg.held = held.contains(id)
                 seg.keepLatents = s["keep_latents"] as? Bool ?? true
+                seg.regenerate = s["regenerate"] as? Bool ?? true
                 seg.name = s["name"] as? String ?? ""
+                seg.attention = (s["attention"] as? [String: Any])
+                    .map(PlanAttention.init)
                 seg.mode = s["mode"] as? String ?? "full"
                 let pv = s["preview"] as? [String: Any] ?? [:]
                 seg.previewModel = pv["model"] as? String ?? ""
@@ -358,6 +450,10 @@ struct PlanDoc {
             lighting: blocks(d["lighting"]),
             sound: Dictionary(uniqueKeysWithValues:
                 PlanSoundTrack.allCases.map { ($0, blocks(d[$0.rawValue])) }),
+            subtitles: blocks(d["subtitles"]),
+            source: source,
+            writing: (d["source"] as? [String: Any])?["writing"] as? Bool
+                ?? false,
             segments: segs,
             guides: (d["guides"] as? [[String: Any]] ?? []).map {
                 PlanGuide(id: $0["id"] as? String ?? "",
@@ -377,6 +473,7 @@ struct PlanDoc {
                         reference: $0["reference"] as? Bool ?? true)
             },
             pinsPictures: p["pins_pictures"] as? Bool ?? false,
+            videoAttention: p["video_attention"] as? Bool ?? false,
             shots: (p["shots"] as? [[String: Any]] ?? []).map {
                 PlanShot(id: $0["id"] as? String ?? "",
                          start: int($0["start"]), end: int($0["end"]),
@@ -406,6 +503,9 @@ struct PlanDoc {
         }
         if let b = lighting.first(where: { $0.id == id }) {
             return (b, "lighting")
+        }
+        if let b = subtitles.first(where: { $0.id == id }) {
+            return (b, "subtitles")
         }
         for t in PlanSoundTrack.allCases {
             if let b = sound[t]?.first(where: { $0.id == id }) {
@@ -499,6 +599,9 @@ final class PlannerModel {
     /// there.
     let reel = PlanReel()
     var reelOn = false
+    /// The plan's SOURCE clip played in the takes' place (a plan written
+    /// from a clip: its playback row's switch) -- not kept.
+    var showSource = false
     /// The stage is being changed under the movie, which stays.
     @ObservationIgnored var keepsReel = false
     /// The timeline's headers' column, dragged at its edge.
@@ -638,6 +741,7 @@ final class PlannerModel {
         return d.segments.isEmpty && d.subjects.isEmpty && d.actions.isEmpty
             && d.camera.isEmpty && d.lighting.isEmpty && d.guides.isEmpty
             && d.pins.isEmpty && d.sound.values.allSatisfy(\.isEmpty)
+            && d.subtitles.isEmpty
     }
 
     /// The plan open went with the tray (cleared, its tile removed): let
@@ -753,6 +857,13 @@ final class PlannerModel {
     /// Ops in order, one undo step; the ids the adds made.
     @discardableResult
     func edit(_ ops: [[String: Any]]) -> [String] {
+        // A plan still being written from its clip is laid again as each
+        // reading lands: an edit now would be lost.
+        if doc?.writing == true {
+            app?.flash(String(localized: "The plan is still being written from its clip: it can be edited once it is done."),
+                       level: .info)
+            return []
+        }
         guard ensurePlan(), let id = planId,
               let r = op("edit", ["plan": id, "ops": ops]) else { return [] }
         let was = doc
@@ -760,6 +871,16 @@ final class PlannerModel {
         // A pin made a reference is in the row too.
         takeCard(since: was)
         return r.payload["made"] as? [String] ?? []
+    }
+
+    /// The segment can be made by an attention map: the engine has it and
+    /// the model it runs takes one (catalog `video_attention`: H3's FL2VA,
+    /// Ref2VA). The core refuses the rest by name.
+    func mapsAttention(of s: PlanSegment) -> Bool {
+        guard doc?.videoAttention == true else { return false }
+        let m = s.config.runsOn
+        return m.hasPrefix("minimax-h3-fl2va")
+            || m.hasPrefix("minimax-h3-ref2va")
     }
 
     @discardableResult
@@ -898,6 +1019,15 @@ final class PlannerModel {
             + [["op": "set", "fields": f]])
     }
 
+    /// The size a segment's clip is made at: the plan's, or its
+    /// preview's.
+    func clipSize(of s: PlanSegment) -> PixelSize? {
+        guard let d = doc, d.width > 0, d.height > 0 else { return nil }
+        return s.isPreview && s.previewWidth > 0
+            ? PixelSize(width: s.previewWidth, height: s.previewHeight)
+            : PixelSize(width: d.width, height: d.height)
+    }
+
     /// The core said something of it: read again.
     func heard(_ kind: String, _ p: [String: Any]) {
         guard let id = planId else { return }
@@ -918,9 +1048,18 @@ final class PlannerModel {
             }
         case "job.finished", "job.failed", "job.cancelled", "job.queued":
             if doc?.running == true || !enhancing.isEmpty {
-                enhancing = enhancing.filter { _, j in
-                    guard let s = app?.jobs[j]?.state else { return false }
-                    return s == "queued" || s == "running"
+                // Ended by its own job's event alone: this is heard before
+                // the app has the job, and a job just queued, not in its
+                // list yet, read as gone -- its circle never showed.
+                if kind != "job.queued", let ended = p["job"] as? String {
+                    // A segment's Enhance that failed is said: the app
+                    // tells only the prompt box's own (its enhanceJob),
+                    // and its spinner just stopped -- silent.
+                    let mine = enhancing.contains { $0.value == ended }
+                    enhancing = enhancing.filter { $0.value != ended }
+                    if mine && kind == "job.failed" {
+                        app?.flash(L10n.coreMessage(p), level: .error)
+                    }
                 }
                 reload()
             }
@@ -944,7 +1083,7 @@ final class PlannerModel {
     func fittedZoom(width: CGFloat, names: CGFloat) -> CGFloat {
         var end = doc?.length ?? 0
         if let d = doc {
-            for b in d.actions + d.camera + d.lighting
+            for b in d.actions + d.camera + d.lighting + d.subtitles
                 + d.subjects.flatMap(\.blocks) { end = max(end, b.end) }
             for b in d.sound.values.joined() { end = max(end, b.end) }
             for g in d.guides { end = max(end, g.end) }
@@ -1054,6 +1193,7 @@ extension AppModel {
     /// A plan asset opened (Assets, the tray, the Atlas): the Video card
     /// on the planner, the Prompt Editor on it.
     func openPlan(_ id: String) {
+        if planner.planId != id { planner.setShowSource(false) }
         withAnimation(Self.motion) { openPlannerSide(id) }
         if promptImmersive {
             withAnimation(Self.motion) { syncPlanTab() }
@@ -1120,7 +1260,8 @@ extension PlannerModel {
         m.customBase = c.preference
         if c.custom, let info = app.core?.tuning(
             model: c.runsOn, preference: c.preference,
-            edit: false, overrides: c.tuning) {
+            edit: false, size: clipSize(of: segment),
+            regenerate: segment.regenerate, overrides: c.tuning) {
             m.tuning = info.tuning
             m.tuningModel = c.runsOn
         }
@@ -1167,7 +1308,13 @@ extension PlannerModel {
     /// false with none.
     private func showReel() -> Bool {
         guard let app, let d = doc else { return false }
-        let parts = d.segments.compactMap { s -> PlanReel.Part? in
+        // The source: one part, the clip from its start -- the plan's
+        // frames are its times (laid from them).
+        let source: [PlanReel.Part]? = showSource
+            ? sourceURL.map { [.init(url: $0, start: 0,
+                                    end: max(1, d.length), guide: 0)] }
+            : nil
+        let parts = source ?? d.segments.compactMap { s -> PlanReel.Part? in
             guard s.takes.contains(where: { $0.asset == s.take
                                             && $0.state == "made" }),
                   let url = app.asset(id: s.take)?.url else { return nil }
@@ -1188,6 +1335,20 @@ extension PlannerModel {
             reelOn = true
         }
         return true
+    }
+
+    /// The clip the plan was written from, where it is.
+    var sourceURL: URL? {
+        guard let d = doc, !d.source.isEmpty else { return nil }
+        return app?.asset(id: d.source)?.url
+    }
+
+    /// The source shown in the takes' place, or the takes again -- where
+    /// the playhead is, playing on if it played.
+    func setShowSource(_ on: Bool) {
+        guard on != showSource else { return }
+        showSource = on
+        seek(playhead)
     }
 
     /// The stage as it was under the movie.
@@ -1213,6 +1374,9 @@ extension PlannerModel {
         if rate > 0, playhead >= d.length - 1 { playhead = 0 }
         if rate < 0, playhead <= 0 { playhead = d.length - 1 }
         playRate = rate
+        // The clip left on the stage beneath the plan's movie stops: one
+        // soundtrack at a time.
+        if let app, app.videoRate != 0 { app.sendVideo(.play(0)) }
         seek(playhead)
         playClock?.invalidate()
         let clock = Timer(timeInterval: 1.0 / 60, repeats: true) {
@@ -1233,10 +1397,12 @@ extension PlannerModel {
         if reelOn { reel.go(to: playhead, rate: 0) }
     }
 
-    /// A frame on or back, paused.
+    /// A frame on or back, paused -- its sound heard, as the stage's
+    /// steps are.
     func step(_ n: Int) {
         pause()
         seek(playhead + n)
+        if reelOn { reel.sound(at: playhead) }
     }
 
     /// Where |< and >| go: the start, the end, and where a segment or an

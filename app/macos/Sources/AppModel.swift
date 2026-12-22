@@ -177,6 +177,10 @@ final class AppModel: TuningHost {
     /// clip, and the kind it opens on (DESIGN §4e Guides).
     var genGuideOpen = false
 
+    /// TO 3D's popover open (DESIGN §6c): under Gen's one picture, or
+    /// under a picture on the editor's stage.
+    var to3DOpen = false
+
     var genGuideKind: GuideKind = .depth
 
     /// The Gen stage's CROP being set on its one picture or clip (the
@@ -302,7 +306,9 @@ final class AppModel: TuningHost {
     /// The title is being renamed (a field in the title bar).
     var renamingTitle = false
 
-    var inspectorOpen = false
+    /// Open by default: Edit's work -- layers, Information, Assets -- is
+    /// in it (Gen's screen has its own shelves in its place).
+    var inspectorOpen = true
 
     /// The inspector's column is in the window: open, on the editor.
     var showsInspectorColumn: Bool {
@@ -668,6 +674,13 @@ final class AppModel: TuningHost {
     /// done to an asset with no prompt -- read with the capabilities.
     var assetOperations: [AssetOperationDTO] = []
 
+    /// Plans being written from clips in this window (DESIGN §4ab), by
+    /// the core's run: each opened in the planner as it is made.
+    var videoPlanRuns: Set<String> = []
+    /// What a plan being written from a clip still waits for (its draft
+    /// open in the planner): "transcript", "summary", "tempo", "people".
+    var videoPlanWaiting: [String] = []
+
     func operation(_ name: String) -> AssetOperationDTO? {
         assetOperations.first { $0.name == name }
     }
@@ -675,10 +688,12 @@ final class AppModel: TuningHost {
     /// The operations done to `a` itself (not to a layer of it): its
     /// menu's, in the core's order.
     func operations(for a: AssetDTO) -> [AssetOperationDTO] {
-        // Edges: listed once an engine extracts them (a placeholder now).
+        // Edges and clay: listed once an engine draws them (no model is
+        // their readiness: the engine's op).
         assetOperations.filter {
             !$0.onLayer && $0.take(a.kind) != nil
-                && ($0.name != "edges" || $0.take(a.kind)?.ready == true)
+                && (($0.name != "edges" && $0.name != "clay")
+                    || $0.take(a.kind)?.ready == true)
         }
     }
 
@@ -1121,6 +1136,11 @@ final class AppModel: TuningHost {
     /// the project.
     var keepLatents = false
 
+    /// The generation card's Background row: a picture made on a
+    /// TRANSPARENT background, where its model can (Qwen-Image 2.1's
+    /// RGBA; DESIGN §6c) -- an object alone, ready for To 3D.
+    var transparentBackground = false
+
     /// A clip past its model's trained size (768P for MiniMax H3), its
     /// refiner here, is DRAFTED there and REGENERATED at the size by
     /// Open-H3-Regenerate-2K -- the default -- or, off, made at the size
@@ -1345,6 +1365,13 @@ final class AppModel: TuningHost {
     var proceduralSeconds = UserDefaults.standard
         .object(forKey: "procedural.seconds") as? Double ?? 0 {
         didSet { Self.keep(proceduralSeconds, as: "procedural.seconds") }
+    }
+
+    /// Its programs make a 3-D SCENE (media/program-scene.h): their
+    /// three.js taken as a 3-D composition, not drawn as pictures.
+    var proceduralScene = UserDefaults.standard
+        .object(forKey: "procedural.scene") as? Bool ?? false {
+        didSet { Self.keep(proceduralScene, as: "procedural.scene") }
     }
 
     /// The drawings put on the stage as they landed (showProgramDrawn):
@@ -1843,6 +1870,9 @@ final class AppModel: TuningHost {
 
     /// Its asset: what share and the inspector act on in simple mode.
     var stageAssetId: String?
+    /// The 3-D viewport's state: the scene on the stage, how it is seen,
+    /// what is selected (DESIGN §6c).
+    let scene3D = SceneViewState()
 
     /// What a generated clip's landing put on the stage (the clip, or
     /// the composition it went into): muted or not, as Settings › General
@@ -1999,6 +2029,9 @@ final class AppModel: TuningHost {
     /// The notice floating over the composer (SimpleView's NoticeCapsule):
     /// what just happened, a warning, or an error -- for a few seconds.
     var notice: Notice?
+    /// A big file's import told in the notice -- its job and the words
+    /// shown -- so its end takes the notice away (not left at "98%").
+    var importNotice: (job: String, text: String)?
 
     /// An upscale running (Render Upscaled, the Crop panel): its job.
     var upscaleJob: String?
@@ -2264,7 +2297,23 @@ final class AppModel: TuningHost {
 
     // MARK: - The project as a document (DESIGN §5b)
 
-    var document = DocumentState()
+    var document = DocumentState() {
+        // (a timer started or stopped, nothing observed set)
+        didSet {
+            if document.autosave != oldValue.autosave { syncAutoSave() }
+            if oldValue.agent && !document.agent && autoSaveOwed {
+                autoSaveSoon()
+            }
+        }
+    }
+
+    /// AUTO SAVE (the title panel's, ProjectFile.swift): the timer of a
+    /// timed one, a save owed (asked while the agent held the project),
+    /// one coming (a generation landed), and when it last saved.
+    @ObservationIgnored var autoSaveTimer: Task<Void, Never>?
+    @ObservationIgnored var autoSaveOwed = false
+    @ObservationIgnored var autoSaveComing: Task<Void, Never>?
+    var lastAutoSave: Date?
 
     /// The title's panel (Preview's): open, and the file it shows.
     var titlePanelOpen = false
@@ -2277,6 +2326,20 @@ final class AppModel: TuningHost {
 
     /// Each title-bar group's width as laid out.
     var titleGroupWidths: [TitleBarFold: CGFloat] = [:]
+
+    /// The groups the title bar SHOWS, settled after layout
+    /// (`settleTitleBar`), never worked out inside it: a fold read live
+    /// from widths its own fold changes re-keyed the toolbar item during
+    /// AppKit's constraints pass, and a window flipping between two folds
+    /// crashed AppKit's layout-loop guard (a report on macOS 27.2.1, two
+    /// seconds after an export). `titleFitFor` is the groups it was
+    /// settled for.
+    var titleFitShown: [TitleBarFold] = []
+    @ObservationIgnored var titleFitFor: [TitleBarFold] = []
+    @ObservationIgnored var titleMeasures: [() -> Void] = []
+    @ObservationIgnored var titleSettleAsked = false
+    @ObservationIgnored var titleFitChanges: [Date] = []
+    @ObservationIgnored var titleFitHeldUntil = Date.distantPast
 
     /// The title bar's ">>" panel open.
     var titleMoreOpen = false

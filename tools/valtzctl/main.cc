@@ -18,7 +18,8 @@
 //                  [--steps n] [--no-turbo] [--first <picture>]
 //                  [--last <picture>] [--tune k=v,...]
 //   valtzctl tuning <model-id> [--speed|--quality] [--edit]
-//                   [--tune k=v,...]          Favor's options
+//                   [--size WxH] [--tune k=v,...]   Favor's options, at a
+//                   clip's size (past 768P its two passes)
 //   valtzctl enhance <prompt> [--video [--frames n] | --audio
 //                    [--seconds s]] [--partial]   the suggestion as it
 //                    is written; --lang en|zh, --form json|plain
@@ -31,6 +32,7 @@
 //   valtzctl ext pack <manifest.json> <package.valtzext> | show <pkg>
 //                | check <pkg>      extension packages (DESIGN §8a)
 
+#include "valtz/assist/attention-map.h"
 #include "valtz/base/text.h"
 #include "valtz/controller/controller.h"
 #include "valtz/fleet/far-lend.h"
@@ -40,7 +42,9 @@
 #include "valtz/media/model-input.h"
 #include "valtz/media/movie.h"
 #include "valtz/media/probe.h"
+#include "valtz/media/mesh3d.h"
 #include "valtz/media/procedural.h"
+#include "valtz/media/program-scene.h"
 #include "valtz/serve/http.h"
 #include "valtz/serve/mcp.h"
 #include "valtz/serve/settings.h"
@@ -131,6 +135,19 @@ usage()
       "         rewriting a Ref2VA clip's words for its 2K pass, and,\n"
       "         asked, enhancing in the helper's place; kept)\n"
       "  micro ask <text> [--image <file>]...   (asked as its tasks are)\n"
+      "  plan-writing [people=on|off] [summary=on|off]\n"
+      "               [transcript=on|off] [separate=on|off] [tempo=on|off]\n"
+      "               [subtitles=on|off] [text=on|off]\n"
+      "               [every=auto|<seconds>|<n>/s|<n>f] [size=standard|high|\n"
+      "               highest|default] [language=en|zh]\n"
+      "         (Settings > Agentic Helper > Plan Writing: Write Plan from\n"
+      "         Video's parts, each on or off, and what each needs here;\n"
+      "         separate: the voice taken out of the music before it is\n"
+      "         heard; every / size: how often and how large the shots\n"
+      "         are watched -- auto two frames of the shortest shot,\n"
+      "         default the Video Summary's size; language: the plan's\n"
+      "         subjects, places, actions, camera and lighting in English\n"
+      "         or Simplified Chinese; kept)\n"
       "  assistant [<model-id>|auto] [--keep <seconds>]\n"
       "            [--drafter mtp|dflash] [--bits 8|4]\n"
       "            [--video-every <seconds>|<n>/s|auto]\n"
@@ -180,8 +197,10 @@ usage()
       "         from its words again)\n"
       "  save <project.valtz> [--as <new.valtz>] | revert <project.valtz>\n"
       "  file <project.valtz> [info | move <path> | tags <a,b> | lock |\n"
-      "       unlock | duplicate <path>]   its file: renamed or moved,\n"
-      "       tagged, locked, copied as a project of its own\n"
+      "       unlock | autosave off|generation|5m|1m |\n"
+      "       duplicate <path>]   its file: renamed or moved, tagged,\n"
+      "       locked, auto-saved (the app's), copied as a project of\n"
+      "       its own\n"
       "         (the working copy written to its package, or read back\n"
       "         from it; every command saves as it ends, but --unsaved)\n"
       "  undo <project.valtz> | redo <project.valtz>  (its history of\n"
@@ -263,6 +282,12 @@ usage()
       "         settled for that model, kept in the Tunes folder)\n"
       "  tunes <project.valtz> show <asset-id> [<model-id>]  (its values;\n"
       "         refused for another model's)\n"
+      "  scene <project.valtz> new [name] [--empty] | show <scene> [--json]\n"
+      "        | add <scene> cube|cylinder|capsule|cone|sphere|camera|light|\n"
+      "          group|<mesh or gaussians asset> [--at x,y,z] [--parent id]\n"
+      "        | op <scene> '<json>' | plan <scene>\n"
+      "        a 3-D composition (DESIGN 6c): objects in a tree, keyed\n"
+      "        (export it with --format glb|ply)\n"
       "  plan <project.valtz> new [name] [--fps 24|25|30000/1001]\n"
       "         [--size WxH] [--ref <asset|file>]...  (a MULTI-SHOT PLAN:\n"
       "         its subjects, actions, camera, guides and segments)\n"
@@ -328,12 +353,18 @@ usage()
       "          [--seconds s] [--fps n] [--seed n] [--asset <file>]...\n"
       "          (a PROGRAM drawn: JavaScript in a sandboxed WKWebView --\n"
       "          no project; each --asset a file it reads by name)\n"
+      "  program <file.js> -o <out.glb> --scene [--seconds s] [--fps n]\n"
+      "          (its three.js scene TAKEN -- intercepted as it renders --\n"
+      "          and written as glTF: meshes, cameras, lights, motion)\n"
       "  program <project.valtz> <file.js|program-id> [--size WxH]\n"
       "          [--seconds s] [--fps n] [--seed n] [--name n]\n"
-      "          [--asset <file|asset-id>]...\n"
+      "          [--asset <file|asset-id>]... [--scene]\n"
       "          (kept as a program, drawn as a picture -- or a clip of\n"
-      "          s seconds -- made from it; what the page said)\n"
+      "          s seconds -- made from it; what the page said. --scene:\n"
+      "          its three.js scene made a 3-D composition of Valtz's own,\n"
+      "          moving over s seconds)\n"
       "  generate <project.valtz> <prompt> [--model id] [--steps n]\n"
+      "        [--transparent]   (a transparent background: Qwen-Image 2.1)\n"
       "           [--seed n] [--size WxH] [--no-preview]\n"
       "           [--speed|--quality] [--tune k=v,...] [--repeat n]\n"
       "           [--base <file|asset-id>] [--ref <file|asset-id>]...\n"
@@ -358,6 +389,8 @@ usage()
       "        [--ref <file|asset-id> [--whole|--latents-only]]...\n"
       "        [--continue <clip>] [--audio-guide <sound>]\n"
       "        [--pin [<picture>]@<frame|1.5s|-1>[:<steps>] ...]\n"
+      "        [--chunks N [--chunk-guide F] [--chunk-opening F]]\n"
+      "        [--attention <json>] [--pins-follow]\n"
       "        [--control <clip> [--control-strength s]]...  (followed: "
       "H3's ControlNet; several summed)\n"
       "        [--mask <clip|picture|timeline> [--inpaint <clip>]]\n"
@@ -535,15 +568,44 @@ usage()
       "  pose <project.valtz> <picture|clip-id> [--model ID]\n"
       "         [--option style=openpose|skeleton,body=,hands=,face=,feet=,\n"
       "         flip_test=,confidence=0.3,keypoint_score=0.3,line_scale=1,\n"
-      "         over=black|picture,short_side=768]  (a GUIDE: its\n"
-      "         people's poses -- YOLOX finds them, Sapiens or RTMW poses\n"
-      "         them -- drawn as DWPose draws them, on black)\n"
-      "  edges <project.valtz> <picture|clip-id>  (reserved: refused until\n"
-      "         an engine extracts them)\n"
+      "         over=black|picture,short_side=768,mirror=,mirror_window=\n"
+      "         90]  (a GUIDE: its people's poses -- YOLOX finds them,\n"
+      "         Sapiens or RTMW poses them -- drawn as DWPose draws them,\n"
+      "         on black; mirror=true: a dancer facing a MIRROR, they and\n"
+      "         their reflection read as one -- the figure facing the\n"
+      "         camera kept, the other mending it; RTMW or Sapiens 2)\n"
+      "  edges <project.valtz> <picture|clip-id> [--option low_threshold=\n"
+      "         100,high_threshold=200,...]  (a GUIDE: its edges, Canny)\n"
+      "  clay <project.valtz> <picture|clip-id> [--model ID] [--option\n"
+      "         subject=people|scene|both,light=left|right|top|front,\n"
+      "         depth_model=ID,short_side=768]  (a 2-D CLAY MODEL: grey\n"
+      "         clay under one light -- people from Sapiens 2's normals,\n"
+      "         where Vision finds them; the scene from a depth model's)\n"
       "  beats <project.valtz> <sound|clip-id>  (its beats found -- vpipe's\n"
       "         beat-track, librosa's tracker, no model -- a text asset\n"
       "         of them, printed, ATTACHED to it: its timelines' layers\n"
       "         have them as events, drags snap to them)\n"
+      "  mesh <project.valtz> <picture-id> [--option favor=fast|med|fine,\n"
+      "         detail=full|draft,texture=uv|vertex|none,faces=1000000,\n"
+      "         texture_size=2048,seed=,clean_up=true,cut_out=auto|keep]\n"
+      "         (TO 3D: its object cut out -- Qwen-Image 2.1's own alpha\n"
+      "         with clean_up, else Vision's mask -- made a textured mesh\n"
+      "         by TRELLIS.2, a .glb asset)\n"
+      "  gaussians <project.valtz> <picture-id> [--option favor=,steps=20,\n"
+      "         guidance_scale=3,gaussians=262144,seed=,clean_up=true]\n"
+      "         (TO 3D: a cloud of 3-D Gaussians by TripoSplat, a .ply)\n"
+      "  shots <project.valtz> <clip-id> [--option cut_threshold=0.08,\n"
+      "         min_shot_frames=5]  (its SHOTS -- cuts, dissolves, fades --\n"
+      "         and the camera in each, by optical flow, no model: a text\n"
+      "         asset, attached to it as bookmarks)\n"
+      "  plan-from-video <project.valtz> <clip-id> [--name N]\n"
+      "         [--segment-seconds 15] [--size WxH] [--language English]\n"
+      "         [--plan-language en|zh] [--no-transcribe] [--no-summary]\n"
+      "         [--no-tempo] [--no-text]\n"
+      "         [--tray]  (a MULTI-SHOT PLAN written from it: its shots\n"
+      "         and camera, its people as subjects, what is said and\n"
+      "         heard, what each shot shows, its lighting, tempo and\n"
+      "         words on screen -- each its own task)\n"
       "  attach-beats <project.valtz> <sound|clip-id> [<beats-id>|none]\n"
       "         (the beats it has, or those attached / taken off)\n"
       "  bookmarks <project.valtz> <sound|clip-id> [<text-id> [on|off]]\n"
@@ -630,6 +692,7 @@ usage()
       "         one file a page, name-1.png, name-2.png ...)\n"
       "  flatten <project.valtz> <picture-id> -o <file.png> [--page P]\n"
       "  tuning <model-id> [--speed|--quality] [--edit] [--continues]\n"
+      "         [--size WxH: a clip's, past 768P its two passes]\n"
       "         [--tune k=v,...]\n"
       "         [--turbo none|<id>|<file>] [--lora <file>[:scale][@1|@2]]...\n"
       "         [--dit <file|folder>] [--vae <file|folder>]\n"
@@ -784,8 +847,9 @@ usage()
       "  agent <project> <request> [--auto] [--backend helper|cloud]\n"
       "        [--composition <id>] [--ref <file|asset-id>]... [--speed]\n"
       "        [--assistant <id>] [--skills full|chat|procedural|none]\n"
-      "        [--size WxH] [--seconds s] [--fps n]  (procedural: what\n"
-      "        its programs are drawn at unless asked otherwise)\n"
+      "        [--size WxH] [--seconds s] [--fps n] [--scene]  (procedural:\n"
+      "        what its programs are drawn at unless asked otherwise;\n"
+      "        --scene: a 3-D scene, its three.js taken as Valtz's own)\n"
       "        | agent tools | agent settings [backend=helper|cloud]\n"
       "            [helper=<id>|same] [memory=64|128|192|<GB>|none]\n"
       "            [expert_cache=<GB>|auto] [i8_prefill=auto|on|off]\n"
@@ -1441,6 +1505,15 @@ follow(Controller& c, JobId job, std::string* made = nullptr)
     }
     if (ev.kind == "job.text") {
       std::cout << jget<std::string>(ev.data, "text", "") << std::flush;
+      continue;
+    }
+    // A big file being imported: how far, as the app's notice says it.
+    if (ev.kind == "job.progress" && ev.data.contains("file")) {
+      std::printf("importing %s %d%% (%.1f of %.1f GB)\n",
+                  jget<std::string>(ev.data, "file", "").c_str(),
+                  static_cast<int>(100 * jget(ev.data, "file_progress", 0.0)),
+                  jget<std::uint64_t>(ev.data, "bytes", 0) / 1e9,
+                  jget<std::uint64_t>(ev.data, "of", 0) / 1e9);
       continue;
     }
     if (ev.kind == "job.progress" && ev.data.contains("phase")) {
@@ -2374,6 +2447,10 @@ agent_command(Controller& c, std::vector<std::string> args)
     } else if (a == "--fps") {
       req.render["fps"] = std::atof(next().c_str());
       req.render["card"] = true;
+    } else if (a == "--scene") {
+      // Procedural's card at 3-D Scene: three.js taken as a scene.
+      req.render["scene"] = true;
+      req.render["card"] = true;
     } else if (a == "--assistant") {
       // Another catalog helper for this run only (its turns and its
       // enhancer): a smaller one beside a picture model on a small Mac.
@@ -2794,12 +2871,58 @@ main(int argc, char** argv)
           return fail(x.error());
         }
         r.assets.push_back(std::move(*x));
+      } else if (a == "--scene") {
+        r.scene = true;
       } else {
         return usage();
       }
     }
     if (r.out.empty() || fps <= 0) {
       return usage();
+    }
+    // Its three.js scene, taken and written as glTF.
+    if (r.scene) {
+      r.fps = Rational(std::llround(fps * 1000), 1000);
+      r.frames = seconds > 0 ? std::max(1, static_cast<int>(
+                                               std::lround(seconds * fps)))
+                             : 0;
+      const fs::path glb = r.out;
+      r.out = fs::path(glb.string() + ".capture");
+      std::vector<media::ProgramLog> log;
+      auto run = media::render_program(r, {}, nullptr, &log);
+      for (const auto& l : log) {
+        std::printf("%s\n", media::to_text(l).c_str());
+      }
+      if (!run.ok()) {
+        return fail(run.error());
+      }
+      auto ps = media::read_program_scene(r.out);
+      std::error_code ec;
+      fs::remove_all(r.out, ec);
+      if (!ps.ok()) {
+        return fail(ps.error());
+      }
+      std::map<std::string, media::MeshData> meshes;
+      for (const auto& o : ps->scene.objects) {
+        if (o.kind == media::SceneObjectKind::Mesh && o.source_node >= 0) {
+          meshes.emplace(o.id, ps->nodes[static_cast<std::size_t>(
+                                   o.source_node)]);
+        }
+      }
+      auto ex = media::write_scene_glb(ps->scene, meshes, fps, glb);
+      if (!ex.ok()) {
+        return fail(ex.error());
+      }
+      std::printf("%s: %zu objects (%zu primitives, %zu meshes, %zu "
+                  "triangles), %zu cameras, %zu lights, %zu left out, "
+                  "%zu frames sampled\n",
+                  glb.string().c_str(), ps->objects, ps->primitives,
+                  ps->nodes.size(), ps->triangles, ps->cameras, ps->lights,
+                  ps->left_out, ps->frames);
+      for (const auto& n : ps->notes) {
+        std::printf("  %s\n", n.c_str());
+      }
+      return 0;
     }
     r.fps = Rational(std::llround(fps * 1000), 1000);
     r.frames = seconds > 0
@@ -2943,7 +3066,14 @@ main(int argc, char** argv)
                     (cmd == "micro" && !args.empty() && args[0] == "ask") ||
                     // A plan's takes made, its prompts enhanced -- and
                     // what its Auto would run, read.
-                    cmd == "plan" ||
+                    cmd == "plan" || cmd == "plan-from-video" ||
+                    cmd == "plan-writing" ||
+                    // A Matroska or an AVI: its streams copied by the
+                    // engine's remux before it is read.
+                    (cmd == "import" &&
+                     std::ranges::any_of(args, [](const std::string& a) {
+                       return Controller::needs_remux(a);
+                     })) ||
                     // A generate node run.
                     (cmd == "gen" && args.size() > 1 && args[1] == "start") ||
                     // (Favor's options as the app has them: a refiner
@@ -3404,6 +3534,93 @@ main(int argc, char** argv)
       return fail(r.error());
     }
     std::printf("%s\n", r->c_str());
+    return 0;
+  }
+  if (cmd == "plan-writing") {
+    // Write Plan from Video's parts (DESIGN §4ab), "k=on|off ...".
+    Json changes = Json::object();
+    for (const auto& a : args) {
+      const auto eq = a.find('=');
+      if (eq == std::string::npos) {
+        return usage();
+      }
+      const std::string k = a.substr(0, eq), v = a.substr(eq + 1);
+      if (k == "every") {
+        // auto, seconds a frame, frames a second ("4/s"), or a frame in
+        // so many of the clip's own ("2f").
+        if (v.size() > 1 && v.back() == 'f') {
+          const int n = std::atoi(v.c_str());
+          if (n <= 0) {
+            return usage();
+          }
+          changes["every_frames"] = n;
+          continue;
+        }
+        double s = 0;
+        if (v != "auto") {
+          const auto slash = v.find("/s");
+          const double x = std::atof(v.c_str());
+          if (x <= 0) {
+            return usage();
+          }
+          s = slash != std::string::npos ? 1.0 / x : x;
+        }
+        changes["every"] = s;
+        continue;
+      }
+      if (k == "size") {
+        changes["size"] = v == "default" ? std::string() : v;
+        continue;
+      }
+      if (k == "language") {
+        changes["language"] = v == "zh-cn" || v == "zh-CN" ? "zh" : v;
+        continue;
+      }
+      if (k != "people" && k != "summary" && k != "transcript" &&
+          k != "tempo" && k != "subtitles" && k != "text" &&
+          k != "separate") {
+        return usage();
+      }
+      changes[k] = v == "on" || v == "true" || v == "1";
+    }
+    if (!changes.empty()) {
+      if (auto st = c.set_plan_writing(changes); !st.ok()) {
+        return fail(st.error());
+      }
+    }
+    const Json pw = c.plan_writing();
+    const double every = jget(pw, "every", 0.0);
+    const auto size = jget<std::string>(pw, "size", "");
+    const int every_frames = jget(pw, "every_frames", 0);
+    std::printf("language   %s\n",
+                jget<std::string>(pw, "language", "en") == "zh"
+                    ? "zh (Simplified Chinese)"
+                    : "en (English)");
+    std::printf("watching   every %s, size %s\n",
+                every_frames > 0
+                    ? std::format("{} frames", every_frames).c_str()
+                : every > 0 ? std::format("{:g} s", every).c_str()
+                            : "auto",
+                size.empty()
+                    ? std::format("default ({})",
+                                  jget<std::string>(pw, "video_size", ""))
+                          .c_str()
+                    : size.c_str());
+    for (const auto& f : jget(pw, "features", Json::array())) {
+      std::printf("%-10s %-3s %-9s %s\n",
+                  jget<std::string>(f, "id", "").c_str(),
+                  !jget(f, "switchable", true) ? "-"
+                  : jget(f, "on", false)   ? "on"
+                                           : "off",
+                  jget(f, "ready", false) ? "ready" : "not ready",
+                  jget<std::string>(f, "by", "").c_str());
+      for (const auto& m : jget(f, "models", Json::array())) {
+        std::printf("             %-8s %-28s %s\n",
+                    jget<std::string>(m, "need", "").c_str(),
+                    jget<std::string>(m, "id", "").c_str(),
+                    jget<std::string>(m, "state", "").c_str());
+      }
+    }
     return 0;
   }
   if (cmd == "micro") {
@@ -4043,8 +4260,9 @@ main(int argc, char** argv)
     return 0;
   }
   // `file <project.valtz> [info | move <path> | tags <a,b,...> | lock |
-  // unlock]`: the project's FILE, as its title bar's panel has it --
-  // renamed or moved (nothing unsaved written), its Finder tags, locked.
+  // unlock | autosave off|generation|5m|1m]`: the project's FILE, as its
+  // title bar's panel has it -- renamed or moved (nothing unsaved
+  // written), its Finder tags, locked, auto-saved.
   if (cmd == "file") {
     if (args.empty()) {
       return usage();
@@ -4072,6 +4290,8 @@ main(int argc, char** argv)
       st = c.set_project_locked(*pid, op == "lock");
     } else if (op == "duplicate" && args.size() > 2) {
       st = c.duplicate_project(*pid, args[2]);
+    } else if (op == "autosave" && args.size() > 2) {
+      st = c.set_project_autosave(*pid, args[2]);
     } else if (op != "info") {
       return usage();
     }
@@ -5500,9 +5720,14 @@ main(int argc, char** argv)
     std::string pref = "balanced";
     bool edit = false;
     bool continues = false;
+    int w = 0, h = 0;
     Json tune = Json::object();
     for (std::size_t i = 1; i < args.size(); ++i) {
-      if (args[i] == "--continues") {
+      if (args[i] == "--size" && i + 1 < args.size()) {
+        if (std::sscanf(args[++i].c_str(), "%dx%d", &w, &h) != 2) {
+          return usage();
+        }
+      } else if (args[i] == "--continues") {
         continues = true;
       } else if (args[i] == "--speed") {
         pref = "speed";
@@ -5521,7 +5746,7 @@ main(int argc, char** argv)
         return usage();
       }
     }
-    auto r = c.tuning(args[0], pref, edit, tune, continues);
+    auto r = c.tuning(args[0], pref, edit, tune, continues, false, w, h);
     if (!r.ok()) {
       return fail(r.error());
     }
@@ -5995,6 +6220,157 @@ main(int argc, char** argv)
     std::printf("%s\n", made->str().c_str());
     return 0;
   }
+  if (cmd == "plan-from-video") {
+    // WRITE PLAN FROM VIDEO (DESIGN §4ab): the clip's shots, what is
+    // said and heard, what each shot shows -- each read as its own task
+    // -- then a multi-shot plan laid on them; printed as the planner
+    // reads it.
+    if (args.size() < 2) {
+      return usage();
+    }
+    auto pid = open_or_fail(c, args[0]);
+    auto aid = AssetId::parse(args[1]);
+    if (!pid.ok() || !aid) {
+      return usage();
+    }
+    Json opts = Json::object();
+    for (std::size_t i = 2; i < args.size(); ++i) {
+      if (args[i] == "--name" && i + 1 < args.size()) {
+        opts["name"] = args[++i];
+      } else if (args[i] == "--segment-seconds" && i + 1 < args.size()) {
+        opts["segment_seconds"] = std::atof(args[++i].c_str());
+      } else if (args[i] == "--language" && i + 1 < args.size()) {
+        opts["language"] = args[++i];
+      } else if (args[i] == "--plan-language" && i + 1 < args.size()) {
+        const std::string l = args[++i];
+        opts["plan_language"] = l == "zh-cn" || l == "zh-CN" ? "zh" : l;
+      } else if (args[i] == "--size" && i + 1 < args.size()) {
+        int w = 0, h = 0;
+        if (std::sscanf(args[++i].c_str(), "%dx%d", &w, &h) == 2) {
+          opts["width"] = w;
+          opts["height"] = h;
+        }
+      } else if (args[i] == "--no-transcribe") {
+        opts["transcribe"] = false;
+      } else if (args[i] == "--no-summary") {
+        opts["summarize"] = false;
+      } else if (args[i] == "--no-tempo") {
+        opts["tempo"] = false;
+      } else if (args[i] == "--no-text") {
+        opts["read_text"] = false;
+      } else if (args[i] == "--tray") {
+        opts["scratch"] = true;
+      }
+    }
+    auto started = c.plan_from_video(*pid, *aid, opts);
+    if (!started.ok()) {
+      return fail(started.error());
+    }
+    const auto run = jget<std::string>(*started, "run", "");
+    if (const auto d = jget<std::string>(*started, "plan", "");
+        !d.empty()) {
+      std::fprintf(stderr, "  draft %s (the planner opens on it)\n",
+                   d.c_str());
+    }
+    for (const auto& n : jget(*started, "notes", Json::array())) {
+      std::fprintf(stderr, "  note: %s\n", n.get<std::string>().c_str());
+    }
+    std::string plan;
+    std::map<std::string, std::string> phases;  // job -> phase seen
+    for (;;) {
+      Event ev;
+      if (!c.events().wait(ev, 1000)) {
+        continue;
+      }
+      if (ev.kind == "job.progress" && ev.data.contains("phase")) {
+        const auto ph = jget<std::string>(ev.data, "phase", "");
+        const auto total = jget<std::uint64_t>(ev.data, "total", 0);
+        const auto done = jget<std::uint64_t>(ev.data, "done", 0);
+        const std::string key = ev.job.str();
+        const std::string line = total > 0
+            ? std::format("{} {}%", ph, done * 100 / total / 10 * 10)
+            : ph;
+        if (phases[key] != line) {
+          phases[key] = line;
+          std::fprintf(stderr, "  %s\n", line.c_str());
+        }
+        continue;
+      }
+      if (jget<std::string>(ev.data, "run", "") != run) {
+        continue;
+      }
+      if (ev.kind == "video-plan.failed") {
+        std::fprintf(stderr, "%s\n",
+                     jget<std::string>(ev.data, "message", "").c_str());
+        return 1;
+      }
+      if (ev.kind == "video-plan.made") {
+        plan = jget<std::string>(ev.data, "plan", "");
+        for (const auto& n : jget(ev.data, "notes", Json::array())) {
+          std::fprintf(stderr, "  note: %s\n",
+                       n.get<std::string>().c_str());
+        }
+        break;
+      }
+    }
+    auto read = c.plan_op(*pid, {{"action", "read"}, {"plan", plan}});
+    if (!read.ok()) {
+      return fail(read.error());
+    }
+    const Json& doc = (*read)["doc"];
+    const Json fps = jget(doc, "fps", Json::array({24, 1}));
+    const double rate = fps.is_array() && fps.size() == 2
+        ? fps[0].get<double>() / std::max(1.0, fps[1].get<double>())
+        : 24.0;
+    const auto at = [&](const Json& b) {
+      return std::format("{:6.2f}-{:6.2f}",
+                         jget<std::int64_t>(b, "start", 0) / rate,
+                         jget<std::int64_t>(b, "end", 0) / rate);
+    };
+    std::printf("%s plan \"%s\" %lldx%lld, %zu segments\n", plan.c_str(),
+                jget<std::string>(*read, "name", "").c_str(),
+                static_cast<long long>(jget<std::int64_t>(doc, "width", 0)),
+                static_cast<long long>(jget<std::int64_t>(doc, "height", 0)),
+                jget(doc, "segments", Json::array()).size());
+    for (const auto& t : jget(doc, "subjects", Json::array())) {
+      std::printf("subject %s \"%s\":\n", jget<std::string>(t, "id", "").c_str(),
+                  jget<std::string>(t, "name", "").c_str());
+      for (const auto& b : jget(t, "blocks", Json::array())) {
+        const std::string words(
+            utf8_prefix(jget<std::string>(b, "text", ""), 160));
+        std::printf("  %s  %s\n", at(b).c_str(), words.c_str());
+      }
+    }
+    for (const auto& r : jget(doc, "refs", Json::array())) {
+      std::printf("row: %s %s\n", jget<std::string>(r, "kind", "").c_str(),
+                  jget<std::string>(r, "asset", "").c_str());
+    }
+    for (const auto& g : jget(doc, "guides", Json::array())) {
+      std::printf("guide %s %s, %lld frames\n",
+                  jget<std::string>(g, "kind", "").c_str(),
+                  jget<std::string>(g, "asset", "").c_str(),
+                  static_cast<long long>(jget<std::int64_t>(g, "length", 0)));
+    }
+    for (const char* track : {"actions", "camera", "lighting", "dialogue",
+                              "foley", "ambience", "music", "subtitles",
+                              "segments"}) {
+      const Json blocks = jget(doc, track, Json::array());
+      if (blocks.empty()) {
+        continue;
+      }
+      std::printf("%s:\n", track);
+      for (const auto& b : blocks) {
+        const std::string words(
+            utf8_prefix(jget<std::string>(b, "text", ""), 160));
+        std::printf("  %s  %s\n", at(b).c_str(), words.c_str());
+      }
+    }
+    if (const auto story = jget<std::string>(doc, "story", "");
+        !story.empty()) {
+      std::printf("story: %s\n", story.c_str());
+    }
+    return 0;
+  }
   if (cmd == "ops") {
     // The ASSET OPERATIONS (DESIGN §4j) as this Mac runs them: each, what
     // it takes, and on what model.
@@ -6204,6 +6580,132 @@ main(int argc, char** argv)
                   type == "asset" ? "asset" : "op", what.c_str());
     }
     return 0;
+  }
+  if (cmd == "scene") {
+    // A 3-D COMPOSITION (DESIGN §6c).
+    if (args.size() < 2) {
+      return usage();
+    }
+    auto pid = open_or_fail(c, args[0]);
+    if (!pid.ok()) {
+      return fail(pid.error());
+    }
+    const std::string sub = args[1];
+    auto show = [&](AssetId sid, bool json) -> int {
+      auto a = c.project(*pid)->asset(sid);
+      if (!a.ok()) {
+        return fail(a.error());
+      }
+      if (!a->scene) {
+        return fail(make_error(Code::InvalidArgument, msg::kNotScene,
+                               {{"name", a->name}}));
+      }
+      if (json) {
+        std::printf("%s\n", to_text(media::to_json(*a->scene), 2).c_str());
+        return 0;
+      }
+      const auto& s = *a->scene;
+      std::printf("%s  %s  %lld frames @ %lld/%lld%s\n", sid.str().c_str(),
+                  a->name.c_str(),
+                  static_cast<long long>(std::max<std::int64_t>(
+                      a->timeline_frames, s.last_key() + 1)),
+                  static_cast<long long>(a->rate.num),
+                  static_cast<long long>(a->rate.den),
+                  s.animated() ? "  animated" : "");
+      std::function<void(const std::string&, int)> tree =
+          [&](const std::string& parent, int depth) {
+        for (const auto& o : s.objects) {
+          if (o.parent != parent) { continue; }
+          const auto t = o.at(0);
+          std::string what = media::to_str(o.kind);
+          if (o.kind == media::SceneObjectKind::Primitive) {
+            what = o.primitive.shape;
+          } else if (o.kind == media::SceneObjectKind::Light) {
+            what = o.light.type + " light";
+          }
+          std::printf("  %*s%-10s %-14s %-10s at %.3g,%.3g,%.3g rot "
+                      "%.3g,%.3g,%.3g scale %.3g,%.3g,%.3g%s%s%s\n",
+                      depth * 2, "", o.id.c_str(), o.name.c_str(),
+                      what.c_str(), t.t.x, t.t.y, t.t.z, t.r.x, t.r.y,
+                      t.r.z, t.s.x, t.s.y, t.s.z,
+                      o.keyed ? (" keys " + std::to_string(
+                                    o.transform.keys.size())).c_str() : "",
+                      s.active_camera == o.id ? "  (view)" : "",
+                      o.visible ? "" : "  hidden");
+          tree(o.id, depth + 1);
+        }
+      };
+      tree("", 0);
+      return 0;
+    };
+    if (sub == "new") {
+      std::string name;
+      bool empty = false;
+      for (std::size_t i = 2; i < args.size(); ++i) {
+        if (args[i] == "--empty") { empty = true; }
+        else { name = args[i]; }
+      }
+      auto sid = c.new_scene(*pid, name, empty);
+      if (!sid.ok()) {
+        return fail(sid.error());
+      }
+      std::printf("scene %s\n", sid->str().c_str());
+      return show(*sid, false);
+    }
+    if (args.size() < 3) {
+      return usage();
+    }
+    const auto sid = AssetId::parse(args[2]);
+    if (!sid) {
+      return usage();
+    }
+    if (sub == "show") {
+      return show(*sid, args.size() > 3 && args[3] == "--json");
+    }
+    if (sub == "plan") {
+      auto r = c.scene_plan(*pid, *sid);
+      if (!r.ok()) {
+        return fail(r.error());
+      }
+      std::printf("%s\n", to_text(*r, 2).c_str());
+      return 0;
+    }
+    Json op;
+    if (sub == "op" && args.size() > 3) {
+      op = Json::parse(args[3], nullptr, false);
+      if (!op.is_object()) {
+        return usage();
+      }
+    } else if (sub == "add" && args.size() > 3) {
+      const std::string what = args[3];
+      const auto& shapes = media::primitive_shapes();
+      if (std::find(shapes.begin(), shapes.end(), what) != shapes.end()) {
+        op = {{"op", "add"}, {"kind", "primitive"}, {"shape", what}};
+      } else if (what == "camera" || what == "light" || what == "group") {
+        op = {{"op", "add"}, {"kind", what}};
+      } else {
+        op = {{"op", "add"}, {"kind", "asset"}, {"asset", what}};
+      }
+      for (std::size_t i = 4; i + 1 < args.size(); i += 2) {
+        if (args[i] == "--at") {
+          double x = 0, y = 0, z = 0;
+          std::sscanf(args[i + 1].c_str(), "%lf,%lf,%lf", &x, &y, &z);
+          op["transform"] = {{"t", {x, y, z}}};
+        } else if (args[i] == "--parent") {
+          op["parent"] = args[i + 1];
+        }
+      }
+    } else {
+      return usage();
+    }
+    auto r = c.scene_op(*pid, *sid, op);
+    if (!r.ok()) {
+      return fail(r.error());
+    }
+    if (!r->empty()) {
+      std::printf("%s\n", to_text(*r).c_str());
+    }
+    return show(*sid, false);
   }
   if (cmd == "plan") {
     // THE MULTI-SHOT PLANNER (DESIGN §4aa, Controller::plan_op).
@@ -6982,6 +7484,9 @@ main(int argc, char** argv)
         std::sscanf(s.c_str(), "%dx%d", &req.width, &req.height);
       } else if (a == "--no-preview") {
         req.preview = false;
+      } else if (a == "--transparent") {
+        // A transparent background (Qwen-Image 2.1's RGBA).
+        req.transparent = true;
       } else if (a == "--tp") {
         // One rank of an H3 picture's DiT split with another Mac
         // (DESIGN §11c), as `video --tp` takes it.
@@ -7087,6 +7592,8 @@ main(int argc, char** argv)
       return fail(st.error());
     }
     double seconds = 0;
+    int chunks = 0, chunk_guide = 24, chunk_opening = 0;
+    bool pins_follow = false;
     for (std::size_t i = 2; i < args.size(); ++i) {
       const std::string& a = args[i];
       auto next = [&]() -> std::string {
@@ -7239,6 +7746,21 @@ main(int argc, char** argv)
         req.regenerate = false;
       } else if (a == "--no-preview") {
         req.preview = false;
+      } else if (a == "--attention") {
+        // An ATTENTION MAP as JSON (assist/attention-map.h): groups of
+        // the clip's frames and a map over them.
+        req.video_attention = Json::parse(next(), nullptr, false);
+        if (!req.video_attention.is_object()) {
+          return usage();
+        }
+      } else if (a == "--chunks") {
+        chunks = std::atoi(next().c_str());
+      } else if (a == "--chunk-guide") {
+        chunk_guide = std::atoi(next().c_str());
+      } else if (a == "--chunk-opening") {
+        chunk_opening = std::atoi(next().c_str());
+      } else if (a == "--pins-follow") {
+        pins_follow = true;
       } else {
         return usage();
       }
@@ -7246,6 +7768,16 @@ main(int argc, char** argv)
     if (seconds > 0 && req.frames <= 0) {
       req.frames = static_cast<int>(
           seconds * (req.fps > 0 ? req.fps : 24.0) + 0.5);
+    }
+    // A PSEUDO MULTI-SEGMENT: the clip in `chunks` near-equal chunks in
+    // one pass, each pair sharing `chunk_guide` frames both ways.
+    if (chunks >= 2) {
+      req.video_attention = assist::attention_preset(
+          req.frames > 0 ? req.frames : 124, chunks, chunk_guide,
+          chunk_opening);
+    }
+    if (pins_follow && req.video_attention.is_object()) {
+      req.video_attention["pins"] = "chunk";
     }
     if (repeat == 1) {
       auto j = c.generate_video(req);
@@ -7415,6 +7947,8 @@ main(int argc, char** argv)
           return fail(r.error());
         }
         req.assets.push_back(*r);
+      } else if (a == "--scene") {
+        req.scene = true;
       } else {
         return usage();
       }
@@ -7459,6 +7993,9 @@ main(int argc, char** argv)
       }
       std::printf("drawn: %s (%d errors)\n", started->asset.str().c_str(),
                   jget(ev.data, "errors", 0));
+      if (const Json sc = jget(ev.data, "scene", Json()); sc.is_object()) {
+        std::printf("a 3-D composition: %s\n", to_text(sc).c_str());
+      }
       return 0;
     }
   }
@@ -7478,6 +8015,28 @@ main(int argc, char** argv)
     auto pid = open_or_fail(c, args[0]);
     if (!pid.ok()) {
       return fail(pid.error());
+    }
+    // 3-D (DESIGN §6c): a scene, a mesh or a cloud as GLB or PLY.
+    {
+      std::string fmt, outp;
+      std::int64_t frame = -1;
+      for (std::size_t i = 2; i + 1 < args.size(); ++i) {
+        if (args[i] == "--format") { fmt = args[i + 1]; }
+        if (args[i] == "-o" || args[i] == "--output") { outp = args[i + 1]; }
+        if (args[i] == "--frame") { frame = std::atoll(args[i + 1].c_str()); }
+      }
+      if ((fmt == "glb" || fmt == "ply") && !outp.empty()) {
+        const auto sid = AssetId::parse(args[1]);
+        if (!sid) {
+          return usage();
+        }
+        auto r = c.export_scene(*pid, *sid, fs::absolute(outp), fmt, frame);
+        if (!r.ok()) {
+          return fail(r.error());
+        }
+        std::printf("saved %s  %s\n", outp.c_str(), to_text(*r).c_str());
+        return 0;
+      }
     }
     // A RefMod (DESIGN §4s): its .safetensors, as it is.
     if (const auto rid = AssetId::parse(args[1])) {

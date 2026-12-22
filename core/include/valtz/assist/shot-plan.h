@@ -91,7 +91,8 @@ std::int64_t snap_segment(std::int64_t frames, const PlanModel& m,
 //   remove_track   {"track"}
 //   add_block      {"track": a subject track's id | "actions" |
 //                   "camera" | "lighting" | "dialogue" | "foley" |
-//                   "ambience" | "music", "start"?, "end"?, "text"?,
+//                   "ambience" | "music" | "subtitles", "start"?,
+//                   "end"?, "text"?,
 //                   "shot"?,
 //                   "after": a block -- the "+": a copy of the last
 //                   block before, right after its end} -> made
@@ -114,8 +115,17 @@ std::int64_t snap_segment(std::int64_t frames, const PlanModel& m,
 //   remove_pin     {"pin"}
 //   add_segment    {"after"?: a segment, "frames"?} -> made
 //   set_segment    {"segment", model | preference | custom | tuning |
-//                   seed | continue | end | frames | regenerate}: a
-//                   model snaps its length; an end moves the next's start
+//                   seed | continue | end | frames | regenerate |
+//                   attention}: a model snaps its length; an end moves
+//                   the next's start (those after laid on, lengths
+//                   kept) -- with "seam": true, the SEAM moved: the
+//                   next's end kept, its length taking the change, both
+//                   snapped to their models; `attention` its map
+//                   (attention-map.h), null dense
+//   attention_preset {"segment", "chunks", "by": "equal" | "shots",
+//                   "guide", "opening", "pins": "all" | "chunk"}: a
+//                   PSEUDO MULTI-SEGMENT -- the segment's map made from a
+//                   preset (chunks < 2, not by shots: none)
 //   remove_segment {"segment"}: the one before reaches over its span
 //   set_prompt     {"segment", "text", "built", "enhanced", "shown"}
 //   add_take       {"segment", "asset", "prompt", "settings", "from",

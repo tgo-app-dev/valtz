@@ -87,7 +87,7 @@ extension AppDelegate {
                 + "output=\(m.dimensions.width)x\(m.dimensions.height) "
                 + "sizes=\(m.sizeClasses.map { "\($0)" }.joined(separator: ",")) "
                 + "regenerate=\(m.regenerateDraft.map { "\($0.width)x\($0.height)>\(m.dimensions.width)x\(m.dimensions.height)" } ?? (m.regenerateMissing ? "missing" : "-")) "
-                + "highRes=\(m.regenerateOffered == nil ? "-" : m.regenerateHighRes ? "on" : "off") tuneRegen=\(m.tuningRegenerates) "
+                + "highRes=\(m.regenerateOffered == nil ? "-" : m.regenerateHighRes ? "on" : "off") tuneRegen=\(m.tuningInfo?.tuning.twoPassBy ?? "-") "
                 + "leftOut=\(m.leftOutWeights(m.tuningInfo).joined(separator: "+").isEmpty ? "-" : m.leftOutWeights(m.tuningInfo).joined(separator: "+")) "
                 + "composer=\(Int(m.composerWidth))/\(Int(m.composerColumn)) "
                 + "drawers=\(m.drawerWidths.sorted { $0.key < $1.key }.map { "\($0.key):\(Int($0.value))" }.joined(separator: ",")) "

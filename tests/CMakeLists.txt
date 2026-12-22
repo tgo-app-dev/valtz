@@ -13,6 +13,9 @@ add_executable(valtz_test
   workspace-test.cc
   models-test.cc
   assist-test.cc
+  video-plan-test.cc
+  scene-test.cc
+  shader-msl-test.cc
   agent-test.cc
   serve-test.cc
   fleet-test.cc
@@ -21,16 +24,29 @@ add_executable(valtz_test
   model-input-test.cc
   gpu-planar-test.mm
   stamp-test.mm
+  frame-read-test.mm
   i18n-test.cc)
 # ARC for the stamp test's AVFoundation and ImageIO objects.
-set_source_files_properties(stamp-test.mm PROPERTIES COMPILE_OPTIONS
-  "-fobjc-arc")
+set_source_files_properties(stamp-test.mm frame-read-test.mm PROPERTIES
+  COMPILE_OPTIONS "-fobjc-arc")
 if(VALTZ_HAVE_VPIPE)
   # The valtz-vpipe plugin in a real vpipe session (no models needed).
-  # The summary stage's scene cuts are plain C++: tested here as well.
+  # The summary stage's scene cuts, the shot stage's detector and its
+  # optical flow are plain C++: tested here as well.
   target_sources(valtz_test PRIVATE vpipe-plugin-test.cc
+    shot-detect-test.cc
+    mirror-pose-test.cc
+    pose-tidy-test.cc
+    clay-test.cc
     graph-builder-test.cc
-    "${PROJECT_SOURCE_DIR}/vpipe-plugin/src/scene-cut.cc")
+    "${PROJECT_SOURCE_DIR}/vpipe-plugin/src/scene-cut.cc"
+    "${PROJECT_SOURCE_DIR}/vpipe-plugin/src/frame-fit.cc"
+    "${PROJECT_SOURCE_DIR}/vpipe-plugin/src/shot-detect.cc"
+    "${PROJECT_SOURCE_DIR}/vpipe-plugin/src/camera-motion.cc"
+    "${PROJECT_SOURCE_DIR}/vpipe-plugin/src/mirror-pose.cc"
+    "${PROJECT_SOURCE_DIR}/vpipe-plugin/src/mirror-record.cc"
+    "${PROJECT_SOURCE_DIR}/vpipe-plugin/src/pose-tidy.cc"
+    "${PROJECT_SOURCE_DIR}/vpipe-plugin/src/clay.cc")
   target_include_directories(valtz_test PRIVATE
     "${PROJECT_SOURCE_DIR}/vpipe-plugin/src")
   target_link_libraries(valtz_test PRIVATE valtz_vpipe_contract)

@@ -358,9 +358,15 @@ Result<Json>
 extract_json_object(std::string_view s)
 {
   if (auto j = first_json_object(s); j.ok()) {
-    // Closed early, it reads whole with keys left behind it: those too.
+    // Closed early, it reads whole with keys left behind it: those too
+    // -- the same object grown, every key of it there, never another
+    // (an object inside it, read first once the mending lost its way,
+    // with more keys than the reply's own).
     if (auto m = first_json_object(mended_json(s));
-        m.ok() && m->size() > j->size()) {
+        m.ok() && m->size() > j->size() &&
+        std::ranges::all_of(j->items(), [&](const auto& kv) {
+          return m->contains(kv.key());
+        })) {
       return m;
     }
     return j;

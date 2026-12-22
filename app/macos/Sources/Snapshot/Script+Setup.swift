@@ -52,7 +52,8 @@ extension AppDelegate {
         if let v = env["VALTZ_SNAPSHOT_MODALITY"],
            let v = Modality(rawValue: v) { m.setModality(v) }
         // Procedural's card: "1280x720" a still, "960x540:4" a clip
-        // of 4 s (DESIGN §4t).
+        // of 4 s (DESIGN §4t); ":scene" after either, a 3-D scene
+        // ("960x540:4:scene", "960x540:0:scene").
         if let v = env["VALTZ_SNAPSHOT_PROCEDURAL"] {
             let parts = v.split(separator: ":").map(String.init)
             let wh = (parts.first ?? "").split(separator: "x")
@@ -60,11 +61,17 @@ extension AppDelegate {
             if wh.count == 2 { m.setProceduralSize(wh[0], wh[1]) }
             m.proceduralSeconds = parts.count > 1
                 ? Double(parts[1]) ?? 0 : 0
+            m.proceduralScene = parts.count > 2 && parts[2] == "scene"
         }
         if let id = env["VALTZ_SNAPSHOT_MODEL"] { m.modelChoice = id }
         // The card's Latents row: a clip's kept with it ("1").
         if let v = env["VALTZ_SNAPSHOT_KEEP_LATENTS"] {
             m.keepLatents = v == "1"
+        }
+        // The card's Background row: a picture on a transparent
+        // background ("1"), where the model makes one.
+        if let v = env["VALTZ_SNAPSHOT_TRANSPARENT"] {
+            m.transparentBackground = v == "1"
         }
         // The card's High-res pass row past 768P: drafted and
         // regenerated ("on", the default) or one pass ("off").
@@ -284,8 +291,9 @@ extension AppDelegate {
         if let a = env["VALTZ_SNAPSHOT_APPEARANCE"] {
             m.setAppearance(dark: a == "dark")
         }
-        if env["VALTZ_SNAPSHOT_INSPECTOR"] != nil {
-            m.inspectorOpen = true
+        // Open by default; =0 shuts it.
+        if let i = env["VALTZ_SNAPSHOT_INSPECTOR"] {
+            m.inspectorOpen = i != "0"
         }
         if env["VALTZ_SNAPSHOT_STATUS_BAR"] != nil {
             m.showsStatusBar = true

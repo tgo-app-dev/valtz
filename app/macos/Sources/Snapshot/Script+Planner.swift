@@ -145,6 +145,60 @@ extension AppDelegate {
                         pl.pin(d.refs[i - 1].asset, at: n(a[2]))
                         try? await Task.sleep(for: .milliseconds(800))
                     }
+                // A segment's ATTENTION MAP as its section sets it:
+                // "attn:<n>:chunks=3,by=shots,guide=24,opening=16,
+                // pins=chunk" (its preset; "attn:<n>:off" dense),
+                // "attncell:<n>:<row>,<col>" a cell clicked,
+                // "attnedge:<n>:<group>,<frame>" an edge dragged there --
+                // each printing `snapshot: planner-attn`.
+                case "attn" where a.count > 2,
+                     "attncell" where a.count > 2,
+                     "attnedge" where a.count > 2:
+                    guard let id = seg(a[1]) else { break }
+                    let cur = pl.doc?.segments.first { $0.id == id }?
+                        .attention
+                    if a[0] == "attn" {
+                        if a[2] == "off" {
+                            pl.edit(["op": "set_segment", "segment": id,
+                                     "attention": NSNull()])
+                        } else {
+                            var op: [String: Any] = [
+                                "op": "attention_preset", "segment": id]
+                            for kv in a[2].split(separator: ",") {
+                                let p = kv.split(separator: "=")
+                                    .map(String.init)
+                                guard p.count == 2 else { continue }
+                                op[p[0]] = Int(p[1]) ?? p[1] as Any
+                            }
+                            pl.edit(op)
+                        }
+                    } else if var e = cur {
+                        let n = a[2].split(separator: ",")
+                            .compactMap { Int($0) }
+                        if n.count == 2, a[0] == "attncell",
+                           n[0] < e.map.count, n[1] < e.map.count {
+                            e.map[n[0]][n[1]].toggle()
+                        } else if n.count == 2, a[0] == "attnedge",
+                                  n[0] > 0, n[0] < e.groups.count {
+                            e.groups[n[0]].start = n[1]
+                        }
+                        e.edited = true
+                        pl.edit(["op": "set_segment", "segment": id,
+                                 "attention": e.json])
+                    }
+                    let now = pl.doc?.segments.first { $0.id == id }?
+                        .attention
+                    let groups = now.map { at in
+                        at.groups.indices.map {
+                            "\(at.label($0))@\(at.groups[$0].start)"
+                        }.joined(separator: ",")
+                    } ?? "-"
+                    let map = now.map {
+                        $0.map.map { $0.map { $0 ? "1" : "0" }.joined() }
+                            .joined(separator: "/")
+                    } ?? "-"
+                    FileHandle.standardError.write(Data(
+                        "snapshot: planner-attn \(step) groups=\(groups) map=\(map) pins=\(now?.pinsFollow == true ? "chunk" : "all") edited=\(now?.edited ?? false) available=\(pl.doc.map { _ in pl.mapsAttention(of: pl.doc!.segments.first { $0.id == id }!) } ?? false) banner=\(m.banner ?? "-")\n".utf8))
                 case "select" where a.count > 1:
                     let v = a.count > 2 ? a[2] : ""
                     switch a[1] {
@@ -237,6 +291,36 @@ extension AppDelegate {
                 case "edit":
                     // Edit's screen, the editor kept.
                     m.leaveGen()
+                // "winsize:<w>x<h>": the window resized (the stage column
+                // and the card keep their proportion) -- printing
+                // `snapshot: editor-size window= stage= card=`.
+                case "winsize" where a.count > 1:
+                    let z = a[1].split(separator: "x").compactMap {
+                        Double($0) }
+                    if z.count == 2, let w = m.editorWindow {
+                        var f = w.frame
+                        f.size = NSSize(width: z[0], height: z[1])
+                        w.setFrame(f, display: true)
+                    }
+                    try? await Task.sleep(for: .milliseconds(900))
+                    print("snapshot: editor-size window=\(a[1]) edge=\(EdgeGrip.GripView.editorShown.map { String(Int($0.convert($0.bounds, to: nil).midX)) } ?? "-")")
+                // "seamhover:<dx>": the pointer handed to the seam's
+                // hairline `dx` points right of the seam (negative: the
+                // stage's side) -- `snapshot: seam-hint near=`.
+                case "seamhover" where a.count > 1:
+                    if let h = SeamHint.HintView.shown, let w = h.window,
+                       let dx = Double(a[1]),
+                       let ev = NSEvent.mouseEvent(
+                           with: .mouseMoved,
+                           location: h.convert(NSPoint(
+                               x: h.seam + dx, y: h.bounds.midY), to: nil),
+                           modifierFlags: [], timestamp: 0,
+                           windowNumber: w.windowNumber, context: nil,
+                           eventNumber: 0, clickCount: 0, pressure: 0) {
+                        h.mouseMoved(with: ev)
+                    }
+                    try? await Task.sleep(for: .milliseconds(300))
+                    print("snapshot: seam-hint near=\(SeamHint.HintView.shown.map { String(format: "%.2f", $0.nearness) } ?? "-")")
                 case "editoredge" where a.count > 1:
                     // The editor's left edge dragged `dx` points (right:
                     // a wider stage), or `reset` as its double-click --
@@ -249,7 +333,7 @@ extension AppDelegate {
                         }
                     }
                     try? await Task.sleep(for: .milliseconds(500))
-                    print("snapshot: editor-edge mode=\(m.genMode ? "gen" : "edit") widths=\(m.editorStageWidths.sorted { $0.key < $1.key }.map { "\($0.key):\(Int($0.value))" }.joined(separator: ",")) grip=\(EdgeGrip.GripView.editorShown != nil)")
+                    print("snapshot: editor-edge mode=\(m.genMode ? "gen" : "edit") widths=\(m.editorStageWidths.sorted { $0.key < $1.key }.map { "\($0.key):\($0.value <= 1 ? String(format: "%.3f", $0.value) : String(Int($0.value)))" }.joined(separator: ",")) grip=\(EdgeGrip.GripView.editorShown != nil)")
                 // "savelib" / "newplan": the buttons by the plan's name --
                 // `snapshot: planner-keep plan= scratch= canSave= empty=
                 // tray= library=` (plans alone, `*` scratch).
@@ -308,6 +392,56 @@ extension AppDelegate {
                     pl.play(Float(a[1]) ?? 1)
                 case "pause":
                     pl.pause()
+                // "space": Space posted through the app's event path, the
+                // keyboard first taken from the timeline (as after a click
+                // on the playback row) -- `snapshot: planner-space plan=
+                // <rate> stage=<rate>` 0.6 s later.
+                // "source:on|off": the playback row's Source switch -- the
+                // clip the plan was written from in its takes' place.
+                case "source" where a.count > 1:
+                    pl.setShowSource(a[1] == "on")
+                    try? await Task.sleep(for: .milliseconds(1500))
+                    print("snapshot: planner-source on=\(pl.showSource) url=\(pl.sourceURL?.lastPathComponent ?? "-") reel=\(m.planReelShown) parts=\(pl.reel.cut?.parts.map { $0.url.lastPathComponent }.joined(separator: ",") ?? "-") ready=\(pl.reel.ready) at=\(pl.playhead) item=\(String(format: "%.2f", pl.reel.player.currentTime().seconds)) subtitles=\(pl.doc?.subtitles.count ?? 0)")
+                case "space":
+                    m.editorWindow?.makeFirstResponder(nil)
+                    AppDelegate.postSpace(m)
+                    try? await Task.sleep(for: .milliseconds(600))
+                    print("snapshot: planner-space plan=\(pl.playRate) stage=\(m.videoRate) gen=\(m.genPlayback.playing) reel=\(m.planReelShown ? pl.reel.player.rate : -1)")
+                // "edgeheld:<action n>:<start|end>:<frame>:<file.png>": an
+                // action's edge held mid-drag at that frame, the timeline
+                // drawn, then let go unmoved -- `snapshot: planner-edge
+                // line=<frames> snapped=`.
+                case "edgeheld" where a.count > 2:
+                    let q = step.split(separator: ":").map(String.init)
+                    guard q.count == 5, let d = pl.doc, let i = Int(q[1]),
+                          i >= 1, i <= d.actions.count,
+                          let f = Int(q[3]) else { break }
+                    func find(_ v: NSView) -> PlannerTimelineView? {
+                        if let t = v as? PlannerTimelineView,
+                           t.window != nil, !t.isHidden { return t }
+                        for c in v.subviews {
+                            if let t = find(c) { return t }
+                        }
+                        return nil
+                    }
+                    let b = d.actions[i - 1]
+                    let edge = q[2] == "start" ? -1 : 1
+                    for w in NSApp.windows {
+                        guard let root = w.contentView,
+                              let t = find(root) else { continue }
+                        t.dragging = PlannerTimelineView.Drag(
+                            kind: .actions, id: b.id, edge: edge,
+                            start: edge < 0 ? f : b.start,
+                            end: edge > 0 ? f : b.end, grab: f,
+                            origStart: b.start, origEnd: b.end, moved: true)
+                        t.needsDisplay = true
+                        try? await Task.sleep(for: .milliseconds(400))
+                        AppDelegate.drawWindow(to: q[4])
+                        print("snapshot: planner-edge line=\(f) snapped=\(d.segments.contains { $0.start == f || $0.end == f })")
+                        t.dragging = nil
+                        t.needsDisplay = true
+                        break
+                    }
                 // "reelcheck:<frame>:<seconds>[:<file>]": how smoothly the
                 // plan's movie plays (`snapshot: reel frames= passed=
                 // longest=<ms>@<frame>`), its frames drawn.
@@ -406,7 +540,21 @@ extension AppDelegate {
                         print("snapshot: plan-memory \(step) custom=\(c?.custom ?? false) preference=\(c?.preference ?? "-") plan=\(c?.tuning["steps"] ?? "-") panel=\(PlanSegmentTuning.shown?.tuningInfo?.tuning.numbers["steps"] ?? -1)")
                     }
                 case "step" where a.count > 1:
+                    AudioScrubber.lastFrames = 0
                     pl.step(n(a[1]))
+                    try? await Task.sleep(for: .milliseconds(500))
+                    print("snapshot: planner-step at=\(pl.playhead) heard=\(AudioScrubber.lastFrames)@\(String(format: "%.3f", AudioScrubber.lastPeak))")
+                // "genstage[:<asset>]": the plan's clip (or that asset) put
+                // on Gen's stage beneath it
+                // (as Write Plan from Gen leaves it), Gen shown.
+                case "genstage":
+                    m.showGen()
+                    if let id = a.count > 1 ? a[1] : pl.doc?.source,
+                       !id.isEmpty {
+                        m.sendToGenStage(id)
+                    }
+                    try? await Task.sleep(for: .milliseconds(800))
+                    print("snapshot: planner-genstage gen=\(m.genMode) items=\(m.genPlayback.isEmpty ? 0 : 1)")
                 case "event" where a.count > 1:
                     pl.event(next: a[1] == "next")
                 case "tune" where a.count > 1:
@@ -503,7 +651,8 @@ extension AppDelegate {
         if let spec = env["VALTZ_SNAPSHOT_TUNE_ROWS"], let m = model {
             func rows() -> [TuneRow] {
                 guard let info = m.tuningInfo else { return [] }
-                return TuneRows.plan(info.options, info)
+                return TuneRows.plan(info.options, info,
+                                     past: m.tuningPast != nil)
             }
             func combo(_ k: String) -> TuneCombo? {
                 rows().compactMap { r -> TuneCombo? in
@@ -518,6 +667,13 @@ extension AppDelegate {
                     let line = rows().map { r -> String in
                         switch r {
                         case .option(let o): return o.key
+                        case .refiner: return "refiner"
+                        case .size(let z):
+                            let t = m.tuningInfo?.tuning
+                            let d = t.flatMap { t in m.tuningSize.map {
+                                t.draftSize(of: $0, align: 32) } }
+                            return "size:\(t?.choices[z.by.key] ?? "-")="
+                                + "\(d?.width ?? 0)x\(d?.height ?? 0)"
                         case .menu(let w):
                             let items = w.items.map {
                                 $0.value + ($0.disabled ? "!" : "")
@@ -575,7 +731,7 @@ extension AppDelegate {
                     guard let c = combo(a[1]),
                           let seg = c.segments.first(where: { $0.id == a[2] })
                     else { continue }
-                    if seg.id == "off" {
+                    if seg.id == "off", seg.flags.isEmpty {
                         m.setTuning(c.master.key, flag: false)
                     } else {
                         m.setTunings(flags: seg.flags, choices: seg.choices,

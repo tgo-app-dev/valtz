@@ -1551,10 +1551,20 @@ TEST(models, two_passes_have_a_second_pass_of_their_own)
   h.two_pass_upscalers.insert("latent");
   CHECK(resolve_tuning(m, h, "quality", false, on)["two_pass_upscaler"] ==
         "latent");
+  // HyperFlow's adapter runs in both, its grid saying where the second
+  // starts; a method whose grid the engine cannot carry on gives way.
   on["hyperflow"] = true;
-  f = resolve_tuning(m, h, "quality", false, on);
-  CHECK(f["two_pass"] == true && f["hyperflow"] == false);
+  Json t = tuning_options(m, h, "quality", false, on);
+  f = t["values"];
+  CHECK(f["two_pass"] == true && f["hyperflow"] == true);
+  CHECK(t["set_by"]["two_pass_noise"] == "hyperflow");
   on.erase("hyperflow");
+  on["pika_flex"] = true;
+  h.pika_installed = true;
+  CHECK(resolve_tuning(m, h, "quality", false, on)["pika_flex"] == false);
+  h.two_pass_grids = true;
+  CHECK(resolve_tuning(m, h, "quality", false, on)["pika_flex"] == true);
+  on.erase("pika_flex");
   on["two_pass_sigmas"] = "[0.7, 0.4, 0]";
   on["video_sigmas"] = "0.7, 0.4, 0";  // a whole denoise starts at 1
   f = resolve_tuning(m, h, "quality", false, on);
@@ -1582,6 +1592,65 @@ TEST(models, two_passes_have_a_second_pass_of_their_own)
   CHECK(f["loras"][0]["on"] == true && f["loras"][0]["pass"] == 2);
   CHECK(f["steps"].get<int>() > 4);
   CHECK(!f["loras"][0].contains("second_scale"));
+}
+
+// TWO PASSES BY A REFINER: past the trained size, one here, on by itself
+// from a 768 draft; off said of it holds, and a whole save from a smaller
+// clip -- or from before there was a choice -- says nothing; a refiner
+// not here, and either beside HyperFlow H3 Flash, is the model's own.
+TEST(models, two_passes_are_a_refiners_past_the_trained_size)
+{
+  auto c = Catalog::builtin();
+  REQUIRE_OK(c);
+  const ModelEntry& m = *c->find("minimax-h3-fl2va");
+  TuningContext h;
+  h.matrix_cores = true;
+  h.ram_gb = 64;
+  h.two_pass = h.two_pass_grids = true;
+  h.two_pass_upscalers = {"latent"};
+  h.refiner = c->find("open-h3-regenerate-2k");
+  h.two_pass_refiners = {"regenerate"};
+  h.flash_installed = h.pi_dit_installed = true;
+  h.pi_adapters = {"4-dwd", "4"};
+  const auto at = [&](const Json& over) {
+    return resolve_tuning(m, h, "balanced", false, over);
+  };
+  Json f = at(Json::object());
+  CHECK(f["two_pass"] == false && f["two_pass_by"] == "own");
+  const Json small = f;
+  h.past = true;
+  f = at(Json::object());
+  CHECK(f["two_pass"] == true && f["two_pass_by"] == "regenerate");
+  CHECK(f["two_pass_size_by"] == "edge" && f["two_pass_edge"] == 768);
+  CHECK(!own_two_pass(f));
+  // Saved whole at a smaller size; an older save; off, said.
+  CHECK(at(small) == f);
+  CHECK(at({{"two_pass", false}, {"two_pass_scale", 0.6}}) == f);
+  CHECK(at({{"two_pass", false}})["two_pass"] == false);
+  Json off = f;
+  off["two_pass"] = false;
+  CHECK(at(off)["two_pass"] == false);
+  CHECK(at(f) == f);
+  // The model's own there, as asked; on alone says it too.
+  CHECK(own_two_pass(at({{"two_pass", true}})));
+  CHECK(own_two_pass(at({{"two_pass_by", "own"}})));
+  CHECK(at({{"two_pass_by", "regenerate-ic"}})["two_pass_by"] ==
+        "regenerate");
+  // What makes a clip in one pass there still does.
+  CHECK(at({{"pi_h3", true}})["two_pass"] == false);
+  CHECK(at({{"pi_h3", true}, {"pi_h3_vae", true}})["two_pass"] == true);
+  f = at({{"hyperflow_flash", true}});
+  CHECK(f["two_pass"] == false);
+  f = at({{"hyperflow_flash", true}, {"two_pass", true},
+          {"two_pass_by", "regenerate"}});
+  CHECK(own_two_pass(f) && f["hyperflow_flash"] == true);
+  // The draft's size, either way said.
+  CHECK(draft_size(at(Json::object()), 2560, 1440, 32) ==
+        std::pair(1376, 768));
+  CHECK(draft_size({{"two_pass_size_by", "ratio"}, {"two_pass_scale", 0.5}},
+                   1440, 2560, 32) == std::pair(736, 1280));
+  CHECK(draft_size({{"two_pass_size_by", "edge"}, {"two_pass_edge", 768}},
+                   1280, 704, 32) == std::pair(1280, 704));
 }
 
 // DWD UltraFrame (Ref2VA's, vpipe 483e1b2a): Custom's switch, offered
@@ -1629,6 +1698,18 @@ TEST(models, ultraframe_is_refs_two_stage_switch)
                            {"audio_shift", 3}});
   CHECK(f["ultraframe"] == true);
   CHECK(f["ultraframe_mode"] == "fast");
+  // Its draft is its release's share -- an older save's two passes' share
+  // is not it -- or the size said of it.
+  CHECK(std::abs(f["two_pass_scale"].get<double>() - 0.5333333) < 1e-9);
+  f = resolve_tuning(ref, h, "speed", false,
+                     {{"ultraframe", true}, {"two_pass", false},
+                      {"two_pass_scale", 0.8}});
+  CHECK(std::abs(f["two_pass_scale"].get<double>() - 0.5333333) < 1e-9);
+  f = resolve_tuning(ref, h, "speed", false,
+                     {{"ultraframe", true}, {"two_pass", false},
+                      {"two_pass_by", "own"}, {"two_pass_size_by", "edge"},
+                      {"two_pass_edge", 640}});
+  CHECK(f["two_pass_size_by"] == "edge" && f["two_pass_edge"] == 640);
   CHECK(f["pika_flex"] == false && f["motion_cache"] == false);
   CHECK(f["steps"] == 3 && f["video_shift"] == 12 && f["audio_shift"] == 6);
   for (const auto& l : f["loras"]) {
@@ -1868,7 +1949,8 @@ TEST(models, a_refiners_options_sit_in_its_models_custom)
   const Json rv = find(all, "regenerate_vdn");
   REQUIRE(rv.is_object());
   CHECK(rv["available"] == false && rv["why"] == "not-installed");
-  CHECK(rv["excludes"] == Json::array({"regenerate_sol_attn"}));
+  CHECK(rv["excludes"] == Json::array({"regenerate_sol_attn",
+                                       "regenerate_spark_attn"}));
   CHECK(find(all, "regenerate_vdn_range")["needs"] == "regenerate_vdn");
   CHECK(fv["regenerate_vdn"] == false);
   CHECK(fv["regenerate_vdn_range"] == 1);
@@ -2112,6 +2194,88 @@ TEST(models, sol_has_its_flavour_and_h3_a_threshold_a_step)
   CHECK(resolve_tuning(h3, t, "balanced", false,
                        {{"sol_threshold", "full"}})["sol_threshold"] ==
         "diag");
+}
+
+TEST(models, spark_attn_is_sols_alternative_where_the_engine_runs_it)
+{
+  auto c = Catalog::builtin();
+  REQUIRE_OK(c);
+  TuningContext t;
+  t.matrix_cores = true;
+  const auto option = [](const Json& all, std::string_view key) {
+    for (const auto& o : all["options"]) {
+      if (o["key"] == key) {
+        return o;
+      }
+    }
+    return Json();
+  };
+  const ModelEntry& h3 = *c->find("minimax-h3-fl2va");
+  // Every H3 mode's stage takes it; no other family's.
+  for (const char* id : {"minimax-h3-fl2va", "minimax-h3-ref2va",
+                         "minimax-h3-image", "p-h3-image",
+                         "open-h3-regenerate-2k",
+                         "open-h3-regenerate-2k-ic"}) {
+    const Json all = tuning_options(*c->find(id), t, "balanced", false);
+    const Json o = option(all, "spark_attn");
+    REQUIRE(o.is_object());
+    // An engine without it: offered, not to be had, the reason said.
+    CHECK(o["available"] == false && o["why"] == "needs-engine");
+    CHECK(all["values"]["spark_attn"] == false);
+  }
+  for (const char* id : {"krea2-turbo", "magi2-preview", "vosr"}) {
+    CHECK(option(tuning_options(*c->find(id), t, "balanced", false),
+                 "spark_attn").is_null());
+  }
+  // Asked for on an engine without it: not taken.
+  CHECK(resolve_tuning(h3, t, "balanced", false,
+                       {{"spark_attn", true}})["spark_attn"] == false);
+  t.spark = true;
+  for (const char* p : {"speed", "balanced", "quality"}) {
+    const Json all = tuning_options(h3, t, p, false);
+    CHECK(option(all, "spark_attn")["available"] == true);
+    CHECK(option(all, "spark_attn")["excludes"] ==
+          Json::array({"sol_attn"}));
+    // Off in every preset, at the release's share and parts.
+    CHECK(all["values"]["spark_attn"] == false);
+    CHECK(all["values"]["spark_topk"] == 0.1);
+    CHECK(all["values"]["spark_mode"] == "full");
+  }
+  const Json all = tuning_options(h3, t, "balanced", false);
+  CHECK(option(all, "spark_topk")["needs"] == "spark_attn");
+  CHECK(option(all, "spark_mode")["choices"] ==
+        Json::array({"full", "reblock_only", "reweight_only",
+                     "topk_only"}));
+  // On: Sol goes, whatever the preset or the request said.
+  Json v = resolve_tuning(h3, t, "speed", false,
+                          {{"spark_attn", true}, {"spark_topk", 0.25},
+                           {"spark_mode", "topk_only"}});
+  CHECK(v["spark_attn"] == true && v["sol_attn"] == false);
+  CHECK(v["spark_topk"] == 0.25 && v["spark_mode"] == "topk_only");
+  v = resolve_tuning(h3, t, "balanced", false,
+                     {{"sol_attn", true}, {"spark_attn", true}});
+  CHECK(v["spark_attn"] == true && v["sol_attn"] == false);
+  // Its share held to (0, 1]; a mode it does not list not taken.
+  v = resolve_tuning(h3, t, "balanced", false,
+                     {{"spark_attn", true}, {"spark_topk", 3.0},
+                      {"spark_mode", "sparse"}});
+  CHECK(v["spark_topk"] == 1.0 && v["spark_mode"] == "full");
+  // VDN's branch replaces both.
+  t.vdn_installed = true;
+  v = resolve_tuning(h3, t, "balanced", false,
+                     {{"vdn", true}, {"spark_attn", true}});
+  CHECK(v["vdn"] == true && v["spark_attn"] == false);
+  CHECK(option(all, "vdn")["excludes"] ==
+        Json::array({"sol_attn", "spark_attn"}));
+  // Past 768P the refine has its own, beside the draft's.
+  t.refiner = c->find("open-h3-regenerate-2k");
+  const Json past = tuning_options(h3, t, "balanced", false);
+  const Json r = option(past, "regenerate_spark_attn");
+  REQUIRE(r.is_object());
+  CHECK(r["available"] == true &&
+        r["excludes"] == Json::array({"regenerate_sol_attn"}));
+  CHECK(option(past, "regenerate_spark_topk")["needs"] ==
+        "regenerate_spark_attn");
 }
 
 TEST(models, the_int8_gemms_tier_is_a_choice)

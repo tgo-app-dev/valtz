@@ -163,6 +163,14 @@ Status sample_movie(const std::filesystem::path& src, double every,
 Result<PixelSize> sampled_size(const std::filesystem::path& src,
                                PixelSize most, int align);
 
+// The size a picture of `upright` size is handed to a graph at, its long
+// side at most `most`: its WIDTH a multiple of 64, its height following
+// its shape (even), so that it is cut by less than a pixel. vpipe's
+// decoder pads each row to a 32- or 64-byte pitch, and a stage that
+// copies a picture as packed rows (temporal-stack) shears one whose
+// width is not a multiple of it.
+PixelSize packed_size(PixelSize upright, int most);
+
 // A COMPOSITION's layers on its timeline (DESIGN §6a), as a writer or the
 // screen draws them: bottom first -- clips, pictures, markup, sounds --
 // each with its own tracks of keyframes (adjust, crop, turn) counted from

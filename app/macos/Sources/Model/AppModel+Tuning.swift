@@ -100,6 +100,8 @@ extension AppModel {
                                edit: tuningIsEdit,
                                continues: tuningContinues,
                                controls: controlItem != nil,
+                               size: tuningSize,
+                               regenerate: regenerateHighRes,
                                overrides: kept?.json ?? [:])
         tuningInfo = info
         if let info, customTunings[tuningKey] == nil
@@ -141,6 +143,8 @@ extension AppModel {
                                      edit: tuningIsEdit,
                                      continues: tuningContinues,
                                controls: controlItem != nil,
+                               size: tuningSize,
+                               regenerate: regenerateHighRes,
                                      overrides: json) else { return }
         tuningInfo = next
         customTunings[tuningKey] = next.tuning
@@ -150,7 +154,19 @@ extension AppModel {
     // TuningHost: the card's Custom, for the model Start runs.
     var tuningTitle: String { runningModelInfo?.name ?? "" }
 
-    var tuningRegenerates: Bool { regenerateDraft != nil }
+    /// The clip's, as Start asks for it.
+    var tuningSize: PixelSize? {
+        guard activeModality == .video else { return nil }
+        let d = dimensions
+        return PixelSize(width: d.width, height: d.height)
+    }
+
+    /// What of the size its options turn on: past the size the model was
+    /// trained at, its refiner here, regenerated or not.
+    var tuningPast: Bool? {
+        guard let r = videoRefiner, let d = tuningSize else { return nil }
+        return min(d.width, d.height) > r.above ? regenerateHighRes : nil
+    }
 
     var tuningCore: CoreService? { core }
 
@@ -183,6 +199,8 @@ extension AppModel {
                                        edit: tuningIsEdit,
                                        continues: tuningContinues,
                                controls: controlItem != nil,
+                               size: tuningSize,
+                               regenerate: regenerateHighRes,
                                        overrides: [:]) else { return }
         var t = preset.tuning
         for var l in before?.loras ?? []
@@ -196,7 +214,9 @@ extension AppModel {
         let info = core.tuning(model: runningModel, preference: p.rawValue,
                                edit: tuningIsEdit,
                                continues: tuningContinues,
-                               controls: controlItem != nil, overrides: t.json)
+                               controls: controlItem != nil,
+                               size: tuningSize,
+                               regenerate: regenerateHighRes, overrides: t.json)
             ?? preset
         tuningInfo = info
         customTunings[tuningKey] = info.tuning
@@ -248,7 +268,9 @@ extension AppModel {
         ]
         for (k, name) in names where t.flags[k] == true {
             // int8's tier, past its default: "int8 Per Token".
-            if k == "sol_attn", t.choices["sol_threshold"] == "exact" {
+            if k == "two_pass", let by = t.refinedBy {
+                parts.append(TuningPanel.choiceLabel("two_pass_by", by))
+            } else if k == "sol_attn", t.choices["sol_threshold"] == "exact" {
                 parts.append(String(localized: "Sol exact"))
             } else if k == "i8_gemm", let tier = t.choices["i8_gemm_tier"],
                tier != "accurate" {
@@ -780,6 +802,15 @@ extension AppModel {
     func setMicro(_ changes: [String: Any]) {
         guard let core else { return }
         let r = core.setMicro(changes)
+        if !r.ok { flash(r.message, level: .error) }
+        helpers = DTO.decode(HelperList.self, core.assistantsJSON())
+    }
+
+    /// A part of plan writing turned on or off (Settings › Agentic Helper
+    /// › Plan Writing).
+    func setPlanWriting(_ feature: String, _ value: Any) {
+        guard let core else { return }
+        let r = core.setPlanWriting([feature: value])
         if !r.ok { flash(r.message, level: .error) }
         helpers = DTO.decode(HelperList.self, core.assistantsJSON())
     }

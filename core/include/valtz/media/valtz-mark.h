@@ -6,7 +6,7 @@
 // Mark), which is Swift: tools/valtz-mark, a process of its own, draws it
 // -- the light sweep once, a clip; or settled, a still -- so valtzctl can
 // make it too, and it is drawn at each size asked, never scaled. The
-// sound is made here: a piano, synthesized.
+// sound is a recording, compiled in (core/resources/valtz-sonic-logo.m4a).
 
 #ifndef VALTZ_MEDIA_VALTZ_MARK_H
 #define VALTZ_MEDIA_VALTZ_MARK_H
@@ -15,22 +15,21 @@
 #include "valtz/base/result.h"
 
 #include <filesystem>
-#include <vector>
 
 namespace valtz::media {
 
-// How long the mark's clip and its sound run: the sweep's second, then
-// the chord ringing out.
-inline constexpr double kMarkSeconds = 1.5;
+// How long the mark's clip and its sound run: the sweep's second, the
+// mark held after it while the second chord rings out.
+inline constexpr double kMarkSeconds = 4.0;
 
-// The SONIC LOGO, interleaved stereo at `rate`, kMarkSeconds long: a
-// piano's A7(no3) -- A3 E4 G4 -- at 0, resolving at 350 ms to D/A -- A3
-// D4 F#4, the first chord damped as the second is struck -- then faded
-// out. Synthesized (partials of struck strings, three a note, detuned;
-// the hammer's knock), peaking at -3 dBFS.
-std::vector<float> sonic_logo(int rate);
-// It written as a 32-bit float WAV.
-Status write_sonic_logo(const std::filesystem::path& wav, int rate = 48000);
+// The SONIC LOGO written as a 32-bit float WAV: 48 kHz stereo,
+// kMarkSeconds long, decoded from the AAC Valtz carries (192 kb/s), peaking at -3 dBFS. A concert grand's A7(no3) -- A3 E4 G4 -- at 0,
+// resolving at 2 s to D/A -- A3 D4 F#4, softer, the first chord's pedal
+// lifted just before it -- in a small hall, faded out. Played on
+// recordings of Alexander Holm's Salamander Grand Piano (CC BY 3.0:
+// 3rd-party/salamander-grand-piano); tools/valtz-mark/sonic-logo.mm made
+// it.
+Status write_sonic_logo(const std::filesystem::path& wav);
 
 // The mark drawn (tools/valtz-mark): `frames` 0 a still (.png, its
 // transparency kept), else a clip of that many frames at `fps` (.mov,

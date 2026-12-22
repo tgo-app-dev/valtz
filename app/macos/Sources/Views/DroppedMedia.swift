@@ -184,7 +184,8 @@ enum DroppedMedia {
     }
 
     nonisolated private static func kind(_ u: URL) -> String? {
-        UTType(filenameExtension: u.pathExtension).flatMap { kind($0) }
+        AppModel.remuxKind(u)
+            ?? UTType(filenameExtension: u.pathExtension).flatMap { kind($0) }
     }
 
     /// The extension a file of that type is given: its link's own where
@@ -423,8 +424,9 @@ enum DroppedMedia {
             var dir: ObjCBool = false
             guard FileManager.default.fileExists(atPath: u.path,
                                                  isDirectory: &dir),
-                  !dir.boolValue,
-                  let t = UTType(filenameExtension: u.pathExtension)
+                  !dir.boolValue else { return false }
+            if AppModel.remuxKind(u) != nil { return true }
+            guard let t = UTType(filenameExtension: u.pathExtension)
             else { return false }
             return t.conforms(to: .image) || t.conforms(to: .audio)
                 || t.conforms(to: .movie) || t.conforms(to: .video)

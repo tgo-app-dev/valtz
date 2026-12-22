@@ -7,7 +7,9 @@
 #import <ImageIO/ImageIO.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
+#include <algorithm>
 #include <array>
+#include <cmath>
 #include <format>
 #include <optional>
 #include <string_view>
@@ -292,6 +294,41 @@ exif_all(const fs::path& src)
     Json out = whole_value(p, 0);
     return out.is_object() ? out : Json::object();
   }
+}
+
+double
+focal_px_of(const Json& exif, PixelSize view)
+{
+  if (view.width <= 0 || view.height <= 0 || !exif.is_object()) return 0;
+  const Json e = jget(exif, "Exif", Json::object());
+  auto num = [&](const char* k) {
+    const Json v = jget(e, k, Json());
+    if (v.is_number()) return v.get<double>();
+    if (v.is_array() && !v.empty() && v[0].is_number()) {
+      return v[0].get<double>();
+    }
+    return 0.0;
+  };
+  const double w = view.width, h = view.height;
+  double f = 0;
+  if (const double f35 = num("FocalLenIn35mmFilm"); f35 > 0) {
+    f = f35 * std::hypot(w, h) / std::hypot(36.0, 24.0);
+  } else if (const double fl = num("FocalLength"),
+             res = num("FocalPlaneXResolution");
+             fl > 0 && res > 0) {
+    // Its unit: 2 inch (the default), 3 cm, 4 mm, 5 um.
+    const int unit = static_cast<int>(num("FocalPlaneResolutionUnit"));
+    const double mm = unit == 3 ? 10 : unit == 4 ? 1
+                    : unit == 5 ? 0.001 : 25.4;
+    const double fw = jget(exif, "PixelWidth", 0.0);
+    const double fh = jget(exif, "PixelHeight", 0.0);
+    const double lng = std::max(fw, fh);
+    if (lng > 0) f = fl * res / mm * std::max(w, h) / lng;
+  }
+  if (!(f > 0)) return 0;
+  const double across = 2 * std::atan(0.5 * std::max(w, h) / f) * 180 /
+                        M_PI;
+  return across >= 10 && across <= 150 ? f : 0;
 }
 
 std::vector<std::uint8_t>

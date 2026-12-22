@@ -386,6 +386,7 @@ extension AppModel {
     /// Nothing on the stage: the mark again.
     func clearStage() {
         dropStackPlan()
+        scene3D.close()
         withAnimation(Self.motion) {
             stage = ViewerState()
             stageVisible = false
@@ -445,7 +446,16 @@ extension AppModel {
     func loadReferenceThumb(_ item: PromptAttachment) {
         // A RefMod is latents: its symbol is its picture.
         if item.kind == "refmod" { return }
-        let url = item.url
+        // A Matroska or an AVI: macOS reads its streams only once the
+        // import has copied them into a QuickTime file -- that file's
+        // frame, once there (`remuxedThumbs` asks again as it lands).
+        var read = item.url
+        if Self.readThroughRemux(read) {
+            guard let made = (item.asset.flatMap { asset(id: $0) }
+                ?? asset(forFile: read))?.url else { return }
+            read = made
+        }
+        let url = read
         let kind = item.kind
         let id = item.id
         Task { [weak self] in
@@ -460,6 +470,33 @@ extension AppModel {
                   self.promptAttachments.contains(where: { $0.id == id })
             else { return }
             self.referenceThumbs[id] = cg
+        }
+    }
+
+    /// A container AVFoundation opens only once the import has copied its
+    /// streams into a QuickTime file (the core's Controller::needs_remux).
+    nonisolated static func readThroughRemux(_ url: URL) -> Bool {
+        remuxKind(url) != nil
+    }
+
+    /// Its kind, said by its extension: macOS declares no type for a
+    /// Matroska or a WebM (Info.plist imports them, but a build run from
+    /// its folder may not be registered yet).
+    nonisolated static func remuxKind(_ url: URL) -> String? {
+        switch url.pathExtension.lowercased() {
+        case "mkv", "mk3d", "webm", "avi": "video"
+        case "mka": "audio"
+        default: nil
+        }
+    }
+
+    /// The row's Matroska and AVI files with no thumbnail yet: made now
+    /// that an import has landed (their copies' frames).
+    func remuxedThumbs() {
+        for item in promptAttachments
+        where referenceThumbs[item.id] == nil
+            && Self.readThroughRemux(item.url) {
+            loadReferenceThumb(item)
         }
     }
 
@@ -704,6 +741,9 @@ extension AppModel {
         if !negative.isEmpty { req["negative"] = negative }
         if let seed = Int64(seedText) { req["seed"] = seed }
         if !refs.isEmpty { req["references"] = refs }
+        if offersTransparent && transparentBackground {
+            req["transparent"] = true
+        }
         // A batch (Start's menu): that many pictures, one at the seed and
         // the rest after it, made together -- by Start itself too, as the
         // menu's row says.

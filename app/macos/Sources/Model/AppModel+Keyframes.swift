@@ -910,6 +910,12 @@ extension AppModel {
     /// player's: AVKit's took them only while its view had the keyboard,
     /// which a click on the transport gives the window.
     func trimKey(_ e: NSEvent) -> Bool {
+        // The planner's page shown: its timeline's playback takes the
+        // keys, never the clip left on the stage beneath its movie.
+        if planOwnsPlayback, let w = e.window, !(w is NSPanel),
+           editorWindow == nil || w === editorWindow {
+            return planKey(e)
+        }
         // The timeline steps too: a clip's frames, a still's pages.
         let timeline = timelineOpen && (clipOnStage || pagedOnStage)
         // A still's pages, the timeline not shown: as its page row
@@ -974,6 +980,11 @@ extension AppModel {
     /// player's own (AVKit takes Space when it has the keyboard), so the
     /// two never both toggle.
     func playerKey(_ e: NSEvent) -> Bool {
+        if e.keyCode == 49, planOwnsPlayback, fleetServing == nil,
+           let w = e.window, !(w is NSPanel),
+           editorWindow == nil || w === editorWindow {
+            return planKey(e)
+        }
         guard e.keyCode == 49, clipOnStage, fleetServing == nil,
               let w = e.window, !(w is NSPanel),
               editorWindow == nil || w === editorWindow else { return false }
@@ -1043,7 +1054,47 @@ extension AppModel {
     /// step a frame, and fast-forward / fast-rewind -- 2×, then 4× and 8×
     /// on each press.
     func playVideo(rate: Float) {
+        // The plan's movie playing over the stage: the clip beneath it
+        // stays still (two soundtracks at once otherwise).
+        if rate != 0, planOwnsPlayback,
+           planReelShown || planner.playRate != 0 { return }
         sendVideo(.play(rate))
+    }
+
+    /// The planner's page is shown: Space, ← →, ⌘← ⌘→, Home and End are
+    /// its timeline's -- the plan played, stepped -- wherever the
+    /// keyboard is but text, a list or a control.
+    var planOwnsPlayback: Bool { promptImmersive && isPlanner }
+
+    /// A key for the plan's playback, as its timeline takes it with the
+    /// keyboard. Handled -- true -- or left to go on.
+    func planKey(_ e: NSEvent) -> Bool {
+        guard let w = e.window else { return false }
+        let fr = w.firstResponder
+        // A button or a switch left with the keyboard by a click (the
+        // playback row's Source Clip) does not keep the plan's keys: they
+        // stopped working after the mouse had been used.
+        if fr is NSText || fr is NSTableView || fr is NSOutlineView
+            || fr is NSCollectionView
+            || (fr is NSControl && !(fr is NSButton))
+            || fr is PlannerTimelineView { return false }
+        let mods = e.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            .subtracting([.numericPad, .function, .capsLock])
+        let pl = planner
+        let n = mods.contains(.shift) ? 10 : 1
+        switch e.keyCode {
+        case 49 where mods.isEmpty:
+            if !e.isARepeat { pl.play(pl.playRate == 0 ? 1 : 0) }
+        case 123 where mods == .command: pl.event(next: false)
+        case 124 where mods == .command: pl.event(next: true)
+        case 123 where mods.subtracting(.shift).isEmpty: pl.step(-n)
+        case 124 where mods.subtracting(.shift).isEmpty: pl.step(n)
+        case 115 where mods.isEmpty: pl.pause(); pl.seek(0)
+        case 119 where mods.isEmpty:
+            pl.pause(); pl.seek(pl.doc?.length ?? 0)
+        default: return false
+        }
+        return true
     }
 
     /// A frame on or back; a sound steps 10 ms, and 1 ms with ⌥ held --

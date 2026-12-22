@@ -1022,6 +1022,7 @@ struct JobPhase: Equatable {
         case "speech": String(localized: "Speaking")
         case "transcribe": String(localized: "Transcribing")
         case "summarize": String(localized: "Summarizing")
+        case "shots": String(localized: "Finding shots")
         case "separate": String(localized: "Separating")
         case "denoise": kind == .audio ? String(localized: "Rendering")
             : String(localized: "Generating")

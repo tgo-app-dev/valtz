@@ -1158,6 +1158,7 @@ struct AssetsSection: View {
                     Button("New Composition") { model.newBlankAsset(.timeline) }
                     Button("New Still Composition") { model.newBlankAsset(.still) }
                     Button("New Audio") { model.newBlankAsset(.sound) }
+                    Button("New 3D Scene") { model.newScene() }
                 } label: {
                     Image(systemName: "plus.rectangle.on.folder")
                         .foregroundStyle(.secondary)
@@ -1922,6 +1923,16 @@ private struct AssetRow: View {
                         .disabled(!ready || model.agentHolds)
                         .help(ready ? op.help : op.needs)
                 }
+                // A MULTI-SHOT PLAN written from the clip (DESIGN §4ab):
+                // its shots, what is said and heard, what each shot shows.
+                if a.kind == "video",
+                   model.operation("shots")?.take("video")?.ready == true {
+                    Button("Write Multi-shot Plan from Video") {
+                        model.writePlanFromVideo(a.id, scratch: false)
+                    }
+                    .disabled(model.agentHolds)
+                    .help("A multi-shot plan laid on this clip's shots and their camera, what is said and heard in it, and what each shot shows -- each read as a task of its own -- opened in the planner")
+                }
                 // Its BEATS (DESIGN §4v), once detected: shown on its
                 // layers on every timeline -- events, drags snap to them
                 // -- or not.
@@ -1963,6 +1974,8 @@ private struct AssetRow: View {
                                 Text("Show Bookmarks from \(t.name)")
                             } else if t.isTranscript {
                                 Text("Show Transcript as Bookmarks")
+                            } else if t.isShots {
+                                Text("Show Shots as Bookmarks")
                             } else {
                                 Text("Show Summary as Bookmarks")
                             }
@@ -2045,6 +2058,12 @@ private struct AssetRow: View {
             // A prompt is words, a RefMod latents: its symbol is its
             // picture.
             if a.kind == "text" || a.kind == "refmod" { return }
+            // A 3-D asset: drawn by the app's renderer.
+            if model.isSceneAsset(a) {
+                image = SceneThumbnails.shared.image(
+                    for: a, model: model, pixels: tile ? 384 : 96)
+                return
+            }
             let id = a.id
             let px = tile ? 384 : 96
             image = await Task.detached(priority: .utility) {
@@ -2514,6 +2533,9 @@ private struct AssetRow: View {
         case "summarize-video": String(localized: "Summarized \(made)")
         case "separate-audio": String(localized: "Separated \(made)")
         case "track-beats": String(localized: "Beats found \(made)")
+        case "detect-shots": String(localized: "Shots found \(made)")
+        case _ where a.kind == "text" && (a.tags ?? []).contains("plan"):
+            String(localized: "Multi-shot plan")
         case "make-refmod": String(localized: "RefMod made \(made)")
         case "upscale-image", "upscale-video":
             String(localized: "Upscaled \(made)")

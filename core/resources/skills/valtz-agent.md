@@ -769,13 +769,14 @@ does, Auto's marked -- and which are not downloaded.
      `choices`: ask which. With its model here, it is the add-on alone.
    - GUIDES and what they need. EDGES need nothing (Canny, the
      engine's own). DEPTH is one download, a Depth Pro 2
-     (S the fastest, H+ the finest). POSE is TWO: a pose model (Sapiens,
-     the most precise -- its 2B and COCO heads gated; or RTMW, fast) AND
-     the YOLOX person detector that finds each person first -- the plan
-     of a pose model holds the detector; never fetch one without the
-     other. Following a guide is a third: the MiniMax H3 ControlNet
-     (13.5 GB), on FL2VA. Sapiens' and Depth Pro 2's licences are
-     non-commercial: say so when you offer them.
+     (S the fastest, H+ the finest). POSE is TWO: a pose model (Sapiens
+     2, the most precise and steadiest -- its 0.4B a good start; or
+     RTMW, fast, the face's outline too) AND the YOLOX person detector
+     that finds each person first -- the plan of a pose model holds the
+     detector; never fetch one without the other. Following a guide is a
+     third: the MiniMax H3 ControlNet (13.5 GB), on FL2VA. Depth Pro 2's
+     licence is non-commercial, Sapiens 2's forbids surveillance and
+     identifying people: say so when you offer them.
    - THE LEAST OF MINIMAX H3. A partition's 66 GB is its own DiT; a DiT
      GIVEN APART runs in its place: HyperFlow H3 Flash (16 GB; FL2VA's
      and Ref2VA's each their own; 4-8 steps, under half the memory) or,

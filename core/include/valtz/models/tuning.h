@@ -106,12 +106,25 @@
 //                          schedule and LoRAs above, enlarged, then
 //                          refined at the size, its sound carried through
 //                          both; no preset. A LoRA of the list runs in both
-//                          or one: its "pass" (0 both | 1 | 2)
-//   two_pass_scale real    the draft's side, of the clip's (0.4-1)
+//                          or one: its "pass" (0 both | 1 | 2). Or by a
+//                          refiner of NVIDIA's (two_pass_by): on by itself
+//                          past the size the model was trained at
+//   two_pass_by    choice  "own" | "regenerate" (Open-H3-Regenerate-2K) |
+//                          "regenerate-ic" (in context): what refines the
+//                          enlarged draft; a refiner's own options follow
+//                          kRegeneratePrefix
+//   two_pass_size_by
+//                  choice  "ratio" | "edge": how the draft's size is said
+//                          -- UltraFrame's too
+//   two_pass_scale real    its side, of the clip's (0.25-1)
+//   two_pass_edge  int     its short side in pixels (a refiner's 768)
 //   two_pass_upscaler
 //                  choice  "latent" | ultraframe_upscaler's pixel ones
 //   two_pass_noise real    the noise the second pass starts from
-//   two_pass_steps int     and its steps
+//   two_pass_steps int     and its steps -- under a method with a grid of
+//                          its own (catalog `two_pass.methods`: HyperFlow,
+//                          Flash, Pika H3 Flex, AnyFlow 2.0), that grid's
+//                          last ones, the noise theirs
 //   two_pass_sigmas
 //                  sigmas  its schedule as run, in place of those two
 //                          ("0.636,0.498,0.1579,0")
@@ -145,6 +158,15 @@
 //                          (catalog `accel`: `sol_tau_steps`, MiniMax
 //                          H3), a SCHEDULE: "1,1.5,1.75", a value a
 //                          denoising step, the last for the steps after
+//   spark_attn     bool    Spark-Attn (Spark-H3), Sol-Attn's alternative
+//                          on H3's attention: the video's queries and keys
+//                          regrouped per head, a share of key blocks
+//                          exact, the rest one reweighted term each.
+//                          Excludes sol_attn; where the catalog's `accel`
+//                          names it and the engine runs it
+//   spark_topk     real    its share of key blocks kept exact, (0, 1]
+//   spark_mode     choice  which of its parts run: "full" (the default),
+//                          "reblock_only", "reweight_only", "topk_only"
 //   motion_cache   bool    H3: MotionCache, reused forwards
 //   sage_attn      bool    SageAttention's int8 QK (M5 matrix cores)
 //   sage_pv8       bool    ...its P*V in int8 too (needs sage_attn); off
@@ -245,6 +267,7 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace valtz::models {
@@ -262,6 +285,18 @@ inline constexpr std::string_view kRegeneratePrefix = "regenerate_";
 // "2-dwd", "4" or "2" -- `pi_h3_steps` (4 by default) and `pi_h3_vae`
 // (off: DWD) -- the key of the catalog's `pi_h3.adapters`.
 std::string pi_h3_key(const Json& values);
+
+// Two passes on the model's OWN DiT in settled values: on, and not by a
+// refiner (`two_pass_by`; a recipe from before it, the model's own).
+bool own_two_pass(const Json& values);
+
+// The size a clip of `width` x `height` is DRAFTED at, as settled values
+// say (`two_pass_size_by`: a share of it, or its short side in pixels),
+// its shape on a grid of `align`; `scale` the share where none is said.
+// Never past the clip's own size -- a short side as long as the clip's,
+// or longer, is the clip's: nothing to enlarge.
+std::pair<int, int> draft_size(const Json& values, int width, int height,
+                               int align, double scale = 0.8);
 
 // What decides availability beyond the catalog: this install and Mac.
 struct TuningContext {
@@ -290,6 +325,18 @@ struct TuningContext {
   // upscalers' keys.
   bool two_pass = false;
   std::set<std::string> two_pass_upscalers;
+  // The engine runs a second pass under a method with a grid of its own.
+  bool two_pass_grids = false;
+  // The engine takes Spark-Attn where the model's stage does (catalog
+  // `accel`: `spark_attn`; Engine::spark_attention).
+  bool spark = false;
+  // The refiners running here, as `two_pass_by` names them ("regenerate",
+  // "regenerate-ic"), the one a clip takes by itself (`refiner`'s), and
+  // whether it does: the clip is PAST the size the model was trained at
+  // and is not asked for in one pass.
+  std::set<std::string> two_pass_refiners;
+  std::string refiner_by = "regenerate";
+  bool past = false;
   bool flash_installed = false;      // `hyperflow_flash.dit`
   bool taomate_installed = false;    // `taomate.lora`
   bool vdn_installed = false;        // `vdn.branch`

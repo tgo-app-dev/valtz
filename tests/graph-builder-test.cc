@@ -7,6 +7,10 @@
 #include "engine/vpipe/graph-builder.h"
 #include "engine/vpipe/guide-clean.h"
 #include "engine/vpipe/job-progress.h"
+#include "engine/vpipe/moving-cloud.h"
+#include "engine/vpipe/photo-views.h"
+#include "valtz/media/model-input.h"
+#include "valtz/assist/video-summary.h"
 #include "valtz/cache/cache-store.h"
 #include "valtz/models/catalog.h"
 #include "valtz-vpipe/exchange.h"
@@ -335,6 +339,21 @@ TEST(graph_builder, a_transcription_hears_one_channel)
   CHECK(jget<std::string>(config_of(tags), "model_kind", "") == "beats");
   CHECK(g->transcript_sink == "transcript-sink");
   CHECK(g->events_sink == "events-sink");
+  CHECK(src_of(tags, 0) == "pcm");
+  CHECK(!find_stage(g->spec, "load-voice"));
+
+  // The VOICE apart (a separator's vocals, DESIGN §4ab): what the voice
+  // detector and the speech model hear; the tagger the whole.
+  auto apart = vp::build_transcribe(job, "/tmp/x-mono.wav",
+                                    "/tmp/x-voice.wav");
+  REQUIRE_OK(apart);
+  const Json* lv = find_stage(apart->spec, "load-voice");
+  REQUIRE(lv && find_stage(apart->spec, "pcm-voice"));
+  CHECK(jget<std::string>(config_of(lv), "input_url", "") ==
+        "/tmp/x-voice.wav");
+  CHECK(src_of(find_stage(apart->spec, "asr"), 0) == "pcm-voice");
+  CHECK(src_of(find_stage(apart->spec, "voice"), 0) == "pcm-voice");
+  CHECK(src_of(find_stage(apart->spec, "tags"), 0) == "pcm");
 
   job.params.erase("tagger_path");
   job.params.erase("language");
@@ -1202,10 +1221,15 @@ TEST(graph_builder, a_video_summary_reads_sparse)
   REQUIRE(find_stage(g->spec, g->summary_sink));
   CHECK(src_of(find_stage(g->spec, g->summary_sink), 0) == "summary");
 
-  // A scene: 24 frames at most, two at least -- at eight a second, a
-  // second's eight; large frames on a short context, fewer a scene (two
-  // fifths of 32,768 tokens at 720 a frame: 18).
-  CHECK(jget(cfg, ex::kSummarySceneFrames, 0) == 24);
+  // A scene: as many frames as two fifths of the helper's context holds,
+  // two frames a block, up to 512 (262,144 tokens: 512); two at least --
+  // at eight a second, a second's eight; a shorter context, fewer (two
+  // fifths of 65,536 at 90 a frame: 291; of 32,768 at 360: 36). And
+  // within Qwen3-VL's video_max_pixels, 25,165,824 summed: cut where the
+  // picture changes, a scene of 544 x 320 closes at 144 frames, 576 x
+  // 320 at 136, 1152 x 640 at 34.
+  CHECK(jget(cfg, ex::kSummarySceneFrames, 0) == 144);
+  CHECK(!cfg.contains(ex::kSummaryScenePixels));
   CHECK(jget(cfg, ex::kSummaryMinFrames, 0) == 2);
   {
     JobSpec dense = job;
@@ -1215,14 +1239,49 @@ TEST(graph_builder, a_video_summary_reads_sparse)
     CHECK(dg->samples->every == 0.125);
     const Json dc = config_of(find_stage(dg->spec, "summary"));
     CHECK(jget(dc, ex::kSummaryMinFrames, 0) == 8);
-    CHECK(jget(dc, ex::kSummarySceneFrames, 0) == 24);
+    CHECK(jget(dc, ex::kSummarySceneFrames, 0) == 136);
     dense.params["every"] = 0.25;
     dense.params["context_tokens"] = 32768;
     dg = vp::build_summarize_video(dense, {1152, 640});
     REQUIRE_OK(dg);
     const Json hc = config_of(find_stage(dg->spec, "summary"));
     CHECK(jget(hc, ex::kSummaryMinFrames, 0) == 4);
-    CHECK(jget(hc, ex::kSummarySceneFrames, 0) == 18);
+    CHECK(jget(hc, ex::kSummarySceneFrames, 0) == 34);
+    dense.params["context_tokens"] = 65536;
+    dg = vp::build_summarize_video(dense, {576, 320});
+    REQUIRE_OK(dg);
+    CHECK(jget(config_of(find_stage(dg->spec, "summary")),
+               ex::kSummarySceneFrames, 0) == 136);
+    // No budget: the context's alone.
+    dense.params["scene_pixels"] = 0;
+    dg = vp::build_summarize_video(dense, {576, 320});
+    REQUIRE_OK(dg);
+    CHECK(jget(config_of(find_stage(dg->spec, "summary")),
+               ex::kSummarySceneFrames, 0) == 291);
+    dense.params["context_tokens"] = 32768;
+    dg = vp::build_summarize_video(dense, {1152, 640});
+    REQUIRE_OK(dg);
+    CHECK(jget(config_of(find_stage(dg->spec, "summary")),
+               ex::kSummarySceneFrames, 0) == 36);
+    dense.params.erase("scene_pixels");
+    dense.params.erase("context_tokens");
+    // Cut at given shots: every frame kept, each shrunk to the budget by
+    // the stage -- the scene's frames the context's.
+    // A clip's own frames faster than ten a second: kept so.
+    dense.params["every"] = 1.0 / 12;
+    dg = vp::build_summarize_video(dense, {576, 320});
+    REQUIRE_OK(dg);
+    CHECK(dg->samples->every == 1.0 / 12);
+    dense.params["every"] = 0.25;
+    dense.params["cuts"] = Json::array({4.0, 9.5});
+    dense.params["context_tokens"] = 262144;
+    dg = vp::build_summarize_video(dense, {864, 480});
+    REQUIRE_OK(dg);
+    const Json cc = config_of(find_stage(dg->spec, "summary"));
+    CHECK(jget<std::int64_t>(cc, ex::kSummaryScenePixels, 0) == 25165824);
+    CHECK(jget(cc, ex::kSummarySceneFrames, 0) == 512);
+    dense.params.erase("cuts");
+    dense.params.erase("context_tokens");
     // Portrait: the size as sampled.
     dg = vp::build_summarize_video(dense, {320, 576});
     REQUIRE_OK(dg);
@@ -1238,6 +1297,101 @@ TEST(graph_builder, a_video_summary_reads_sparse)
   CHECK(!vp::build_summarize_video(job, {0, 0}).ok());
   job.inputs.clear();
   CHECK(!vp::build_summarize_video(job, {544, 320}).ok());
+}
+
+// A clip's SHOTS (DESIGN §4ab): every frame, small, into the plugin's
+// shot stage, its beats to a sink -- and a summary told SHOT BY SHOT, cut
+// where they begin, each described to be made again.
+TEST(graph_builder, shots_are_read_from_every_frame)
+{
+  JobSpec job;
+  job.id = JobId::make();
+  job.op = std::string(kOpDetectShots);
+  JobInput in;
+  in.role = "source";
+  in.path = "/tmp/clip.mov";
+  in.info.type = media::MediaType::Video;
+  job.inputs.push_back(in);
+  job.params = {{"cut_threshold", 0.06}, {"min_shot_frames", 8}};
+  auto g = vp::build_detect_shots(job, {256, 144}, 1.0 / 24);
+  REQUIRE_OK(g);
+  REQUIRE(g->samples);
+  CHECK(g->samples->stage == "frames");
+  CHECK(std::abs(g->samples->every - 1.0 / 24) < 1e-12);
+  CHECK(g->samples->size.width == 256 && g->samples->size.height == 144);
+  CHECK(g->shots_sink == "shots-sink");
+  const Json* shots = find_stage(g->spec, "shots");
+  const Json* sink = find_stage(g->spec, "shots-sink");
+  REQUIRE(shots && sink);
+  CHECK(jget<std::string>(*shots, "type", "") == ex::kShotType);
+  CHECK(src_of(shots, 0) == "frames");
+  CHECK(src_of(sink, 0) == "shots");
+  const Json cfg = config_of(shots);
+  CHECK(jget(cfg, ex::kShotCutAt, 0.0) == 0.06);
+  CHECK(jget(cfg, ex::kShotMinFrames, 0) == 8);
+  // Its own defaults where none is asked.
+  job.params = Json::object();
+  g = vp::build_detect_shots(job, {256, 144}, 1.0 / 30);
+  REQUIRE_OK(g);
+  CHECK(!config_of(find_stage(g->spec, "shots")).contains(ex::kShotCutAt));
+  CHECK(!find_stage(g->spec, "detect"));  // no people: no second input
+  // With the people models: detected (on the GPU), tracked, told apart,
+  // into the shots' second port.
+  job.params = {{"detector_path", "/m/yolox.mlpackage"},
+                {"reid_dir", "/m/personvit"}};
+  g = vp::build_detect_shots(job, {640, 360}, 1.0 / 24);
+  REQUIRE_OK(g);
+  const Json* det = find_stage(g->spec, "detect");
+  const Json* trk = find_stage(g->spec, "track");
+  const Json* reid = find_stage(g->spec, "reid");
+  REQUIRE(det && trk && reid);
+  CHECK(jget<std::string>(*det, "type", "") == "yolo-detection");
+  CHECK(src_of(det, 0) == "frames");
+  CHECK(jget<std::string>(config_of(det), "model_path", "") ==
+        "/m/yolox.mlpackage");
+  CHECK(jget(config_of(det), "compute_units", 0) == 1);
+  CHECK(src_of(trk, 0) == "detect");
+  CHECK(jget<std::string>(*reid, "type", "") == "person-reid");
+  CHECK(jget<std::string>(config_of(reid), "hf_dir", "") == "/m/personvit");
+  CHECK(src_of(find_stage(g->spec, "shots"), 0) == "frames");
+  CHECK(src_of(find_stage(g->spec, "shots"), 1) == "reid");
+  // A letterbox's picture: the stage reads it alone.
+  job.params["area"] = Json::array({0.0, 0.122, 1.0, 0.878});
+  g = vp::build_detect_shots(job, {640, 360}, 1.0 / 24);
+  REQUIRE_OK(g);
+  const Json ac = config_of(find_stage(g->spec, "shots"));
+  CHECK(jget(ac, ex::kShotAreaY0, 0.0) == 0.122);
+  CHECK(jget(ac, ex::kShotAreaY1, 0.0) == 0.878);
+  CHECK(jget(ac, ex::kShotAreaX1, 0.0) == 1.0);
+  // Not a clip: refused.
+  job.inputs.front().info.type = media::MediaType::Image;
+  CHECK(!vp::build_detect_shots(job, {256, 144}, 1.0 / 24).ok());
+
+  JobSpec sum;
+  sum.id = JobId::make();
+  sum.op = std::string(kOpSummarizeVideo);
+  sum.model.dir = "/m/mlx-community/Qwen3.5-9B";
+  in.info.type = media::MediaType::Video;
+  sum.inputs.push_back(in);
+  sum.params = {{"every", 0.5}, {"cuts", Json::array({4.0, 6.75})},
+                {"prompt", "shots"}};
+  auto s = vp::build_summarize_video(sum, {544, 320});
+  REQUIRE_OK(s);
+  const Json sc = config_of(find_stage(s->spec, "summary"));
+  CHECK(jget(sc, ex::kSummaryCuts, Json()) == Json::array({4.0, 6.75}));
+  CHECK(jget<std::string>(sc, ex::kSummaryScenePrompt, "") ==
+        assist::kSummaryShotPrompt);
+  // Told in moments too: room for them.
+  CHECK(jget(sc, ex::kSummaryMaxTokens, 0) == 1024);
+  // A summary of its own: its cutter, the scene prompt.
+  sum.params = {{"every", 0.5}};
+  s = vp::build_summarize_video(sum, {544, 320});
+  REQUIRE_OK(s);
+  const Json own = config_of(find_stage(s->spec, "summary"));
+  CHECK(!own.contains(ex::kSummaryCuts));
+  CHECK(jget<std::string>(own, ex::kSummaryScenePrompt, "") ==
+        assist::kSummaryScenePrompt);
+  CHECK(!own.contains(ex::kSummaryMaxTokens));
 }
 
 TEST(graph_builder, export_graphs)
@@ -3563,6 +3717,19 @@ TEST(graph_builder, a_clip_is_made_in_two_passes)
   CHECK(jget<std::string>(config_of(refine), "pin_frames", "") == "12");
   CHECK(jget(config_of(find_stage(g->spec, "refine-config")),
              "refine_start_sigma", 0.0) == 0.636);
+  // Under a method with a grid of its own, the grid starts it; the draft
+  // by its short side.
+  JobSpec m = j;
+  m.params["tuning"]["pika_flex"] = true;
+  m.params["tuning"]["two_pass_size_by"] = "edge";
+  m.params["tuning"]["two_pass_edge"] = 480;
+  g = vp::build_video(m, std::nullopt, {});
+  REQUIRE_OK(g);
+  CHECK(!config_of(find_stage(g->spec, "refine-config"))
+             .contains("refine_start_sigma"));
+  CHECK(jget(config_of(find_stage(g->spec, "refine")), "steps", 0) == 3);
+  CHECK(jget(config_of(find_stage(g->spec, "generate-video")), "height",
+             0) == 480);
   // References: one encoding, read by both.
   std::vector<vp::RefMedia> refs(1);
   refs[0].path = "/r/hero.png";
@@ -4020,6 +4187,597 @@ TEST(graph_builder, a_clip_is_interpolated_by_rife)
 // by the plugin's valtz-depth-map -- or vpipe's colours -- read 8-bit at
 // its short side asked; its people's poses found by YOLOX, tracked by
 // ByteTrack, posed by RTMW and drawn by skeleton-to-video.
+// TO 3D (DESIGN §6c): the cut-out picture read by load-image, alpha kept,
+// into generate-mesh -> save-mesh (a .glb) with TRELLIS.2's companions,
+// or TripoSplat's config + generate-gaussians -> save-gaussians (a .ply),
+// no Sage on TripoSplat.
+// A SCENE's Gaussians (Depth Anything 3, vpipe's views-to-gaussians): its
+// views read whole and stacked as one beat, read at `process_res`, its
+// int8 tiers without Sage, written as a PLY.
+TEST(graph_builder, a_scene_is_made_gaussians_from_its_views)
+{
+  JobSpec j = job_for("da3-giant-1.1", kOpMakeGaussians);
+  j.model.dir = "/m/depth-anything/DA3-GIANT-1.1";
+  j.params = {{"seed", 3},
+              {"scene", true},
+              {"process_res", 756},
+              {"tuning", {{"i8_gemm", true}, {"i8_gemm_tier", "token"},
+                          {"sage_attn", true}, {"sage_pv8", true}}}};
+  CHECK(!vp::build_to_3d(j).ok());  // no views laid out yet
+  j.params["view_files"] = Json::array({"/out/v-000.jpg", "/out/v-001.jpg",
+                                        "/out/v-002.jpg"});
+  auto g = vp::build_to_3d(j);
+  REQUIRE_OK(g);
+  CHECK(g->output.extension() == ".ply");
+  const Json* rd = find_stage(g->spec, "read");
+  REQUIRE(rd != nullptr);
+  CHECK(jget<std::string>(*rd, "type", "") == "load-image");
+  CHECK((*rd)["config"]["url"].size() == 3);
+  CHECK((*rd)["config"]["url"][2] == "/out/v-002.jpg");
+  CHECK(!(*rd)["config"].contains("alpha"));  // read whole, no alpha
+  const Json* vw = find_stage(g->spec, "views");
+  REQUIRE(vw != nullptr);
+  CHECK(jget<std::string>(*vw, "type", "") == "temporal-stack");
+  CHECK(src_of(vw, 0) == "read");
+  CHECK((*vw)["config"]["mode"] == "video");
+  CHECK((*vw)["config"]["group_size"] == 3);
+  const Json* cf = find_stage(g->spec, "config");
+  REQUIRE(cf != nullptr);
+  CHECK(jget<std::string>(*cf, "type", "") ==
+        "depth-anything-3-model-config");
+  CHECK((*cf)["config"]["process_res"] == 756);
+  const Json* ga = find_stage(g->spec, "gaussians");
+  REQUIRE(ga != nullptr);
+  CHECK(jget<std::string>(*ga, "type", "") == "generate-gaussians");
+  CHECK(src_of(ga, 0) == "views");
+  CHECK(src_of(ga, 3) == "config");
+  const Json& gc = (*ga)["config"];
+  CHECK(gc["hf_dir"] == "/m/depth-anything/DA3-GIANT-1.1");
+  CHECK(gc["seed"] == 3);
+  CHECK(gc["i8_gemm_tier"] == "token");
+  CHECK(!gc.contains("sage_attn"));
+  CHECK(!gc.contains("sage_pv8"));
+  const Json* wr = find_stage(g->spec, "write");
+  REQUIRE(wr != nullptr);
+  CHECK(jget<std::string>(*wr, "type", "") == "save-gaussians");
+  CHECK(src_of(wr, 0) == "gaussians");
+  CHECK((*wr)["config"]["path"] == g->output.string());
+  // Every depth kept by vpipe -- the engine cuts by where each landed,
+  // the nearest 85% unasked -- and the cameras taken (port 1) for the
+  // cloud's own.
+  CHECK((*cf)["config"]["depth_percentile"] == 1.0);
+  CHECK(std::abs(g->far_keep - 0.85) < 1e-9);
+  REQUIRE(!g->cameras_sink.empty());
+  const Json* cs = find_stage(g->spec, g->cameras_sink);
+  REQUIRE(cs != nullptr);
+  CHECK(src_of(cs, 0) == "gaussians");
+  CHECK((*cs)["iports"][0]["oport"] == 1);
+  CHECK(!g->photo);
+  j.params["far_keep"] = 0.2;   // held to half at least
+  auto held = vp::build_to_3d(j);
+  REQUIRE_OK(held);
+  CHECK(std::abs(held->far_keep - 0.5) < 1e-9);
+  // The model guesses its camera (port 2 unwired).
+  CHECK(src_of(ga, 2).empty());
+  // A picture's OWN LENS is NEVER given to the model's Gaussians: the
+  // Giant's Gaussians from one posed view have no scale (NaN in the
+  // reference). Its cameras port stays unwired.
+  j.params["view_files"] = Json::array({"/out/v-000.jpg"});
+  j.params["lens_f_px"] = 1366.0;
+  j.params["view_width"] = 2048;
+  j.params["view_height"] = 1366;
+  j.params["lens_to_model"] = true;
+  auto lensed = vp::build_to_3d(j);
+  REQUIRE_OK(lensed);
+  const Json* lg = find_stage(lensed->spec, "gaussians");
+  REQUIRE(lg != nullptr);
+  CHECK(src_of(lg, 2).empty());
+  CHECK(!lensed->photo);
+}
+
+// A PHOTO'S CLOUD (Depth Anything 3's depth, ComfyUI's way): the views
+// read one a beat into depth-estimate on the model's own config -- a
+// picture as a picture, a clip's frames as one video -- its depth,
+// confidence and cameras (ports 0, 3, 4) and the views' pixels taken
+// through sinks for the engine to place; nothing written by vpipe.
+TEST(graph_builder, a_photo_is_made_a_cloud_from_its_depth)
+{
+  JobSpec j = job_for("da3-giant-1.1", kOpMakeGaussians);
+  j.model.dir = "/m/depth-anything/DA3-GIANT-1.1";
+  j.params = {{"seed", 3},
+              {"scene", true},
+              {"output", "photo"},
+              {"far_keep", 0.7},
+              {"process_res", 1008},
+              {"view_files", Json::array({"/out/v-000.jpg"})},
+              {"tuning", {{"i8_gemm", true}, {"sage_attn", true}}}};
+  auto g = vp::build_to_3d(j);
+  REQUIRE_OK(g);
+  REQUIRE(g->photo.has_value());
+  CHECK(std::abs(g->photo->far_keep - 0.7) < 1e-9);
+  // DEPTH PRO 2: its own config -- its focal-length estimator's folder,
+  // else none -- and its own arithmetic, SageAttention kept.
+  {
+    JobSpec dp = j;
+    dp.params["depth_pro"] = true;
+    dp.params["focal_dir"] = "/m/apple/DepthPro2-focal";
+    auto pg = vp::build_to_3d(dp);
+    REQUIRE_OK(pg);
+    const Json* pc = find_stage(pg->spec, "config");
+    REQUIRE(pc != nullptr);
+    CHECK(jget<std::string>(*pc, "type", "") == "depth-pro2-model-config");
+    CHECK((*pc)["config"]["focal_dir"] == "/m/apple/DepthPro2-focal");
+    const Json* pd = find_stage(pg->spec, "depth");
+    REQUIRE(pd != nullptr);
+    CHECK(src_of(pd, 2) == "config");
+    CHECK((*pd)["config"].contains("sage_attn"));
+    dp.params.erase("focal_dir");
+    auto none = vp::build_to_3d(dp);
+    REQUIRE_OK(none);
+    CHECK((*find_stage(none->spec, "config"))["config"]["focal_dir"] ==
+          "none");
+  }
+  // No sky asked (the Giant has no sky head): no sink for it.
+  CHECK(g->photo->sky_sink.empty());
+  {
+    // A single-picture model (DA3 Mono / Metric): its SKY taken too,
+    // depth-estimate's port 5.
+    JobSpec m = j;
+    m.params["sky"] = true;
+    auto mg = vp::build_to_3d(m);
+    REQUIRE_OK(mg);
+    REQUIRE(mg->photo.has_value());
+    REQUIRE(!mg->photo->sky_sink.empty());
+    const Json* ss = find_stage(mg->spec, mg->photo->sky_sink);
+    REQUIRE(ss != nullptr);
+    CHECK(src_of(ss, 0) == "depth");
+    CHECK((*ss)["iports"][0]["oport"] == 5);
+  }
+  // The least sure 40% dropped unasked; no lens, the model's camera.
+  CHECK(std::abs(g->photo->drop_confidence - 0.4) < 1e-9);
+  CHECK(g->photo->f_px == 0);
+  {
+    JobSpec l = j;
+    l.params["drop_confidence"] = 0.99;   // held to 0.95
+    l.params["lens_f_px"] = 1366.0;
+    l.params["view_width"] = 2048;
+    l.params["view_height"] = 1366;
+    auto lg = vp::build_to_3d(l);
+    REQUIRE_OK(lg);
+    REQUIRE(lg->photo.has_value());
+    CHECK(std::abs(lg->photo->drop_confidence - 0.95) < 1e-9);
+    CHECK(lg->photo->f_px == 1366.0);
+    CHECK(lg->photo->view_width == 2048 && lg->photo->view_height == 1366);
+    // An older vpipe: no f_px sent, the engine places the depths
+    // through the lens.
+    const Json* d0 = find_stage(lg->spec, "depth");
+    REQUIRE(d0 != nullptr);
+    CHECK(!(*d0)["config"].contains("f_px"));
+    // One that takes it (depth-anything3-picture/1): given to the model.
+    l.params["lens_to_model"] = true;
+    auto lm = vp::build_to_3d(l);
+    REQUIRE_OK(lm);
+    const Json* d1 = find_stage(lm->spec, "depth");
+    REQUIRE(d1 != nullptr);
+    CHECK((*d1)["config"]["f_px"] == 1366.0);
+    CHECK(lm->photo->f_px == 1366.0);
+    // A clip's frames: their camera the model's own.
+    l.params["view_files"] = Json::array({"/out/a.jpg", "/out/b.jpg"});
+    auto lc = vp::build_to_3d(l);
+    REQUIRE_OK(lc);
+    CHECK(lc->photo->f_px == 0);
+    const Json* d2 = find_stage(lc->spec, "depth");
+    REQUIRE(d2 != nullptr);
+    CHECK(!(*d2)["config"].contains("f_px"));
+  }
+  CHECK(find_stage(g->spec, "gaussians") == nullptr);
+  CHECK(find_stage(g->spec, "write") == nullptr);
+  CHECK(find_stage(g->spec, "views") == nullptr);   // not stacked
+  const Json* cf = find_stage(g->spec, "config");
+  REQUIRE(cf != nullptr);
+  CHECK(jget<std::string>(*cf, "type", "") ==
+        "depth-anything-3-model-config");
+  CHECK((*cf)["config"]["process_res"] == 1008);
+  const Json* de = find_stage(g->spec, "depth");
+  REQUIRE(de != nullptr);
+  CHECK(jget<std::string>(*de, "type", "") == "depth-estimate");
+  CHECK(src_of(de, 0) == "read");
+  CHECK(src_of(de, 2) == "config");
+  CHECK((*de)["config"]["hf_dir"] == "/m/depth-anything/DA3-GIANT-1.1");
+  CHECK((*de)["config"]["mode"] == "picture");
+  CHECK(!(*de)["config"].contains("sage_attn"));
+  auto sunk = [&](const std::string& id, const char* from, int port) {
+    const Json* s = find_stage(g->spec, id);
+    return s != nullptr && src_of(s, 0) == from &&
+           (*s)["iports"][0]["oport"] == port;
+  };
+  CHECK(sunk(g->photo->depth_sink, "depth", 0));
+  CHECK(sunk(g->photo->confidence_sink, "depth", 3));
+  CHECK(sunk(g->cameras_sink, "depth", 4));
+  CHECK(sunk(g->photo->pixels_sink, "read", 0));
+  // A clip's frames: one video, their cameras in one world.
+  j.params["view_files"] = Json::array({"/out/v-000.jpg", "/out/v-001.jpg"});
+  auto clip = vp::build_to_3d(j);
+  REQUIRE_OK(clip);
+  CHECK((*find_stage(clip->spec, "depth"))["config"]["mode"] == "video");
+  // A moving scene is never a photo's cloud.
+  j.params["moving"] = true;
+  auto mv = vp::build_to_3d(j);
+  REQUIRE_OK(mv);
+  CHECK(!mv->photo);
+}
+
+// What the photo's sinks hand over: vpipe.cameras/1 records read a view
+// each (several in one record too); depth and confidence (f32 or f16)
+// and pixels (u8 planes, an alpha left out) a view each, K rescaled to
+// the depth's size; a view without a camera refused. And a cloud vpipe
+// wrote given the first camera, its farthest Gaussians by their depth
+// along it left out past `far_keep`, its focus their median.
+TEST(graph_builder, a_photos_views_and_cameras_are_read)
+{
+  const Json rec1 = {{"views", Json::array({
+      {{"width", 8}, {"height", 4},
+       {"intrinsics", {4, 0, 4, 0, 4, 2, 0, 0, 1}},
+       {"extrinsics", {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 2, 0, 0, 0, 1}}},
+      {{"width", 8}, {"height", 4},
+       {"intrinsics", {5, 0, 4, 0, 5, 2, 0, 0, 1}}}})}};
+  const Json rec2 = {{"views", Json::array({{{"width", 8}, {"height", 4}}})}};
+  const auto cams = vp::camera_views({rec1, rec2});
+  REQUIRE(cams.size() == 3);
+  CHECK(cams[0].has_k && cams[0].has_w2c);
+  CHECK(cams[0].w2c[11] == 2);
+  CHECK(cams[1].has_k && !cams[1].has_w2c);
+  CHECK(cams[1].K[0] == 5);
+  CHECK(!cams[2].has_k);
+
+  auto f32 = [](int w, int h, float v) {
+    std::vector<float> f(std::size_t(w) * h, v);
+    std::vector<std::uint8_t> b(f.size() * 4);
+    std::memcpy(b.data(), f.data(), b.size());
+    return make_owned_tensor(Tensor::DType::F32, {1, h, w}, std::move(b),
+                             Json::object());
+  };
+  auto f16 = [](int w, int h, float v) {
+    std::vector<_Float16> f(std::size_t(w) * h, _Float16(v));
+    std::vector<std::uint8_t> b(f.size() * 2);
+    std::memcpy(b.data(), f.data(), b.size());
+    return make_owned_tensor(Tensor::DType::F16, {1, h, w}, std::move(b),
+                             Json::object());
+  };
+  // Pixels RGBA at twice the depth's size: red 10, green 20, blue 30.
+  std::vector<std::uint8_t> px(4 * 16 * 8, 0);
+  std::fill(px.begin(), px.begin() + 128, 10);
+  std::fill(px.begin() + 128, px.begin() + 256, 20);
+  std::fill(px.begin() + 256, px.begin() + 384, 30);
+  auto pixels = make_owned_tensor(Tensor::DType::U8, {4, 8, 16}, px,
+                                  Json::object());
+  // The camera given at 16 x 8 (twice the depth): K halved for it.
+  vp::CameraView big = cams[0];
+  big.width = 16;
+  big.height = 8;
+  big.K = {8, 0, 8, 0, 8, 4, 0, 0, 1};
+  auto views = vp::photo_views({f32(8, 4, 2.0f), f32(8, 4, 3.0f)},
+                               {f16(8, 4, 1.0f)}, {pixels, nullptr},
+                               {big, cams[1]});
+  REQUIRE_OK(views);
+  REQUIRE(views->size() == 2);
+  const media::PhotoView& v0 = (*views)[0];
+  CHECK(v0.width == 8 && v0.height == 4);
+  CHECK(v0.depth[5] == 2.0f);
+  CHECK(v0.confidence.size() == 32);
+  CHECK(v0.K[0] == 4 && v0.K[2] == 4 && v0.K[4] == 4 && v0.K[5] == 2);
+  CHECK(v0.w2c[11] == 2);
+  CHECK(v0.rgb_width == 16 && v0.rgb.size() == 3 * 128);
+  CHECK(v0.rgb[0] == 10 && v0.rgb[128] == 20 && v0.rgb[256] == 30);
+  CHECK((*views)[1].confidence.empty());
+  CHECK((*views)[1].rgb.empty());
+  CHECK(v0.sky.empty());
+  // Depth Pro 2's camera: no record, its depth's sideband's focal length,
+  // the principal point its middle; none where a depth says none.
+  {
+    auto dp = f32(8, 4, 2.0f);
+    auto withf = std::make_shared<Tensor>(*dp);
+    withf->meta = {{"focal_length_px", 6.0}};
+    const auto pc = vp::cameras_of_depth({withf});
+    REQUIRE(pc.size() == 1);
+    CHECK(pc[0].has_k && pc[0].width == 8 && pc[0].height == 4);
+    CHECK(pc[0].K == (std::array<double, 9>{6, 0, 4, 0, 6, 2, 0, 0, 1}));
+    CHECK(vp::cameras_of_depth({dp}).empty());
+    CHECK(vp::cameras_of_depth({withf, dp}).empty());
+  }
+  // A sky score where the model gives one: kept as the view's.
+  {
+    auto sk = vp::photo_views({f32(8, 4, 2.0f)}, {}, {}, {cams[0]},
+                              {f32(8, 4, 0.75f)});
+    REQUIRE_OK(sk);
+    REQUIRE((*sk)[0].sky.size() == 32);
+    CHECK((*sk)[0].sky[9] == 0.75f);
+    // ...one of another size: none.
+    auto off = vp::photo_views({f32(8, 4, 2.0f)}, {}, {}, {cams[0]},
+                               {f32(4, 4, 0.75f)});
+    REQUIRE_OK(off);
+    CHECK((*off)[0].sky.empty());
+  }
+  // A picture of an odd width, its rows padded to a pitch (load-image's
+  // decoder): read by its strides. 5 wide, 8 a row; each pixel its
+  // channel x 100 + row x 10 + column, the padding 255.
+  {
+    std::vector<std::uint8_t> padded(3 * 4 * 8, 255);
+    for (int c = 0; c < 3; ++c) {
+      for (int y = 0; y < 4; ++y) {
+        for (int x = 0; x < 5; ++x) {
+          padded[std::size_t(c * 32 + y * 8 + x)] =
+              std::uint8_t(c * 100 + y * 10 + x);
+        }
+      }
+    }
+    auto base = make_owned_tensor(Tensor::DType::U8, {3, 4, 8}, padded,
+                                  Json::object());
+    auto odd = std::make_shared<Tensor>(*base);
+    odd->shape = {3, 4, 5};
+    odd->strides = {32, 8, 1};
+    auto v = vp::photo_views({f32(8, 4, 2.0f)}, {}, {odd}, {cams[0]});
+    REQUIRE_OK(v);
+    const media::PhotoView& o = (*v)[0];
+    REQUIRE(o.rgb_width == 5 && o.rgb_height == 4 && o.rgb.size() == 60);
+    bool all = true;
+    for (int c = 0; c < 3; ++c) {
+      for (int y = 0; y < 4; ++y) {
+        for (int x = 0; x < 5; ++x) {
+          all = all && o.rgb[std::size_t(c * 20 + y * 5 + x)] ==
+                           c * 100 + y * 10 + x;
+        }
+      }
+    }
+    CHECK(all);
+  }
+  // The size a picture is handed over at: a width of 64s, the shape kept.
+  {
+    const media::PixelSize a = media::packed_size({7327, 4887}, 2048);
+    CHECK(a.width == 2048 && a.height == 1366);
+    const media::PixelSize b = media::packed_size({4887, 7327}, 2048);
+    CHECK(b.width == 1344 && b.height == 2016);
+    const media::PixelSize c = media::packed_size({1281, 726}, 2048);
+    CHECK(c.width == 1280 && c.height == 726);
+    const media::PixelSize d = media::packed_size({472, 1024}, 1024);
+    CHECK(d.width == 448 && d.height == 972);
+    const media::PixelSize e = media::packed_size({30, 20}, 1024);
+    CHECK(e.width == 64 && e.height == 42);
+  }
+  CHECK(!vp::photo_views({f32(8, 4, 2.0f)}, {}, {}, {cams[2]}).ok());
+  CHECK(!vp::photo_views({}, {}, {}, {}).ok());
+
+  // vpipe's cloud: ten Gaussians straight ahead of an unmoved camera,
+  // OpenCV's z 1 .. 10 (Valtz's y).
+  media::Splats s;
+  s.count = 10;
+  for (int i = 0; i < 10; ++i) {
+    s.position.insert(s.position.end(), {0, float(i + 1), 0});
+    s.scale.insert(s.scale.end(), {-3, -3, -3});
+    s.rotation.insert(s.rotation.end(), {1, 0, 0, 0});
+    s.opacity.push_back(1);
+    s.dc.insert(s.dc.end(), {0, 0, 0});
+  }
+  const fs::path ply = fs::temp_directory_path() / "valtz-stamp-test.ply";
+  REQUIRE_OK(media::write_splats_ply({{&s, media::mat4_identity()}}, ply));
+  vp::CameraView id;
+  id.has_k = true;
+  id.width = 8;
+  id.height = 4;
+  id.K = {4, 0, 4, 0, 4, 2, 0, 0, 1};
+  REQUIRE_OK(vp::stamp_camera(ply, id, 0.7));
+  auto back = media::read_splats(ply);
+  REQUIRE_OK(back);
+  CHECK(back->count == 7);   // depths 1 .. 7 kept
+  for (std::size_t i = 0; i < back->count; ++i) {
+    CHECK(back->position[i * 3 + 1] <= 7.0001f);
+  }
+  REQUIRE(back->camera.present);
+  CHECK(std::abs(back->camera.forward.y - 1) < 1e-9);
+  CHECK(std::abs(back->camera.focus - 4) < 1e-6);   // 1 .. 7's median
+  // 2 atan(half its height / fy): 2 atan(2 / 4).
+  CHECK(std::abs(back->camera.yfov - 2 * std::atan(0.5) * 180 / M_PI) <
+        1e-6);
+  fs::remove(ply);
+}
+
+// A clip made MOVING Gaussians (NoPo4D, vpipe 5312e37a): its frames one
+// camera's, read at 448, SH degree 0, its record taken whole through a
+// valtz-sink -- nothing baked, nothing written by vpipe -- and the seconds
+// its frames span carried for the cloud's time.
+TEST(graph_builder, a_clip_is_made_moving_gaussians)
+{
+  JobSpec j = job_for("nopo4d", kOpMakeGaussians);
+  j.model.dir = "/m/bralani01/nopo4d";
+  j.params = {{"seed", 2},
+              {"scene", true},
+              {"moving", true},
+              {"process_res", 448},
+              {"moving_duration", 2.79},
+              {"view_files", Json::array({"/out/v-000.jpg",
+                                          "/out/v-001.jpg"})},
+              {"tuning", {{"i8_gemm", true}, {"sage_attn", true}}}};
+  auto g = vp::build_to_3d(j);
+  REQUIRE_OK(g);
+  const Json* cf = find_stage(g->spec, "config");
+  REQUIRE(cf != nullptr);
+  CHECK(jget<std::string>(*cf, "type", "") == "nopo4d-model-config");
+  CHECK((*cf)["config"]["cameras"] == 1);
+  CHECK((*cf)["config"]["process_res"] == 448);
+  CHECK((*cf)["config"]["sh_degree"] == 0);
+  const Json* ga = find_stage(g->spec, "gaussians");
+  REQUIRE(ga != nullptr);
+  CHECK(src_of(ga, 0) == "views");
+  CHECK(src_of(ga, 3) == "config");
+  CHECK(!(*ga)["config"].contains("sage_attn"));
+  CHECK(find_stage(g->spec, "write") == nullptr);  // no bake by vpipe
+  REQUIRE(!g->gaussians_sink.empty());
+  const Json* sk = find_stage(g->spec, g->gaussians_sink);
+  REQUIRE(sk != nullptr);
+  CHECK(src_of(sk, 0) == "gaussians");
+  CHECK(std::abs(g->moving_duration - 2.79) < 1e-9);
+  // A scene that does not move (Depth Anything 3): written by vpipe.
+  j.params.erase("moving");
+  auto still = vp::build_to_3d(j);
+  REQUIRE_OK(still);
+  CHECK(still->gaussians_sink.empty());
+  CHECK(find_stage(still->spec, "write") != nullptr);
+}
+
+// vpipe's moving record, in glTF's axes, made Valtz's moving cloud: a
+// point and a velocity at (x, -z, y), a rotation turned +90 about X, an
+// angular velocity left in the Gaussian's own frame, opacity a logit, a
+// scale its log, the colour's and the opacity's DC terms kept.
+TEST(graph_builder, a_moving_record_is_valtzs_moving_cloud)
+{
+  const auto f32 = [](std::vector<std::int64_t> shape,
+                      std::vector<float> v) {
+    std::vector<std::uint8_t> b(v.size() * 4);
+    std::memcpy(b.data(), v.data(), b.size());
+    return make_owned_tensor(Tensor::DType::F32, std::move(shape),
+                             std::move(b), Json::object());
+  };
+  std::map<std::string, TensorPtr> items = {
+      {"positions", f32({1, 3}, {1, 2, 3})},
+      {"scales", f32({1, 3}, {0.5f, 1, 2})},
+      {"rotations", f32({1, 4}, {1, 0, 0, 0})},      // w x y z: none
+      {"opacities", f32({1}, {0.5f})},
+      {"sh", f32({1, 1, 3}, {0.1f, 0.2f, 0.3f})},
+      {"times", f32({1}, {0.25f})},
+      {"time_variances", f32({1}, {0.02f})},
+      {"velocities_forward", f32({1, 3}, {0, 1, 0})},  // up, in glTF
+      {"velocities_backward", f32({1, 3}, {0, 0, 1})}, // toward the viewer
+      {"angular_velocities_forward", f32({1, 3}, {0, 0, 3})},
+      {"angular_velocities_backward", f32({1, 3}, {0, 0, 0})},
+      {"opacity_sh", f32({1, 1}, {0.4f})},
+  };
+  auto c = vp::moving_cloud(items, 2.5);
+  REQUIRE_OK(c);
+  REQUIRE(c->count == 1);
+  CHECK(c->moving);
+  CHECK(std::abs(c->duration - 2.5) < 1e-9);
+  const auto near = [](double a, double b) { return std::abs(a - b) < 1e-5; };
+  CHECK(near(c->position[0], 1) && near(c->position[1], -3) &&
+        near(c->position[2], 2));
+  CHECK(near(c->vel_fwd[0], 0) && near(c->vel_fwd[1], 0) &&
+        near(c->vel_fwd[2], 1));                    // up is Valtz's +Z
+  CHECK(near(c->vel_bwd[0], 0) && near(c->vel_bwd[1], -1) &&
+        near(c->vel_bwd[2], 0));                    // toward: -Y
+  CHECK(near(c->omega_fwd[2], 3));                  // its own frame
+  // No turn in glTF is +90 about X in Valtz: (h, h, 0, 0).
+  CHECK(near(c->rotation[0], std::sqrt(0.5)) &&
+        near(c->rotation[1], std::sqrt(0.5)) && near(c->rotation[2], 0) &&
+        near(c->rotation[3], 0));
+  CHECK(near(c->opacity[0], 0));                    // logit(0.5)
+  CHECK(near(c->scale[0], std::log(0.5)) && near(c->scale[2], std::log(2)));
+  CHECK(near(c->dc[1], 0.2));
+  CHECK(near(c->time[0], 0.25) && near(c->time_var[0], 0.02));
+  CHECK(near(c->opacity_dc[0], 0.4));
+  // No motion items: a still cloud.
+  for (const char* k : {"times", "time_variances", "velocities_forward",
+                        "velocities_backward", "angular_velocities_forward",
+                        "angular_velocities_backward", "opacity_sh"}) {
+    items.erase(k);
+  }
+  auto still = vp::moving_cloud(items, 2.5);
+  REQUIRE_OK(still);
+  CHECK(!still->moving);
+}
+
+TEST(graph_builder, a_picture_is_made_a_mesh_or_gaussians)
+{
+  JobSpec j = job_for("trellis2-4b", kOpMakeMesh);
+  j.model.dir = "/m/microsoft/TRELLIS.2-4B";
+  j.params = {{"seed", 9},
+              {"pipeline", "512"},
+              {"texture", "vertex"},
+              {"faces", 200000},
+              {"texture_size", 1024},
+              {"steps", 0},
+              {"ss_decoder_dir", "/m/microsoft/TRELLIS-image-large"},
+              {"image_encoder_dir", "/m/facebook/dinov3"},
+              {"tuning", {{"i8_gemm", true}, {"i8_gemm_tier", "token"},
+                          {"sage_attn", true}, {"sage_pv8", true}}}};
+  CHECK(!vp::build_to_3d(j).ok());  // no picture cut out yet
+  j.params["picture"] = "/out/cut.png";
+  auto g = vp::build_to_3d(j);
+  REQUIRE_OK(g);
+  CHECK(g->output.extension() == ".glb");
+  const Json* rd = find_stage(g->spec, "read");
+  REQUIRE(rd != nullptr);
+  CHECK(jget<std::string>(*rd, "type", "") == "load-image");
+  CHECK((*rd)["config"]["alpha"] == "keep");
+  CHECK((*rd)["config"]["url"][0] == "/out/cut.png");
+  const Json* me = find_stage(g->spec, "mesh");
+  REQUIRE(me != nullptr);
+  CHECK(jget<std::string>(*me, "type", "") == "generate-mesh");
+  CHECK(src_of(me, 0) == "read");
+  const Json& mc = (*me)["config"];
+  CHECK(mc["hf_dir"] == "/m/microsoft/TRELLIS.2-4B");
+  CHECK(mc["pipeline"] == "512");
+  CHECK(mc["texture"] == "vertex");
+  CHECK(mc["faces"] == 200000);
+  CHECK(mc["texture_size"] == 1024);
+  CHECK(mc["seed"] == 9);
+  CHECK(!mc.contains("steps"));  // 0: the release's own
+  CHECK(mc["ss_decoder"] == "/m/microsoft/TRELLIS-image-large");
+  CHECK(mc["image_encoder"] == "/m/facebook/dinov3");
+  CHECK(mc["i8_gemm_tier"] == "token");
+  CHECK(mc["sage_attn"] == true);
+  const Json* wr = find_stage(g->spec, "write");
+  REQUIRE(wr != nullptr);
+  CHECK(jget<std::string>(*wr, "type", "") == "save-mesh");
+  CHECK(src_of(wr, 0) == "mesh");
+  CHECK((*wr)["config"]["path"] == g->output.string());
+
+  // Pixal3D: POSED VIEWS from a folder, no picture read; NAF beside the
+  // image encoder.
+  JobSpec px = job_for("pixal3d", kOpMakeMesh);
+  px.model.dir = "/m/TencentARC/Pixal3D";
+  px.params = {{"picture", "/out/cut.png"}, {"views", "/out/j-views"},
+               {"pipeline", "auto"},
+               {"image_encoder_dir", "/m/facebook/dinov3"},
+               {"naf_dir", "/m/valeoai/NAF/naf_release.pth"}};
+  auto pg = vp::build_to_3d(px);
+  REQUIRE_OK(pg);
+  CHECK(find_stage(pg->spec, "read") == nullptr);
+  const Json* pm = find_stage(pg->spec, "mesh");
+  REQUIRE(pm != nullptr);
+  CHECK(jget(*pm, "iports", Json::array()).empty());
+  CHECK((*pm)["config"]["views"] == "/out/j-views");
+  CHECK((*pm)["config"]["naf"] == "/m/valeoai/NAF/naf_release.pth");
+  CHECK((*pm)["config"]["pipeline"] == "auto");
+  CHECK(!(*pm)["config"].contains("ss_decoder"));
+
+  JobSpec k = job_for("triposplat", kOpMakeGaussians);
+  k.model.dir = "/m/VAST-AI/TripoSplat";
+  k.params = {{"seed", 3}, {"picture", "/out/cut.png"}, {"steps", 12},
+              {"guidance_scale", 2.5}, {"gaussians", 65536},
+              {"tuning", {{"i8_gemm", true}, {"i8_gemm_tier", "token"},
+                          {"sage_attn", true}}}};
+  auto h = vp::build_to_3d(k);
+  REQUIRE_OK(h);
+  CHECK(h->output.extension() == ".ply");
+  const Json* cf = find_stage(h->spec, "config");
+  REQUIRE(cf != nullptr);
+  CHECK(jget<std::string>(*cf, "type", "") == "triposplat-model-config");
+  CHECK((*cf)["config"]["steps"] == 12);
+  CHECK((*cf)["config"]["guidance_scale"] == 2.5);
+  CHECK((*cf)["config"]["gaussians"] == 65536);
+  const Json* ga = find_stage(h->spec, "gaussians");
+  REQUIRE(ga != nullptr);
+  CHECK(jget<std::string>(*ga, "type", "") == "generate-gaussians");
+  CHECK(src_of(ga, 0) == "read");
+  CHECK(src_of(ga, 3) == "config");
+  CHECK((*ga)["config"]["seed"] == 3);
+  CHECK((*ga)["config"]["i8_gemm_tier"] == "token");
+  CHECK(!(*ga)["config"].contains("sage_attn"));
+  const Json* hw = find_stage(h->spec, "write");
+  REQUIRE(hw != nullptr);
+  CHECK(jget<std::string>(*hw, "type", "") == "save-gaussians");
+  CHECK(src_of(hw, 0) == "gaussians");
+}
+
 TEST(graph_builder, a_guide_is_a_clips_depth_or_its_poses)
 {
   JobSpec j = job_for("depth-pro2-s", kOpEstimateDepth);
@@ -4077,6 +4835,7 @@ TEST(graph_builder, a_guide_is_a_clips_depth_or_its_poses)
   p.params = {{"short_side", 0}, {"family", "rtmw"}, {"batch", 8},
               {"flip_test", true}, {"detector_path", "/m/yolox.mlpackage"},
               {"confidence", 0.4}, {"keypoint_score", 0.3},
+              {"score_scale", 0.1},
               {"style", "openpose"}, {"face", false}, {"over", "picture"},
               {"intermediate", "prores422hq"}};
   p.inputs = {in};
@@ -4095,11 +4854,50 @@ TEST(graph_builder, a_guide_is_a_clips_depth_or_its_poses)
   CHECK(jget<std::string>(*find_stage(ps->spec, "pose-config"), "type",
                           "") == "rtmw-pose-model-config");
   CHECK(!config_of(po).contains("i8_gemm"));
+  // Its own cut on its own scale (RTMW's raw peaks): 0.3 of 0...1.
+  CHECK(std::abs(jget(config_of(po), "min_keypoint_score", 0.0) - 3.0) <
+        1e-9);
+  // EVERY pose guide's records tidied: scores onto 0...1 by the model's
+  // factor, sprawled hands out -- what the drawing reads.
+  const Json* ti = find_stage(ps->spec, "tidy");
+  REQUIRE(ti != nullptr);
+  CHECK(jget<std::string>(*ti, "type", "") == ex::kPoseTidyType);
+  CHECK(src_of(ti, 0) == "pose");
+  CHECK(jget(config_of(ti), ex::kPoseTidyScale, 0.0) == 0.1);
   const Json* dr = find_stage(ps->spec, "draw");
   CHECK(jget<std::string>(*dr, "type", "") == "skeleton-to-video");
+  CHECK(src_of(dr, 0) == "tidy");
+  CHECK(jget(config_of(dr), "min_keypoint_score", 0.0) == 0.3);
   CHECK(src_of(dr, 1) == "read");  // over the picture
   CHECK(!jget(config_of(dr), "face", true));
   CHECK(jget(config_of(dr), "width", 0) == 1280);
+  CHECK(find_stage(ps->spec, "mirror") == nullptr);
+  // A DANCER AND THEIR MIRROR: the plugin's mirror-pose between the poses
+  // and the drawing, the frames through it beside them (drawn over).
+  p.params["mirror"] = true;
+  p.params["mirror_window"] = 5000;
+  auto mp = vp::build_guide(p);
+  REQUIRE_OK(mp);
+  const Json* mi = find_stage(mp->spec, "mirror");
+  REQUIRE(mi != nullptr);
+  CHECK(jget<std::string>(*mi, "type", "") == ex::kMirrorPoseType);
+  CHECK(src_of(mi, 0) == "tidy");
+  CHECK(src_of(mi, 1) == "read");
+  CHECK(jget(config_of(mi), ex::kMirrorPoseWindow, 0) == 900);  // held
+  CHECK(jget(config_of(mi), ex::kMirrorPoseScore, 0.0) == 0.3);
+  const Json* md = find_stage(mp->spec, "draw");
+  CHECK(src_of(md, 0) == "mirror");
+  CHECK(src_of(md, 1) == "mirror");
+  CHECK(jget(md->at("iports").at(1), "oport", -1) == 1);
+  // On black: no frames through it.
+  p.params["over"] = "black";
+  auto mb = vp::build_guide(p);
+  REQUIRE_OK(mb);
+  CHECK(src_of(find_stage(mb->spec, "mirror"), 1) == "<none>");
+  CHECK(src_of(find_stage(mb->spec, "draw"), 1) == "<none>");
+  p.params.erase("mirror");
+  p.params.erase("mirror_window");
+  p.params["over"] = "picture";
   // Sapiens' gated mirror: its checkpoint by file. No detector: the
   // picture one person.
   p.params["family"] = "sapiens";
@@ -4111,6 +4909,14 @@ TEST(graph_builder, a_guide_is_a_clips_depth_or_its_poses)
   CHECK(jget<std::string>(*find_stage(sp->spec, "pose-config"), "type",
                           "") == "sapiens-pose-model-config");
   CHECK(src_of(find_stage(sp->spec, "pose"), 1).empty());
+  // Sapiens' heatmap peaks are on 0...1 already: its factor 1, unless told.
+  p.params.erase("score_scale");
+  auto s1 = vp::build_guide(p);
+  REQUIRE_OK(s1);
+  CHECK(jget(config_of(find_stage(s1->spec, "tidy")), ex::kPoseTidyScale,
+             0.0) == 1.0);
+  CHECK(jget(config_of(find_stage(s1->spec, "pose")), "min_keypoint_score",
+             0.0) == 0.3);
 
   // Edges: no model -- edge-detect's Canny on the frames read 8-bit.
   JobSpec e = job_for("", kOpExtractEdges);
@@ -4943,6 +5749,91 @@ TEST(graph_builder, magi2_makes_a_clip_and_refines_it_past_540p)
 // at the size asked (Open-H3-Regenerate-2K, DESIGN §4q): the draft's
 // latent itself -- never decoded -- enlarged by the latent upscaler and
 // refined in three steps under the merged LoRA; the draft's soundtrack.
+TEST(graph_builder, spark_attn_reaches_every_h3_denoise)
+{
+  // A clip in one pass: the switch, its share where not the release's,
+  // its mode where not "full" -- never Sol's keys beside it.
+  JobSpec j = job_for("minimax-h3-fl2va", kOpGenerateVideo);
+  j.params = {{"prompt", "a fox in snow"}, {"width", 832},
+              {"height", 480}, {"frames", 39}, {"steps", 8}, {"seed", 7},
+              {"tuning", {{"spark_attn", true}, {"spark_topk", 0.2},
+                          {"spark_mode", "full"}, {"sage_attn", true},
+                          {"sol_tau", 1.0}}}};
+  auto g = vp::build_video(j, std::nullopt);
+  REQUIRE_OK(g);
+  Json gc = config_of(find_stage(g->spec, "generate-video"));
+  CHECK(jget(gc, "spark_attn", false) && jget(gc, "sage_attn", false));
+  CHECK(jget(gc, "spark_topk", 0.0) == 0.2);
+  CHECK(!gc.contains("spark_mode") && !gc.contains("sol_attn") &&
+        !gc.contains("sol_threshold"));
+  // Off: none of its keys (a job's graph as it always was).
+  j.params["tuning"] = {{"spark_attn", false}, {"spark_topk", 0.2},
+                        {"spark_mode", "topk_only"}};
+  g = vp::build_video(j, std::nullopt);
+  REQUIRE_OK(g);
+  gc = config_of(find_stage(g->spec, "generate-video"));
+  for (const char* k : {"spark_attn", "spark_topk", "spark_mode"}) {
+    CHECK(!gc.contains(k));
+  }
+  // Both asked (a settled tuning never has both): Sol's, as vpipe would
+  // refuse the two.
+  j.params["tuning"] = {{"spark_attn", true}, {"sol_attn", true}};
+  g = vp::build_video(j, std::nullopt);
+  REQUIRE_OK(g);
+  gc = config_of(find_stage(g->spec, "generate-video"));
+  CHECK(jget(gc, "sol_attn", false) && !gc.contains("spark_attn"));
+  // TWO PASSES: the second pass's denoise as the first's.
+  j.params["width"] = 1376;
+  j.params["height"] = 768;
+  j.model.latent_upscaler = "/m/up/latent.safetensors";
+  j.params["tuning"] = {{"two_pass", true}, {"two_pass_scale", 0.8},
+                        {"two_pass_upscaler", "latent"},
+                        {"spark_attn", true},
+                        {"spark_mode", "reblock_only"}};
+  g = vp::build_video(j, std::nullopt);
+  REQUIRE_OK(g);
+  for (const char* id : {"generate-video", "refine"}) {
+    const Json* st = find_stage(g->spec, id);
+    REQUIRE(st);
+    CHECK(jget(config_of(st), "spark_attn", false));
+    CHECK(jget<std::string>(config_of(st), "spark_mode", "") ==
+          "reblock_only");
+  }
+  CHECK(!config_of(find_stage(g->spec, "latent-upscale"))
+             .contains("spark_attn"));
+  // PAST 768P: the 2K refine its own (its tuning), the draft the clip's.
+  JobSpec r = job_for("minimax-h3-fl2va", kOpGenerateVideo);
+  r.params = {{"prompt", "a lighthouse at dusk"}, {"width", 2560},
+              {"height", 1440}, {"frames", 39}, {"steps", 8},
+              {"seed", 7},
+              {"draft", {{"width", 1376}, {"height", 768}}},
+              {"regenerate", "open-h3-regenerate-2k"},
+              {"tuning", {{"sol_attn", true}}},
+              {"regenerate_tuning",
+               {{"spark_attn", true}, {"spark_topk", 0.15}}},
+              {"regenerate_spec", {{"steps", 3}}}};
+  r.model.regenerate_lora = "/m/regen/lora/open_h3_regenerate_2k_lora.st";
+  r.model.latent_upscaler = "/m/regen/latent_upsampler/up.safetensors";
+  g = vp::build_video(r, std::nullopt);
+  REQUIRE_OK(g);
+  const Json dc = config_of(find_stage(g->spec, "generate-video"));
+  const Json rc = config_of(find_stage(g->spec, "regenerate"));
+  CHECK(jget(dc, "sol_attn", false) && !dc.contains("spark_attn"));
+  CHECK(jget(rc, "spark_attn", false) && !rc.contains("sol_attn"));
+  CHECK(jget(rc, "spark_topk", 0.0) == 0.15);
+  // MiniMax-H3-Image's one frame alike.
+  JobSpec p = job_for("minimax-h3-image", kOpGenerateImage);
+  p.model.encoder = "/models/MiniMaxAI/MiniMax-H3/FL2VA";
+  p.params["width"] = 4096;
+  p.params["height"] = 4096;
+  p.params["tuning"] = {{"spark_attn", true}};
+  auto pg = vp::build_text_to_image(p);
+  REQUIRE_OK(pg);
+  const Json* pgen = find_stage(pg->spec, "generate-video");
+  REQUIRE(pgen);
+  CHECK(jget(config_of(pgen), "spark_attn", false));
+}
+
 TEST(graph_builder, a_clip_past_768p_is_drafted_and_regenerated)
 {
   JobSpec j = job_for("minimax-h3-fl2va", kOpGenerateVideo);
@@ -7282,4 +8173,152 @@ TEST(graph_builder, vidu_s3_avatar_and_editing_are_one_stage)
   vp::ViduMedia mute = a;
   mute.audio.clear();
   CHECK(!vp::build_vidu(j, mute).ok());
+}
+
+TEST(graph_builder, an_attention_map_reaches_the_model_config)
+{
+  // A pseudo multi-segment: the controller's keys on H3's model config,
+  // the pins following their chunk where asked.
+  JobSpec j = job_for("minimax-h3-fl2va", kOpGenerateVideo);
+  j.params = {{"prompt", "a fox in snow"}, {"width", 832},
+              {"height", 480}, {"frames", 124}, {"steps", 8}, {"seed", 7},
+              {"tuning", {{"spark_attn", true}, {"sage_attn", true}}},
+              {"video_attention",
+               {{"map", "[[1,1,0],[1,1,1],[0,1,1]]"},
+                {"chunk_frames", "15,6,16"},
+                {"pins", "chunk"}}}};
+  auto g = vp::build_video(j, std::nullopt);
+  REQUIRE_OK(g);
+  Json mc = config_of(find_stage(g->spec, "minimax-h3-model-config"));
+  CHECK(jget<std::string>(mc, "video_attention_map", "") ==
+        "[[1,1,0],[1,1,1],[0,1,1]]");
+  CHECK(jget<std::string>(mc, "video_attention_chunk_frames", "") ==
+        "15,6,16");
+  CHECK(jget<std::string>(mc, "video_attention_pins", "") == "chunk");
+  // Spark (or Sol, Sage) beside it, as ever: on generate-video.
+  CHECK(jget(config_of(find_stage(g->spec, "generate-video")),
+             "spark_attn", false));
+  // Pins attended by every chunk: vpipe's default, unsaid.
+  j.params["video_attention"]["pins"] = "all";
+  g = vp::build_video(j, std::nullopt);
+  REQUIRE_OK(g);
+  mc = config_of(find_stage(g->spec, "minimax-h3-model-config"));
+  CHECK(!mc.contains("video_attention_pins"));
+  // TWO PASSES: the second over the same frames, in the same chunks.
+  j.params["width"] = 1376;
+  j.params["height"] = 768;
+  j.model.latent_upscaler = "/m/up/latent.safetensors";
+  j.params["tuning"] = {{"two_pass", true}, {"two_pass_scale", 0.8},
+                        {"two_pass_upscaler", "latent"}};
+  g = vp::build_video(j, std::nullopt);
+  REQUIRE_OK(g);
+  const Json rc = config_of(find_stage(g->spec, "refine-config"));
+  CHECK(jget<std::string>(rc, "video_attention_map", "") ==
+        "[[1,1,0],[1,1,1],[0,1,1]]");
+  // None asked: no key (a job's graph as it always was).
+  j.params.erase("video_attention");
+  g = vp::build_video(j, std::nullopt);
+  REQUIRE_OK(g);
+  mc = config_of(find_stage(g->spec, "minimax-h3-model-config"));
+  CHECK(!mc.contains("video_attention_map") &&
+        !mc.contains("video_attention_chunk_frames"));
+}
+
+TEST(graph_builder, a_chats_reply_cut_at_its_budget_says_so)
+{
+  // vpipe writes `finish` for a conversation alone: a plain prompt's
+  // (Enhance's) is told from its count -- its whole budget, the answer's
+  // and the reasoning's, decoded: cut there (tgo-m5-3's Ref2VA Enhance on
+  // Qwen4 thinking: 12,287 of 4,096 + 8,192).
+  JobSpec job;
+  job.params = {{"max_new_tokens", 4096}, {"reasoning_tokens", 8192}};
+  CHECK(vp::chat_finish(job, {{"decoded", 12287}}) == "length");
+  CHECK(vp::chat_finish(job, {{"decoded", 12288}}) == "length");
+  CHECK(vp::chat_finish(job, {{"decoded", 4200}}) == "stop");
+  // Without thinking, the answer's budget alone.
+  job.params.erase("reasoning_tokens");
+  CHECK(vp::chat_finish(job, {{"decoded", 4095}}) == "length");
+  CHECK(vp::chat_finish(job, {{"decoded", 4000}}) == "stop");
+  // A record that says why keeps it.
+  CHECK(vp::chat_finish(job, {{"decoded", 4095}, {"finish", "stop"}}) ==
+        "stop");
+  // No budget given: the graph's default, 2048.
+  job.params = Json::object();
+  CHECK(vp::chat_finish(job, {{"decoded", 2047}}) == "length");
+  CHECK(vp::chat_finish(job, {{"decoded", 100}}) == "stop");
+  CHECK(vp::chat_finish(job, {{"decoded", 1500}}) == "stop");
+}
+
+TEST(graph_builder, a_clay_model_is_drawn_from_normals_and_depth)
+{
+  // People: normal-estimate by the job's model, valtz-clay its normals
+  // beside the picture (Vision's mask), no depth.
+  JobSpec j = job_for("sapiens2-normal-0.4b", kOpExtractClay);
+  j.model.dir = "/m/facebook/sapiens2-normal-0.4b";
+  j.params = {{"short_side", 768}, {"subject", "people"},
+              {"light", "right"}, {"intermediate", "prores422hq"}};
+  JobInput in;
+  in.role = "source";
+  in.path = "/p/clip.mov";
+  in.info.type = media::MediaType::Video;
+  in.info.frame.width = 1280;
+  in.info.frame.height = 720;
+  in.info.frame_rate = {24, 1};
+  in.info.frame_count = 48;
+  j.inputs = {in};
+  auto p = vp::build_guide(j);
+  REQUIRE_OK(p);
+  const Json* nm = find_stage(p->spec, "normals");
+  REQUIRE(nm != nullptr);
+  CHECK(jget<std::string>(*nm, "type", "") == "normal-estimate");
+  CHECK(src_of(nm, 0) == "read");
+  CHECK(jget<std::string>(config_of(nm), "hf_dir", "") ==
+        "/m/facebook/sapiens2-normal-0.4b");
+  const Json* cl = find_stage(p->spec, "clay");
+  REQUIRE(cl != nullptr);
+  CHECK(jget<std::string>(*cl, "type", "") == ex::kClayType);
+  CHECK(src_of(cl, 0) == "read");
+  CHECK(src_of(cl, 1) == "normals");
+  CHECK(src_of(cl, 2) == "<none>");  // nothing past the normals
+  CHECK(jget<std::string>(config_of(cl), ex::kClayLight, "") == "right");
+  CHECK(jget(config_of(cl), ex::kClayVideo, false));  // a clip
+  CHECK(find_stage(p->spec, "depth") == nullptr);
+  CHECK(src_of(find_stage(p->spec, "write"), 0) == "clay");
+  CHECK(p->movie->sample == media::Sample::U8);
+
+  // The scene: depth-estimate by the job's model, a frame at a time (a
+  // window held ahead would wait on the clay, which reads its picture
+  // beside it), no normals.
+  JobSpec s = job_for("depth-pro2-s", kOpExtractClay);
+  s.model.dir = "/m/apple/DepthPro2-S";
+  s.params = {{"subject", "scene"}, {"intermediate", "prores422hq"}};
+  s.inputs = {in};
+  auto sg = vp::build_guide(s);
+  REQUIRE_OK(sg);
+  CHECK(find_stage(sg->spec, "normals") == nullptr);
+  const Json* de = find_stage(sg->spec, "depth");
+  REQUIRE(de != nullptr);
+  CHECK(jget<std::string>(config_of(de), "hf_dir", "") ==
+        "/m/apple/DepthPro2-S");
+  CHECK(src_of(de, 2) == "depth-config");
+  CHECK(jget<std::string>(config_of(find_stage(sg->spec, "depth-config")),
+                          "video_mode", "") == "unbuffered");
+  const Json* sc = find_stage(sg->spec, "clay");
+  CHECK(src_of(sc, 1).empty());  // the normals' port left unwired
+  CHECK(src_of(sc, 2) == "depth");
+  CHECK(jget<std::string>(config_of(sc), ex::kClayLight, "") == "left");
+
+  // Both: the normals by the job's model, the depth by `depth_dir`.
+  j.params["subject"] = "both";
+  j.params["depth_dir"] = "/m/apple/DepthPro2-S";
+  auto bg = vp::build_guide(j);
+  REQUIRE_OK(bg);
+  const Json* bc = find_stage(bg->spec, "clay");
+  CHECK(src_of(bc, 1) == "normals");
+  CHECK(src_of(bc, 2) == "depth");
+  CHECK(jget<std::string>(config_of(find_stage(bg->spec, "depth")),
+                          "hf_dir", "") == "/m/apple/DepthPro2-S");
+  // ...with no depth model: refused.
+  j.params.erase("depth_dir");
+  CHECK(!vp::build_guide(j).ok());
 }

@@ -115,3 +115,16 @@ Ref2VA where the segment reads pictures from the row, else FL2VA.
 Past 768 on the plan's short side a segment is drafted and regenerated
 where its refiner is here, else made in one pass; the person asking for a
 single pass, set_segment's `regenerate: false` on each.
+
+## A long segment in chunks
+
+A segment of a long clip on MiniMax H3 can be made in ONE pass that
+behaves like several shorter ones continued one from another -- a pseudo
+multi-segment: `attention_preset` {segment, chunks or `by: "shots"`,
+guide, opening}. One prompt, one take; its attention costs about half a
+dense clip's past 10 s. Use it when the person asks for a long clip made
+faster, or for a segment of several shots that must stay one take (its
+sound one sound). Each chunk sees only its neighbours' shared frames, so
+keep `guide` (24 frames, a second) unless they want hard cuts; `opening`
+lets every later chunk read the first chunk's opening for its scene and
+look. Not with VDN or TaoMate's streaming.

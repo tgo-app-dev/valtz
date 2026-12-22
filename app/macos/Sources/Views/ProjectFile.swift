@@ -4,8 +4,10 @@ import SwiftUI
 /// The project's FILE, as Preview's title bar has a document's: the name
 /// hovered shows a ⌄; clicked, a panel under it -- the name, typed over
 /// (the file renamed: Controller::move_project), its Finder TAGS, WHERE
-/// it is (moved elsewhere), and LOCKED (the Finder's Locked: every change
-/// then refused, and asked about -- Unlock, Duplicate, Cancel). An
+/// it is (moved elsewhere), LOCKED (the Finder's Locked: every change
+/// then refused, and asked about -- Unlock, Duplicate, Cancel), and AUTO
+/// SAVE (saved by itself as each generation lands, every 5 minutes or
+/// every minute: Controller::set_project_autosave, kept in the file). An
 /// anonymous session's panel names it and offers Save.
 
 struct ProjectFileInfo: Equatable, Sendable {
@@ -13,6 +15,7 @@ struct ProjectFileInfo: Equatable, Sendable {
     var folder = ""
     var tags: [String] = []
     var locked = false
+    var autosave = "off"
 }
 
 extension AppModel {
@@ -33,7 +36,8 @@ extension AppModel {
         return ProjectFileInfo(path: path,
                                folder: f["folder"] as? String ?? "",
                                tags: f["tags"] as? [String] ?? [],
-                               locked: f["locked"] as? Bool ?? false)
+                               locked: f["locked"] as? Bool ?? false,
+                               autosave: f["autosave"] as? String ?? "off")
     }
 
     private func fileOp(_ req: [String: Any]) -> Bool {
@@ -96,6 +100,81 @@ extension AppModel {
     /// Locked or not (refused locked with changes not saved).
     func setProjectLocked(_ on: Bool) {
         _ = fileOp(["op": "lock", "locked": on])
+    }
+
+    /// Auto save as the panel sets it: "off", "generation", "5m", "1m".
+    /// Turned on, what is not saved yet is saved now.
+    func setProjectAutoSave(_ mode: String) {
+        guard fileOp(["op": "autosave", "mode": mode]) else { return }
+        if mode != "off" { autoSaveNow() }
+    }
+
+    /// The timer of a timed auto save, started or stopped as the mode
+    /// says (the document's didSet).
+    func syncAutoSave() {
+        autoSaveTimer?.cancel()
+        autoSaveTimer = nil
+        autoSaveOwed = false
+        let seconds: Int
+        switch document.autosave {
+        case "5m": seconds = 300
+        case "1m": seconds = 60
+        default: return
+        }
+        autoSaveTimer = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(seconds))
+                guard !Task.isCancelled else { return }
+                self?.autoSaveNow()
+            }
+        }
+    }
+
+    /// A generation landed: saved a moment after, the ones landing
+    /// together once.
+    func autoSaveSoon() {
+        autoSaveComing?.cancel()
+        autoSaveComing = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(500))
+            guard !Task.isCancelled else { return }
+            self?.autoSaveNow()
+        }
+    }
+
+    /// Saved now, if there is anything to save and it may be: a saved,
+    /// unlocked project with changes. While the agent holds it, or a
+    /// close is under way, the save is owed: made as the agent lets go
+    /// (a timed one also at its next tick). The history is kept: undo
+    /// and redo reach past a save.
+    func autoSaveNow() {
+        guard document.autosave != "off", !isAnonymous, !document.untitled,
+              !document.locked, document.missing.isEmpty, document.dirty
+        else {
+            autoSaveOwed = false
+            return
+        }
+        guard !document.agent, closingTasks == nil, !lockAlertUp else {
+            autoSaveOwed = true
+            return
+        }
+        autoSaveOwed = false
+        saveDocument()
+        if !document.dirty { lastAutoSave = Date() }
+    }
+
+    /// The auto save's words: its mode, and when it last saved.
+    var autoSaveSummary: String {
+        let how: String
+        switch document.autosave {
+        case "generation":
+            how = String(localized: "Auto Save: with every new generation")
+        case "5m": how = String(localized: "Auto Save: every 5 minutes")
+        case "1m": how = String(localized: "Auto Save: every minute")
+        default: return String(localized: "Auto Save is off")
+        }
+        guard let t = lastAutoSave else { return how }
+        let at = t.formatted(date: .omitted, time: .shortened)
+        return how + " · " + String(localized: "last saved at \(at)")
     }
 
     /// A change refused because the file is locked: asked, as Preview
@@ -205,6 +284,7 @@ struct ProjectFilePanel: View {
                         .gridColumnAlignment(.trailing)
                     TagsField(tags: model.projectFile?.tags ?? [],
                               enabled: saved) { model.setProjectTags($0) }
+                        .frame(maxWidth: .infinity)
                         .frame(height: 22)
                 }
                 GridRow {
@@ -229,13 +309,15 @@ struct ProjectFilePanel: View {
                 set: { model.setProjectLocked($0) })) {
                 Label("Locked", systemImage: model.document.locked
                       ? "lock.fill" : "lock.open")
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .toggleStyle(.checkbox)
+            .toggleStyle(.switch)
             .disabled(!saved || (model.document.dirty && !model.document.locked))
             .help(!saved ? String(localized: "Save the project first.")
                   : model.document.dirty && !model.document.locked
                   ? String(localized: "It has changes not saved: save them first, then lock it.")
                   : String(localized: "Locked, the file is not changed: Valtz asks first, as the Finder's Locked does."))
+            autoSaveRows
         }
         .padding(14)
         .frame(width: 300)
@@ -253,6 +335,39 @@ struct ProjectFilePanel: View {
         .onChange(of: name) { _, _ in if naming { typed = true } }
         .onChange(of: naming) { _, on in if !on { commitName() } }
         .onDisappear { commitName() }
+    }
+
+    /// Auto Save: a switch (on: with every new generation), and -- on --
+    /// how often.
+    @ViewBuilder private var autoSaveRows: some View {
+        let on = model.document.autosave != "off"
+        Toggle(isOn: Binding(
+            get: { on },
+            set: { model.setProjectAutoSave($0 ? "generation" : "off") })) {
+            Label("Auto Save", systemImage: "clock.arrow.circlepath")
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .toggleStyle(.switch)
+        .disabled(!saved || model.document.locked || model.agentHolds)
+        .help(!saved ? String(localized: "Save the project first.")
+              : model.document.locked
+              ? String(localized: "Unlock it to save it by itself.")
+              : model.autoSaveSummary)
+        if on {
+            Picker(selection: Binding(
+                get: { model.document.autosave },
+                set: { model.setProjectAutoSave($0) })) {
+                Text("With Every New Generation").tag("generation")
+                Text("Every 5 Minutes").tag("5m")
+                Text("Every Minute").tag("1m")
+            } label: {
+                Text("Save").foregroundStyle(.secondary)
+            }
+            .pickerStyle(.menu)
+            .frame(maxWidth: .infinity)
+            .disabled(model.document.locked || model.agentHolds)
+            .help(Text("Saved by itself; undo and redo still reach past each save, until the project is closed."))
+        }
     }
 
     private func commitName() {
@@ -274,26 +389,33 @@ struct ProjectFilePanel: View {
         ].compactMap { $0 }.filter {
             $0.standardizedFileURL != here.standardizedFileURL
         }
-        return Menu {
-            Button {
+        // As wide as the tags beside it: AppKit's pull-down, which
+        // stretches to its frame (SwiftUI's menus and pickers keep their
+        // own width).
+        var items: [WherePopUp.Item] = [
+            .init(title: String(localized: "Show in Finder"),
+                  symbol: "folder") {
                 NSWorkspace.shared.activateFileViewerSelecting(
                     [URL(fileURLWithPath: f.path)])
-            } label: {
-                Label("Show in Finder", systemImage: "folder")
-            }
-            Divider()
-            ForEach(places, id: \.self) { u in
-                Button(FileManager.default.displayName(atPath: u.path)) {
-                    model.moveProjectFile(to: u)
-                }
-            }
-            Divider()
-            Button("Other…") { model.chooseProjectFolder() }
-        } label: {
-            Label(FileManager.default.displayName(atPath: f.folder),
-                  systemImage: "folder.fill")
+            },
+            .separator,
+        ]
+        for u in places {
+            items.append(.init(
+                title: FileManager.default.displayName(atPath: u.path)) {
+                model.moveProjectFile(to: u)
+            })
         }
-        .disabled(model.document.locked || model.agentHolds)
+        items += [.separator,
+                  .init(title: String(localized: "Other…")) {
+                      model.chooseProjectFolder()
+                  }]
+        return WherePopUp(
+            title: FileManager.default.displayName(atPath: f.folder),
+            items: items,
+            enabled: !(model.document.locked || model.agentHolds))
+            .frame(maxWidth: .infinity)
+            .frame(height: 22)
         .help(f.folder)
     }
 }
@@ -313,6 +435,8 @@ struct TagsField: NSViewRepresentable {
         f.tokenStyle = .rounded
         f.placeholderString = String(localized: "Add Tags")
         f.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        // A capsule, as the panel's other fields.
+        capsuleShaped(f)
         f.objectValue = tags
         return f
     }
@@ -336,6 +460,77 @@ struct TagsField: NSViewRepresentable {
                 .map { $0.trimmingCharacters(in: .whitespaces) }
                 .filter { !$0.isEmpty }
             if now != parent.tags { parent.changed(now) }
+        }
+    }
+}
+
+/// Where's pull-down: the folder's name its title, then what to do.
+struct WherePopUp: NSViewRepresentable {
+    struct Item {
+        var title = ""
+        var symbol: String?
+        var action: (() -> Void)?
+        var isSeparator = false
+        init(title: String, symbol: String? = nil,
+             action: @escaping () -> Void) {
+            self.title = title
+            self.symbol = symbol
+            self.action = action
+        }
+        private init(separator: Bool) { isSeparator = separator }
+        static var separator: Item { Item(separator: true) }
+    }
+    let title: String
+    let items: [Item]
+    let enabled: Bool
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeNSView(context: Context) -> NSPopUpButton {
+        let b = NSPopUpButton(frame: .zero, pullsDown: true)
+        b.controlSize = .small
+        b.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        capsuleShaped(b)
+        b.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        b.setContentCompressionResistancePriority(.defaultLow,
+                                                  for: .horizontal)
+        return b
+    }
+
+    func updateNSView(_ b: NSPopUpButton, context: Context) {
+        let c = context.coordinator
+        c.actions = items.map(\.action)
+        b.isEnabled = enabled
+        let menu = NSMenu()
+        // A pull-down's first item is its title.
+        let head = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+        head.image = NSImage(systemSymbolName: "folder.fill",
+                             accessibilityDescription: nil)
+        menu.addItem(head)
+        for (i, it) in items.enumerated() {
+            if it.isSeparator {
+                menu.addItem(.separator())
+                continue
+            }
+            let m = NSMenuItem(title: it.title,
+                               action: #selector(Coordinator.pick(_:)),
+                               keyEquivalent: "")
+            m.target = c
+            m.tag = i
+            if let s = it.symbol {
+                m.image = NSImage(systemSymbolName: s,
+                                  accessibilityDescription: nil)
+            }
+            menu.addItem(m)
+        }
+        b.menu = menu
+    }
+
+    @MainActor final class Coordinator: NSObject {
+        var actions: [(() -> Void)?] = []
+        @objc func pick(_ m: NSMenuItem) {
+            guard actions.indices.contains(m.tag) else { return }
+            actions[m.tag]?()
         }
     }
 }

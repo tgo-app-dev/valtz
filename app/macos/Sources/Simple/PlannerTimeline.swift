@@ -135,7 +135,7 @@ final class PlannerTimelineView: NSView {
     enum RowKind: Equatable {
         case subjectsHeader
         case subject(String)
-        case actions, shots, camera, lighting, pins, segments
+        case actions, shots, camera, lighting, subtitles, pins, segments
         case sound(PlanSoundTrack)
         case guidesHeader
         case guide(String)
@@ -147,6 +147,7 @@ final class PlannerTimelineView: NSView {
             switch self {
             case .camera: "camera"
             case .lighting: "lighting"
+            case .subtitles: "subtitles"
             case .sound(let t): t.rawValue
             default: nil
             }
@@ -181,6 +182,7 @@ final class PlannerTimelineView: NSView {
         for t in PlanSoundTrack.allCases {
             add(.sound(t), Self.rowHeight, t.title)
         }
+        add(.subtitles, Self.rowHeight, String(localized: "Subtitles"))
         add(.pins, Self.rowHeight, String(localized: "Pinned Frames"))
         add(.segments, Self.segmentHeight, String(localized: "Segments"))
         add(.guidesHeader, Self.groupHeight, String(localized: "Guides"))
@@ -245,9 +247,10 @@ final class PlannerTimelineView: NSView {
                 Item(id: "shot\(i)", start: s.start, end: s.end,
                      label: String(localized: "Shot \(i + 1)"))
             }
-        case .camera, .lighting, .sound:
+        case .camera, .lighting, .subtitles, .sound:
             let blocks: [PlanBlock] = switch k {
             case .camera: d.camera
+            case .subtitles: d.subtitles
             case .sound(let t): d.sound[t] ?? []
             default: d.lighting
             }
@@ -307,6 +310,9 @@ final class PlannerTimelineView: NSView {
             case .music: NSColor(srgbRed: 0.63, green: 0.44, blue: 0.62,
                                  alpha: 1)
             }
+        // A slate grey: words, not a picture or a sound.
+        case .subtitles: NSColor(srgbRed: 0.47, green: 0.50, blue: 0.56,
+                                 alpha: 1)
         case .segments: TimelineRow.Kind.composition.color
         case .pins: .controlAccentColor
         case .guide:
@@ -693,9 +699,11 @@ final class PlannerTimelineView: NSView {
     private func drawSegments(_ r: Row) {
         guard let d = snapshot.doc else { return }
         let its = items(.segments)
-        for (i, s) in d.segments.enumerated() where dragging?.id != s.id {
+        for (i, s) in d.segments.enumerated()
+            where dragging?.id != s.id && dragging?.seamNext != s.id {
             drawBlock(its[i], r, color: Self.color(.segments),
                       icons: icons(s))
+            if let a = s.attention { drawChunks(a, of: s, r) }
             // Its continuation's overlap over the segment before: hatched
             // and dashed, beneath it.
             if i > 0, !s.method.isEmpty {
@@ -724,6 +732,38 @@ final class PlannerTimelineView: NSView {
                 ob.stroke()
             }
         }
+    }
+
+    /// A pseudo multi-segment's chunks on its block: one segment still, a
+    /// line where each chunk begins, the frames two chunks share shaded.
+    private func drawChunks(_ a: PlanAttention, of s: PlanSegment, _ r: Row) {
+        let frames = s.end - s.start
+        let band = CGRect(x: x(s.start), y: r.y + 2,
+                          width: CGFloat(frames) * snapshot.zoom,
+                          height: r.height - 4)
+        NSGraphicsContext.saveGraphicsState()
+        NSBezierPath(rect: band).addClip()
+        for (i, g) in a.groups.enumerated() {
+            let x0 = x(s.start + g.start)
+            let w = CGFloat(a.end(i, frames: frames) - g.start)
+                * snapshot.zoom
+            switch g.kind {
+            case "guide", "reference":
+                // Shared both ways (a guide), or read by every chunk (the
+                // opening): shaded, the opening less.
+                NSColor.white.withAlphaComponent(
+                    g.kind == "guide" ? 0.28 : 0.16).setFill()
+                CGRect(x: x0, y: band.minY, width: w,
+                       height: band.height).fill()
+            default:
+                if i > 0 {
+                    NSColor.white.withAlphaComponent(0.85).setFill()
+                    CGRect(x: x0 - 0.5, y: band.minY, width: 1,
+                           height: band.height).fill()
+                }
+            }
+        }
+        NSGraphicsContext.restoreGraphicsState()
     }
 
     private func drawSymbol(_ name: String, in r: CGRect, tint: NSColor) {
@@ -820,8 +860,8 @@ final class PlannerTimelineView: NSView {
         if let r = row(at: p.y), p.x > nameWidth {
             let addable: Bool = {
                 switch r.kind {
-                case .subject, .actions, .camera, .lighting, .sound,
-                     .segments:
+                case .subject, .actions, .camera, .lighting, .subtitles,
+                     .sound, .segments:
                     return true
                 default: return false
                 }
@@ -919,10 +959,15 @@ final class PlannerTimelineView: NSView {
         var origStart: Int
         var origEnd: Int
         var moved = false
+        /// A segment's end at the SEAM with the next: that one's id and
+        /// its end, kept -- its start following the edge.
+        var seamNext: String?
+        var seamEnd = 0
     }
     var dragging: Drag?
 
     private func drawDrag() {
+        if let d = dragging, d.moved { drawAlignment(d) }
         guard let d = dragging, let r = rows.first(where: {
             $0.kind == d.kind || (d.kind == .segments && $0.kind == .segments)
         }) else { return }
@@ -940,6 +985,13 @@ final class PlannerTimelineView: NSView {
                       label: items(r.kind).first { $0.id == d.id }?.label
                           ?? "")
         drawBlock(it, r, color: Self.color(r.kind))
+        // The segment after the seam: from the edge to its own end.
+        if let next = d.seamNext {
+            drawBlock(Item(id: next, start: d.end, end: d.seamEnd,
+                           label: items(.segments).first { $0.id == next }?
+                               .label ?? ""),
+                      r, color: Self.color(.segments))
+        }
         // Where it is, in time.
         let label = NSAttributedString(
             string: "\(planner?.timecode(d.start) ?? "")  –  "
@@ -953,7 +1005,20 @@ final class PlannerTimelineView: NSView {
     /// Where an edge or a block snaps: the actions' edges for the other
     /// tracks, the segments' for the actions; within 6 points.
     private func snapped(_ f: Int, for k: RowKind) -> Int {
-        guard let d = snapshot.doc else { return f }
+        let points = snapPoints(for: k)
+        let tol = Int((6 / max(0.01, snapshot.zoom)).rounded(.up))
+        var best = f
+        var dist = tol + 1
+        for p in points where abs(p - f) <= tol && abs(p - f) < dist {
+            best = p
+            dist = abs(p - f)
+        }
+        return best
+    }
+
+    /// The frames an edge or a block of kind `k` snaps to.
+    private func snapPoints(for k: RowKind) -> [Int] {
+        guard let d = snapshot.doc else { return [0] }
         var points: [Int] = [0]
         switch k {
         case .pins:
@@ -966,14 +1031,33 @@ final class PlannerTimelineView: NSView {
         default:
             points += d.actions.flatMap { [$0.start, $0.end] }
         }
-        let tol = Int((6 / max(0.01, snapshot.zoom)).rounded(.up))
-        var best = f
-        var dist = tol + 1
-        for p in points where abs(p - f) <= tol && abs(p - f) < dist {
-            best = p
-            dist = abs(p - f)
+        return points
+    }
+
+    /// While a block's edge -- or a block, its two -- is dragged: a dotted
+    /// line down every track where it lies, the accent where it has
+    /// snapped onto another's edge (or the playhead), so what it lines up
+    /// with shows.
+    private func drawAlignment(_ d: Drag) {
+        let frames = d.kind == .pins ? [d.start]
+            : d.edge == -1 ? [d.start] : d.edge == 1 ? [d.end]
+            : [d.start, d.end]
+        let points = Set(snapPoints(for: d.kind))
+        let top = Self.rulerHeight
+        let bottom = max(top, rows.last.map { $0.y + $0.height }
+                                  ?? bounds.height)
+        for f in frames {
+            let px = x(f).rounded() + 0.5
+            let line = NSBezierPath()
+            line.move(to: CGPoint(x: px, y: top))
+            line.line(to: CGPoint(x: px, y: bottom))
+            line.lineWidth = 1
+            line.setLineDash([2, 3], count: 2, phase: 0)
+            (points.contains(f)
+                ? (NSColor(named: "AccentColor") ?? .labelColor)
+                : NSColor.labelColor.withAlphaComponent(0.45)).setStroke()
+            line.stroke()
         }
-        return best
     }
 
     override func mouseDown(with e: NSEvent) {
@@ -1047,7 +1131,33 @@ final class PlannerTimelineView: NSView {
         }
         let edge = r.kind == .pins ? 0 : abs(p.x - x(it.end)) < 5 ? 1
             : abs(p.x - x(it.start)) < 5 && r.kind != .segments ? -1 : 0
-        if r.kind == .segments && edge == 0 { return }
+        if r.kind == .segments {
+            // A segment's end, or the start of one after another -- the
+            // seam between them, as two blocks back to back share their
+            // edge (a press there hits the later one: its start was no
+            // edge, and the seam took no drag).
+            let segs = items(.segments)
+            guard let k = segs.firstIndex(where: { $0.id == it.id })
+            else { return }
+            var a = k
+            if edge != 1 {
+                guard k > 0, abs(p.x - x(it.start)) < 5,
+                      segs[k - 1].end == it.start else { return }
+                a = k - 1
+            }
+            let s0 = segs[a]
+            var d = Drag(kind: .segments, id: s0.id, edge: 1,
+                         start: s0.start, end: s0.end,
+                         grab: frame(at: p.x), origStart: s0.start,
+                         origEnd: s0.end)
+            if a + 1 < segs.count, segs[a + 1].start == s0.end {
+                d.seamNext = segs[a + 1].id
+                d.seamEnd = segs[a + 1].end
+            }
+            pl.selection = .segment(s0.id)
+            dragging = d
+            return
+        }
         dragging = Drag(kind: r.kind, id: it.id, edge: edge,
                         start: it.start, end: it.end, grab: frame(at: p.x),
                         origStart: it.start, origEnd: it.end)
@@ -1072,6 +1182,9 @@ final class PlannerTimelineView: NSView {
         switch d.edge {
         case 1:
             d.end = max(d.start + 1, snapped(f, for: d.kind))
+            if d.seamNext != nil {
+                d.end = min(d.end, d.seamEnd - 1)
+            }
         case -1:
             d.start = min(d.end - 1, max(0, snapped(f, for: d.kind)))
         default:
@@ -1106,7 +1219,10 @@ final class PlannerTimelineView: NSView {
         guard d.moved, let pl = planner else { return }
         switch d.kind {
         case .segments:
-            pl.edit(["op": "set_segment", "segment": d.id, "end": d.end])
+            var op: [String: Any] = ["op": "set_segment", "segment": d.id,
+                                     "end": d.end]
+            if d.seamNext != nil { op["seam"] = true }
+            pl.edit(op)
         case .pins:
             pl.edit(["op": "set_pin", "pin": d.id, "start": d.start])
         case .guide:
@@ -1160,7 +1276,7 @@ final class PlannerTimelineView: NSView {
             }
             m.popUp(positioning: nil, at: CGPoint(x: p.x + inset, y: p.y),
                   in: self)
-        case .camera, .lighting, .sound, .subject:
+        case .camera, .lighting, .subtitles, .sound, .subject:
             var op: [String: Any] = ["op": "add_block"]
             if let a = pp.after {
                 op["after"] = a
@@ -1334,7 +1450,7 @@ final class PlannerTimelineView: NSView {
         let m = NSMenu()
         let at = frame(at: p.x)
         switch r.kind {
-        case .actions, .camera, .lighting, .sound:
+        case .actions, .camera, .lighting, .subtitles, .sound:
             if r.kind == .actions,
                let b = pl.doc?.actions.first(where: { $0.id == it.id }) {
                 for (title, shot) in [

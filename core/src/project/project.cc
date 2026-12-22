@@ -374,7 +374,8 @@ Project::import_file(const fs::path& src, const ImportOptions& opts)
   a.kind = asset_kind_for(info.type);
   a.origin = Origin::Source;
   a.created_ms = now_ms();
-  a.source_path = fs::absolute(src).string();
+  a.source_path = fs::absolute(opts.origin.empty() ? src : opts.origin)
+                      .string();
   a.linked = link;
 
   AssetVersion v;
@@ -387,10 +388,10 @@ Project::import_file(const fs::path& src, const ImportOptions& opts)
       return make_error(Code::NotFound,
                         std::format("cannot stat {}", src.string()));
     }
-    VALTZ_ASSIGN(v.content, hash_file(src));
+    VALTZ_ASSIGN(v.content, hash_file(src, opts.progress));
     a.link = {make_bookmark(src), stamp->size, stamp->mtime_ns};
   } else {
-    VALTZ_ASSIGN(v.blob, _blobs.ingest_file(src));
+    VALTZ_ASSIGN(v.blob, _blobs.ingest_file(src, opts.progress));
     v.content = v.blob.hash;
   }
 

@@ -21,6 +21,8 @@ set(VALTZ_CORE_SOURCES
   src/media/adjust.cc
   src/media/beats.cc
   src/media/bookmarks.cc
+  src/media/shots.cc
+  src/media/frame-read.mm
   src/media/camera.mm
   src/media/capture.mm
   src/media/color.cc
@@ -28,6 +30,14 @@ set(VALTZ_CORE_SOURCES
   src/media/exif.mm
   src/media/format.cc
   src/media/keyframes.cc
+  src/media/mesh3d.cc
+  src/media/program-scene.cc
+  src/media/shader-msl.cc
+  src/media/shader-check.mm
+  src/media/scene.cc
+  src/media/splats.cc
+  src/media/photo-cloud.cc
+  src/media/cutout.mm
   src/media/model-input.mm
   src/media/markup.mm
   src/media/movie.mm
@@ -69,6 +79,8 @@ set(VALTZ_CORE_SOURCES
   src/assist/rewrite-prompts.cc
   src/assist/segments.cc
   src/assist/shot-plan.cc
+  src/assist/attention-map.cc
+  src/assist/video-plan.cc
   src/assist/transcript.cc
   src/assist/video-summary.cc
   src/agent/agent.cc
@@ -97,6 +109,7 @@ set(VALTZ_CORE_SOURCES
   src/controller/asset-ops.cc
   src/controller/atlas.cc
   src/controller/compositions.cc
+  src/controller/scenes.cc
   src/controller/scratch.cc
   src/controller/valtz-mark.cc
   src/controller/procedural.cc
@@ -107,6 +120,7 @@ set(VALTZ_CORE_SOURCES
   src/controller/generate-nodes.cc
   src/controller/tunings.cc
   src/controller/plans.cc
+  src/controller/video-plans.cc
   src/controller/training.cc
   src/controller/serve.cc
   src/controller/serve-provider.cc
@@ -126,6 +140,8 @@ if(VALTZ_HAVE_VPIPE)
     src/engine/vpipe/host-exchange.cc
     src/engine/vpipe/flex-json.cc
     src/engine/vpipe/job-progress.cc
+    src/engine/vpipe/moving-cloud.cc
+    src/engine/vpipe/photo-views.cc
   )
 endif()
 
@@ -267,7 +283,7 @@ target_link_options(valtz_core INTERFACE "LINKER:-weak-lrdma")
 # (models/drawthings.h).
 target_link_libraries(valtz_core
   PUBLIC valtz_json Threads::Threads
-  PRIVATE valtz_lmdb sqlite3)
+  PRIVATE valtz_lmdb sqlite3 valtz_shaders)
 target_link_libraries(valtz_core PUBLIC
   "-framework Foundation"
   "-framework CoreFoundation"
@@ -288,11 +304,20 @@ target_link_libraries(valtz_core PUBLIC
   "-framework IOSurface"
   "-framework IOKit"
   "-framework DiskArbitration"
+  "-framework Vision"
   "-framework Network"
   "-framework Security"
   "-framework ScreenCaptureKit")
 # PRIVATE: definitions on a PUBLIC interface would reach swiftc, where
 # -D takes no value.
+# The sonic logo's recording, taken in by .incbin (media/valtz-mark.cc).
+set(VALTZ_SONIC_LOGO
+  "${CMAKE_CURRENT_SOURCE_DIR}/resources/valtz-sonic-logo.m4a")
+set_property(SOURCE src/media/valtz-mark.cc APPEND PROPERTY
+  COMPILE_DEFINITIONS "VALTZ_SONIC_LOGO=\"${VALTZ_SONIC_LOGO}\"")
+set_property(SOURCE src/media/valtz-mark.cc APPEND PROPERTY
+  OBJECT_DEPENDS "${VALTZ_SONIC_LOGO}")
+
 target_compile_definitions(valtz_core PRIVATE
   VALTZ_VERSION="${PROJECT_VERSION}"
   VALTZ_BUILD="${VALTZ_APP_BUILD}"
@@ -302,10 +327,10 @@ set_source_files_properties(
   src/fleet/fleet.mm src/fleet/far-compute.mm src/agent/cloud.mm
   src/media/exif.mm src/media/markup.mm src/media/model-input.mm
   src/media/movie.mm src/media/pdf.mm src/media/reverb.mm
-  src/media/stamp.mm
+  src/media/stamp.mm src/media/frame-read.mm
   src/media/probe.mm src/media/thumbnail.mm
   src/models/hardware.mm src/project/bookmark.mm src/base/url-fetch.mm
-  src/base/finder.mm
+  src/base/finder.mm src/media/cutout.mm src/media/shader-check.mm
   PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
 
 if(VALTZ_HAVE_VPIPE)

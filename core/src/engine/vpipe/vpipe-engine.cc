@@ -49,8 +49,12 @@
 #include "valtz/models/model-check.h"
 #include "valtz/cache/cache-store.h"
 #include "valtz/media/beats.h"
+#include "valtz/media/cutout.h"
+#include "valtz/media/shots.h"
 #include "valtz/media/exif.h"
+#include "valtz/media/frame-read.h"
 #include "valtz/media/layers.h"
+#include "valtz/media/mesh3d.h"
 #include "valtz/media/model-input.h"
 #include "valtz/media/movie.h"
 #include "valtz/media/pdf.h"
@@ -66,6 +70,8 @@
 #include "engine/vpipe/guide-clean.h"
 #include "engine/vpipe/host-exchange.h"
 #include "engine/vpipe/job-progress.h"
+#include "engine/vpipe/moving-cloud.h"
+#include "engine/vpipe/photo-views.h"
 
 #include "valtz-vpipe/exchange.h"
 
@@ -97,6 +103,10 @@
 #include <mutex>
 #include <optional>
 #include <thread>
+
+// A standard lens for a picture whose camera recorded none, for a model
+// that guesses none (DA3 Mono / Metric): 55 degrees across its long side.
+static constexpr double kStandardLensDeg = 55;
 
 namespace valtz::engine {
 
@@ -286,6 +296,22 @@ public:
             has_stage_("byte-track");
     // ...and EDGES (vpipe 40f687ab): edge-detect's Canny, no model.
     _edges = has_stage_("edge-detect", R"({"method": "canny"})");
+    // ...and a CLAY MODEL: the plugin's valtz-clay over vpipe f0ed438f's
+    // normal-estimate (Sapiens 2), or over depth-estimate alone.
+    _normals = has_stage_("normal-estimate", R"({"hf_dir": "probe"})");
+    _clay = has_stage_(valtz::exchange::kClayType) && (_normals || _depth);
+    // TO 3D (DESIGN §6c): a picture's object a mesh (generate-mesh,
+    // save-mesh) or a cloud of Gaussians (generate-gaussians, its
+    // TripoSplat config, save-gaussians), each read by load-image.
+    _mesh = has_stage_("generate-mesh", R"({"hf_dir": "probe"})") &&
+            has_stage_("save-mesh");
+    _gaussians =
+        has_stage_("generate-gaussians", R"({"hf_dir": "probe"})") &&
+        has_stage_("triposplat-model-config") &&
+        has_stage_("save-gaussians");
+    // ...and a REMUX (vpipe's media-remux): a Matroska or an AVI's streams
+    // copied into a QuickTime file, for the import to read.
+    _remux = has_stage_("media-remux");
     // A sound's beats (DESIGN §4v, §15 0zzzj): vpipe's beat-track.
     _tracks_beats = has_stage_("beat-track");
     _trains_loras = has_stage_("train-lora");
@@ -293,6 +319,10 @@ public:
     _relays = has_stage_("relayvsr-upscale");
     // Kandinsky ImageSR 2.0 (DESIGN §4f, §15 0zzzzu): kandinsky-image-sr.
     _kandinsky_sr = has_stage_("kandinsky-image-sr");
+    _scene_gaussians = _gaussians &&
+                       has_stage_("depth-anything-3-model-config");
+    // A moving scene (NoPo4D, vpipe 5312e37a): its config stage.
+    _moving_gaussians = _gaussians && has_stage_("nopo4d-model-config");
     // ESRGAN (4x-UltraSharp): vpipe 2673a4e0's esrgan-upscale.
     _esrgan = has_stage_("esrgan-upscale", R"({"hf_dir": "probe"})");
     // Vidu S3 Pro (DESIGN §4y, §15 0zzzzzzz): vidu-s3-generate.
@@ -340,6 +370,24 @@ public:
 #ifdef VPIPE_FEATURE_MINIMAX_H3_SECOND_PASS
     _second_passes = vpipe::host_has_feature(
         VPIPE_FEATURE_MINIMAX_H3_SECOND_PASS);
+#endif
+    // ...under a method with a step grid of its own.
+#ifdef VPIPE_FEATURE_MINIMAX_H3_SECOND_PASS_GRID
+    _second_pass_grids = vpipe::host_has_feature(
+        VPIPE_FEATURE_MINIMAX_H3_SECOND_PASS_GRID);
+#endif
+    // Spark-Attn on H3's generate-video (minimax-h3-spark-attn/1).
+#ifdef VPIPE_FEATURE_MINIMAX_H3_SPARK_ATTN
+    _spark = vpipe::host_has_feature(VPIPE_FEATURE_MINIMAX_H3_SPARK_ATTN);
+#endif
+    // A given focal length taken by Depth Anything 3's depth-estimate,
+    // the backbone conditioned on it (depth-anything3-picture/1; by
+    // name: an older header has no macro).
+    _da3_picture = vpipe::host_has_feature("depth-anything3-picture/1");
+    // A video token attention map (minimax-h3-video-attention/1).
+#ifdef VPIPE_FEATURE_MINIMAX_H3_VIDEO_ATTENTION
+    _video_attention = vpipe::host_has_feature(
+        VPIPE_FEATURE_MINIMAX_H3_VIDEO_ATTENTION);
 #endif
     // A DiT split with another Mac (DESIGN §11c, §15 0zzzm): vpipe's
     // tensor-parallel/1 (weakly imported: an older libvpipe has none) and
@@ -499,6 +547,26 @@ public:
     if (_splits_dit &&
         vpipe::host_has_feature(VPIPE_FEATURE_TENSOR_PARALLEL_FLASH)) {
       _split_families.emplace_back("h3-flash");
+    }
+#endif
+    // ...and an H3 rank that masks its share of the heads by a video
+    // token attention map (tensor-parallel-video-attention/1: the map is
+    // each head's own, so a rank runs it as the whole DiT does -- a rank
+    // without it attends densely beside one masked, with no error).
+#ifdef VPIPE_FEATURE_TENSOR_PARALLEL_VIDEO_ATTENTION
+    if (_splits_dit && _video_attention &&
+        vpipe::host_has_feature(
+            VPIPE_FEATURE_TENSOR_PARALLEL_VIDEO_ATTENTION)) {
+      _split_families.emplace_back("h3-video-attention");
+    }
+#endif
+    // ...and one that runs Spark-Attn on its share's heads, whole and
+    // banded (tensor-parallel-spark-attn/1: each head reblocks and routes
+    // as the unsplit model's same head does).
+#ifdef VPIPE_FEATURE_TENSOR_PARALLEL_SPARK_ATTN
+    if (_splits_dit && _spark &&
+        vpipe::host_has_feature(VPIPE_FEATURE_TENSOR_PARALLEL_SPARK_ATTN)) {
+      _split_families.emplace_back("h3-spark");
     }
 #endif
     // ...and a rank that reads a schedule as run -- scheduler-select's
@@ -817,6 +885,24 @@ public:
   }
 
   bool
+  second_pass_grids() const override
+  {
+    return _second_pass_grids;
+  }
+
+  bool
+  spark_attention() const override
+  {
+    return _spark;
+  }
+
+  bool
+  video_attention() const override
+  {
+    return _video_attention;
+  }
+
+  bool
   second_passes() const override
   {
     return _second_passes;
@@ -1080,10 +1166,18 @@ public:
            (op == kOpEstimateDepth && _depth) ||
            (op == kOpEstimatePose && _pose) ||
            (op == kOpExtractEdges && _edges) ||
+           (op == kOpExtractClay && _clay) ||
+           (op == kOpMakeMesh && _mesh) ||
+           (op == kOpMakeGaussians && _gaussians) ||
+           (op == kOpRemuxMedia && _remux) ||
            (op == kOpTrackBeats && _tracks_beats) ||
+           op == kOpDetectShots ||
            (op == kOpTrainLora && _trains_loras) ||
            (op == kOpUpscaleRelay && _relays) ||
            (op == kOpUpscaleKandinsky && _kandinsky_sr) ||
+           (op == kOpSceneGaussians && _scene_gaussians) ||
+           (op == kOpMovingGaussians && _moving_gaussians) ||
+           (op == kOpScenePicture && _da3_picture) ||
            (op == kOpUpscaleEsrgan && _esrgan) ||
            (op == kOpGenerateVidu && _vidu);
   }
@@ -1234,8 +1328,8 @@ private:
   lane_for_(std::string_view op)
   {
     return op == kOpFetchModel   ? _downloads
-           : op == kOpExportMedia ? _exports
-                                  : _work;
+           : op == kOpExportMedia || op == kOpRemuxMedia ? _exports
+                                                         : _work;
   }
 
   // Why the job on `lane` wrote no `what`: the line a stage gave up in
@@ -2080,6 +2174,8 @@ private:
       }
     }
     Result<vp::BuiltGraph> built = make_error(Code::Internal, "");
+    // A clip's picture within its frame (its bars left out), for shots.
+    std::array<double, 4> picture{0, 0, 1, 1};
     // The SOUND an asset operation hears (DESIGN §4j), made by Valtz from
     // whatever holds it -- every track, a clip's too -- as one plain WAV
     // the graph reads: a transcription's one channel at 16 kHz, each
@@ -2124,6 +2220,23 @@ private:
         return;
       }
       heard_seconds = *s;
+    }
+    // A transcription's VOICE apart (the vocals a separator took out of
+    // the music): heard by the voice detector and the speech model, the
+    // sound tagger hearing the whole.
+    fs::path voice_heard;
+    if (spec.op == kOpTranscribeAudio) {
+      for (const auto& in : spec.inputs) {
+        if (in.role != "voice") {
+          continue;
+        }
+        voice_heard = spec.output_dir / (spec.id.str() + "-voice.wav");
+        if (auto v = media::mono_sound(in.path, voice_heard, 16000);
+            !v.ok()) {
+          fail_(q, v.code(), v.error().message);
+          return;
+        }
+      }
     }
     // Drama 3's VOICES (DESIGN §4g): each cut to the words said in it --
     // its first seconds, one channel at the codec's rate -- a WAV its
@@ -2288,8 +2401,181 @@ private:
       built = vp::build_interpolate_video(spec);
     } else if (spec.op == kOpEstimateDepth ||
                spec.op == kOpEstimatePose ||
-               spec.op == kOpExtractEdges) {
+               spec.op == kOpExtractEdges ||
+               spec.op == kOpExtractClay) {
       built = vp::build_guide(spec);
+    } else if (spec.op == kOpMakeMesh || spec.op == kOpMakeGaussians) {
+      // The subject cut out first, beside the job's output: the stage
+      // reads that file, its alpha kept.
+      built = [&]() -> Result<vp::BuiltGraph> {
+        if (spec.inputs.size() != 1) {
+          return make_error(Code::InvalidArgument,
+                            "To 3D takes one picture (role \"source\")");
+        }
+        JobSpec here = spec;
+        // A SCENE (Depth Anything 3): its views read whole -- the picture
+        // (a long side of 2048 at most: the model reads 1008 at most, a
+        // photo's cloud takes its colours from it), or a clip's `views`
+        // frames spread over it (1024) -- upright, colour-managed, drawn
+        // as JPEGs into a folder beside the output, each at a packed
+        // size (media::packed_size: a width vpipe never pads).
+        if (jget(spec.params, "scene", false)) {
+          const JobInput& in = spec.inputs.front();
+          Json files = Json::array();
+          if (in.info.type == media::MediaType::Video) {
+            const int n = std::max(2, jget(spec.params, "views", 12));
+            double secs = in.info.duration.seconds();
+            if (secs <= 0 && in.info.frame_rate.num > 0) {
+              secs = static_cast<double>(in.info.frame_count) /
+                     in.info.frame_rate.to_double();
+            }
+            if (secs <= 0) {
+              return make_error(Code::InvalidArgument,
+                                "the clip has no length to take views of");
+            }
+            VALTZ_ASSIGN(media::PixelSize most,
+                         media::sampled_size(in.path, {1024, 1024}, 1));
+            const media::PixelSize size = media::packed_size(most, 1024);
+            const fs::path dir =
+                spec.output_dir / (spec.id.str() + "-views");
+            std::error_code ec;
+            fs::create_directories(dir, ec);
+            const std::size_t bytes =
+                static_cast<std::size_t>(size.width) * size.height * 3;
+            std::vector<std::uint8_t> frame(bytes);
+            int made = 0;
+            // Each view's time in the clip: a moving scene's frames span
+            // its time 0..1 (NoPo4D reads them evenly over it).
+            std::vector<double> at;
+            VALTZ_TRY(media::sample_movie(
+                in.path, secs / n, size,
+                [&](std::int64_t, double t) -> Result<media::FrameBuffer> {
+                  if (static_cast<int>(at.size()) < n) at.push_back(t);
+                  return media::FrameBuffer{frame.data(), bytes, {}};
+                },
+                [&](std::int64_t) -> Status {
+                  if (made >= n) return ok_status();
+                  const fs::path f =
+                      dir / std::format("view-{:03}.jpg", made++);
+                  VALTZ_TRY(media::write_planar_jpeg(frame.data(), size, f));
+                  files.push_back(f.string());
+                  return ok_status();
+                }));
+            if (files.size() < 2) {
+              return make_error(Code::InvalidArgument, std::format(
+                  "only {} view(s) could be read from the clip",
+                  files.size()));
+            }
+            VALTZ_LOG_INFO("engine", "to 3d: {} {} views of the clip at "
+                           "{}x{}", spec.id.str(), files.size(),
+                           size.width, size.height);
+            if (at.size() >= files.size() && files.size() >= 2) {
+              here.params["moving_duration"] =
+                  at[files.size() - 1] - at.front();
+            }
+          } else {
+            VALTZ_ASSIGN(media::PixelSize up, media::oriented_size(in.path));
+            const media::PixelSize size = media::packed_size(up, 2048);
+            const fs::path dir =
+                spec.output_dir / (spec.id.str() + "-views");
+            std::error_code ec;
+            fs::create_directories(dir, ec);
+            std::vector<std::uint8_t> px(
+                std::size_t(size.width) * size.height * 3);
+            VALTZ_TRY(media::decode_planar_srgb(in.path, size, 3,
+                                                media::Fit::Crop,
+                                                px.data(), px.size()));
+            const fs::path f = dir / "view-000.jpg";
+            VALTZ_TRY(media::write_planar_jpeg(px.data(), size, f));
+            files.push_back(f.string());
+            // The photo's OWN LENS, where its camera recorded one: the
+            // model then needs no guess (DESIGN §6c).
+            double f_px = 0;
+            if (jget<std::string>(spec.params, "lens", "auto") != "model") {
+              f_px = media::focal_px_of(media::exif_all(in.path), size);
+            }
+            // A picture's model (DA3 Mono / Metric) guesses no camera:
+            // without the photo's, a STANDARD lens, 55 degrees across the
+            // long side (a 35 mm lens's, about).
+            // (Depth Pro 2 with its focal-length estimator here: its
+            // own estimate, as Depth Pro reads a picture.)
+            const bool estimates =
+                jget(spec.params, "depth_pro", false) &&
+                !jget<std::string>(spec.params, "focal_dir", "").empty();
+            const bool standard = f_px <= 0 && !estimates &&
+                                  jget(spec.params, "picture_only", false);
+            if (standard) {
+              f_px = 0.5 * std::max(size.width, size.height) /
+                     std::tan(0.5 * kStandardLensDeg * M_PI / 180);
+            }
+            if (f_px > 0) {
+              here.params["lens_f_px"] = f_px;
+              // Depth Pro 2 has always taken one; DA3 where vpipe says.
+              here.params["lens_to_model"] =
+                  _da3_picture || jget(spec.params, "depth_pro", false);
+              here.params["view_width"] = size.width;
+              here.params["view_height"] = size.height;
+            }
+            VALTZ_LOG_INFO("engine", "to 3d: {} the picture {}x{} read at "
+                           "{}x{}, its lens {}", spec.id.str(), up.width,
+                           up.height, size.width, size.height,
+                           f_px <= 0 && estimates
+                               ? std::string("its focal estimator's")
+                           : f_px <= 0 ? std::string("the model's guess")
+                           : standard ? std::format("{:.0f} px (standard)",
+                                                    f_px)
+                                      : std::format("{:.0f} px (EXIF)",
+                                                    f_px));
+          }
+          here.params["view_files"] = std::move(files);
+          return vp::build_to_3d(here);
+        }
+        // Nothing cut out: the picture whole, as it is.
+        if (jget<std::string>(spec.params, "cut_out", "auto") == "none") {
+          here.params["picture"] = spec.inputs.front().path.string();
+          return vp::build_to_3d(here);
+        }
+        const fs::path cut =
+            spec.output_dir / (spec.id.str() + "-cut-out.png");
+        VALTZ_ASSIGN(media::CutOut c,
+                     media::cut_out_subject(
+                         spec.inputs.front().path, cut,
+                         jget<std::string>(spec.params, "cut_out",
+                                           "auto") == "keep",
+                         jget<std::string>(spec.params, "name", "")));
+        VALTZ_LOG_INFO("engine", "to 3d: {} cut out {}x{} ({}, {} subject(s), {:.0f}% "
+                   "kept)", spec.id.str(), c.width, c.height,
+                   c.masked ? "Vision's mask" : "its own alpha",
+                   c.subjects, c.coverage * 100);
+        here.params["picture"] = cut.string();
+        // POSED VIEWS (Pixal3D): the cut-out its one view, the front --
+        // the release's example's first camera, 3.12 out along -Y,
+        // a 20-degree field -- in a folder with its transforms.json.
+        if (jget(spec.params, "views", false)) {
+          const fs::path views = spec.output_dir / (spec.id.str() + "-views");
+          std::error_code ec;
+          fs::create_directories(views, ec);
+          fs::copy_file(cut, views / "view00.png",
+                        fs::copy_options::overwrite_existing, ec);
+          if (ec) {
+            return make_error(Code::Internal, std::format(
+                "the view could not be laid out: {}", ec.message()));
+          }
+          const Json t = {
+              {"camera_angle_x", 0.349},
+              {"mesh_scale", 1.0},
+              {"frames", Json::array({{
+                  {"file_path", "view00.png"},
+                  {"transform_matrix", Json::array({
+                      Json::array({1, 0, 0, 0}),
+                      Json::array({0, 0, -1, -3.12}),
+                      Json::array({0, 1, 0, 0}),
+                      Json::array({0, 0, 0, 1})})}}})}};
+          std::ofstream(views / "transforms.json") << t.dump(2);
+          here.params["views"] = views.string();
+        }
+        return vp::build_to_3d(here);
+      }();
     } else if (spec.op == vp::kOpCleanDecode) {
       built = vp::build_clean_decode(spec);
     } else if (spec.op == vp::kOpCleanEncode) {
@@ -2314,11 +2600,44 @@ private:
     } else if (spec.op == kOpAgentTurn) {
       built = vp::build_agent_turn(spec);
     } else if (spec.op == kOpTranscribeAudio) {
-      built = vp::build_transcribe(spec, heard);
+      built = vp::build_transcribe(spec, heard, voice_heard);
     } else if (spec.op == kOpSeparateAudio) {
       built = vp::build_separate(spec, heard);
     } else if (spec.op == kOpTrackBeats) {
       built = vp::build_track_beats(spec, heard);
+    } else if (spec.op == kOpDetectShots) {
+      // Every frame, small: the clip's own frame time (half a frame
+      // early is on time, so none is skipped), its shape within 256 x
+      // 256 on an 8-pixel grid.
+      if (spec.inputs.empty()) {
+        fail_(q, Code::InvalidArgument, "no clip to find shots in");
+        return;
+      }
+      const auto& info = spec.inputs.front().info;
+      const double fps = info.frame_rate.num > 0 && info.frame_rate.den > 0
+                             ? info.frame_rate.to_double()
+                             : 30.0;
+      // With people looked for, 640: a person's crop for PersonViT
+      // (64 pixels tall at least to be remembered) from a 256 frame
+      // would leave out all but close shots.
+      const int most =
+          jget<std::string>(spec.params, "reid_dir", "").empty() ? 256 : 640;
+      auto size = media::sampled_size(spec.inputs.front().path,
+                                      {most, most}, 8);
+      // Its LETTERBOX (or pillarbox): the bars left out of the shots'
+      // signatures and flow -- found in frames across it.
+      if (auto a = media::picture_area(spec.inputs.front().path,
+                                       info.duration.seconds());
+          a.ok()) {
+        picture = *a;
+      }
+      engine::JobSpec framed = spec;
+      framed.params["area"] = Json::array(
+          {picture[0], picture[1], picture[2], picture[3]});
+      built = size.ok()
+                  ? vp::build_detect_shots(framed, *size,
+                                           1.0 / std::clamp(fps, 1.0, 240.0))
+                  : Result<vp::BuiltGraph>(size.error());
     } else if (spec.op == kOpSummarizeVideo) {
       // Its frames' size: the clip's shape, upright, within the most a
       // frame may be (576 x 320), on the tower's 32-pixel grid.
@@ -2336,6 +2655,8 @@ private:
       built = vp::build_fetch_model(spec);
     } else if (spec.op == kOpExportMedia) {
       built = vp::build_export(spec);
+    } else if (spec.op == kOpRemuxMedia) {
+      built = vp::build_remux(spec);
     }
     std::error_code ec;
     if (!built.ok()) {
@@ -2529,6 +2850,50 @@ private:
         summary.overall = std::move(all);
       }
     };
+    // A clip's shots, as they are found -- how far into the clip the
+    // stage has read is the progress.
+    media::Shots shots;
+    if (spec.op == kOpDetectShots && !spec.inputs.empty()) {
+      const auto& info = spec.inputs.front().info;
+      shots.seconds = info.duration.seconds();
+      shots.fps = info.frame_rate.num > 0 && info.frame_rate.den > 0
+                      ? info.frame_rate.to_double()
+                      : 0.0;
+      shots.people =
+          !jget<std::string>(spec.params, "reid_dir", "").empty();
+      shots.area = picture;
+    }
+    // (A shot leaves a few seconds after the frames read past it: how
+    // far it has read never goes back.)
+    double shots_read = 0;
+    auto on_shots = [&](vp::SinkBeat&& b) {
+      media::Shot one;
+      const bool shot = media::shot_from_beat(b.meta, one);
+      double end = shot ? one.end : jget(b.meta, "end", 0.0);
+      std::size_t n = 0;
+      {
+        std::lock_guard lk(result_mu);
+        if (shot) {
+          shots.shots.push_back(std::move(one));
+        }
+        n = shots.shots.size();
+        shots_read = std::max(shots_read, end);
+        end = shots_read;
+      }
+      const double total = shots.seconds;
+      JobEvent ev;
+      ev.job = spec.id;
+      ev.kind = JobEventKind::Progress;
+      ev.progress = total > 0
+          ? static_cast<float>(std::clamp(end / total, 0.0, 1.0))
+          : -1.0f;
+      ev.data = {{"phase", "shots"},
+                 {"done", std::lround(std::min(end, total > 0 ? total
+                                                              : end))},
+                 {"total", std::lround(total)},
+                 {"shots", n}};
+      q.sink(ev);
+    };
     // A sound separated: its two outputs' PCM, each written as it streams
     // out into a float WAV of its own -- how far the model's own output
     // reaches into the sound is the progress.
@@ -2594,6 +2959,41 @@ private:
     };
     // A song's score: one string beat, the ABC it followed.
     std::string score;
+    // A MOVING cloud (NoPo4D): its whole record kept as Valtz's own file,
+    // nothing baked (moving-cloud.h).
+    std::string gaussians_err;
+    auto on_gaussians = [&](vp::SinkBeat&& b) {
+      std::lock_guard lk(result_mu);
+      std::map<std::string, TensorPtr> items;
+      for (const auto& it : b.items) {
+        const auto name = jget<std::string>(it.meta, "name", "");
+        if (!name.empty() && it.tensor) {
+          items[name] = it.tensor;
+        }
+      }
+      auto sp = vp::moving_cloud(items, g.moving_duration);
+      if (!sp) {
+        gaussians_err = sp.error().message;
+        return;
+      }
+      if (auto st = media::write_moving_splats(*sp, g.output); !st.ok()) {
+        gaussians_err = st.error().message;
+        return;
+      }
+      VALTZ_LOG_INFO("engine", "to 3d: {} a moving cloud of {} Gaussians "
+                     "over {:.2f} s", spec.id.str(), sp->count,
+                     sp->duration);
+    };
+    // A scene's cameras (Depth Anything 3's) and a PHOTO'S views, a beat
+    // a view, gathered in order for after the graph (photo-views.h).
+    std::vector<Json> camera_records;
+    std::vector<TensorPtr> photo_depth, photo_conf, photo_pixels, photo_sky;
+    auto gather = [&](std::vector<TensorPtr>& into) {
+      return [&into, &result_mu](vp::SinkBeat&& b) {
+        std::lock_guard lk(result_mu);
+        into.push_back(b.tensor);
+      };
+    };
     auto on_score = [&](vp::SinkBeat&& b) {
       std::lock_guard lk(result_mu);
       if (b.meta.is_string()) {
@@ -2638,10 +3038,12 @@ private:
     // A guide, as an interpolation: its frames written are the whole.
     const bool extracting = spec.op == kOpEstimateDepth ||
                             spec.op == kOpEstimatePose ||
-                            spec.op == kOpExtractEdges;
+                            spec.op == kOpExtractEdges ||
+                            spec.op == kOpExtractClay;
     vp::JobProgress progress(
         vp::JobProgress::last_id(vp::from_flex(_session->progress())),
-        spec.op == kOpFetchModel, spec.op == kOpExportMedia,
+        spec.op == kOpFetchModel,
+        spec.op == kOpExportMedia || spec.op == kOpRemuxMedia,
         (spec.op == kOpUpscaleVideo && !regen) || interpolating ||
             extracting,
         group,
@@ -2706,7 +3108,8 @@ private:
                          spec.op != kOpTranscribeAudio &&
                          spec.op != kOpSummarizeVideo &&
                          spec.op != kOpSeparateAudio &&
-                         spec.op != kOpTrackBeats;
+                         spec.op != kOpTrackBeats &&
+                         spec.op != kOpDetectShots;
 
     // A long export shows what it writes (kPhaseExport): a small frame
     // every half second, as a generation's preview -- drawn from the
@@ -2805,6 +3208,19 @@ private:
     read(g.transcript_sink, on_transcript);
     read(g.events_sink, on_events);
     read(g.beats_sink, on_beats);
+    read(g.gaussians_sink, on_gaussians);
+    read(g.cameras_sink, [&](vp::SinkBeat&& b) {
+      std::lock_guard lk(result_mu);
+      camera_records.push_back(b.meta);
+    });
+    if (g.photo) {
+      read(g.photo->depth_sink, gather(photo_depth));
+      if (!g.photo->sky_sink.empty()) {
+        read(g.photo->sky_sink, gather(photo_sky));
+      }
+      read(g.photo->confidence_sink, gather(photo_conf));
+      read(g.photo->pixels_sink, gather(photo_pixels));
+    }
     // A LoRA's training: its steps and its checkpoints, as they come.
     read(g.metrics_sink, [&](vp::SinkBeat&& b) {
       JobEvent ev;
@@ -2831,6 +3247,7 @@ private:
       _cmd_stage = h.stage(g.command_stage);
     }
     read(g.summary_sink, on_summary);
+    read(g.shots_sink, on_shots);
     read(g.stem_sink, [&](vp::SinkBeat&& b) {
       on_stem(stems[0], true, std::move(b));
     });
@@ -2884,7 +3301,8 @@ private:
       // A stage that refused for memory stopped the feeding with it --
       // RelayVSR's at its start, the tap it gates on finishing: that is
       // the failure, with its numbers, not the tap's word.
-      if (spec.op != kOpFetchModel && spec.op != kOpExportMedia) {
+      if (spec.op != kOpFetchModel && spec.op != kOpExportMedia &&
+          spec.op != kOpRemuxMedia) {
         if (Json m = memory_refusal_(reports_from); !m.is_null()) {
           std::string why = memory_sentence_(m);
           fail_(q, Code::OutOfMemory, std::move(why),
@@ -3074,7 +3492,8 @@ private:
     // was asked for and what the machine had, not a missing file. (A
     // download or an export asks for none: a refusal then is a graph's
     // beside it.)
-    if (Json m = spec.op == kOpFetchModel || spec.op == kOpExportMedia
+    if (Json m = spec.op == kOpFetchModel || spec.op == kOpExportMedia ||
+                         spec.op == kOpRemuxMedia
                      ? Json()
                      : memory_refusal_(reports_from);
         !m.is_null()) {
@@ -3085,7 +3504,8 @@ private:
     // A stage's refusal reaches only the log. A job with no file to look
     // for fails with its words: a download vpipe refused at once had
     // read as one finished.
-    if (spec.op == kOpFetchModel || spec.op == kOpQuantizeModel) {
+    if (spec.op == kOpFetchModel || spec.op == kOpQuantizeModel ||
+        spec.op == kOpRemuxMedia) {
       std::string why;
       {
         std::lock_guard lk(_err_mu);
@@ -3110,6 +3530,59 @@ private:
     const media::MadeFrom made = spec.op == kOpExportMedia
                                      ? export_made_(spec)
                                      : media::MadeFrom();
+    if (!gaussians_err.empty()) {
+      fail_(q, Code::Engine, std::format("the moving cloud was not kept: {}",
+                                         gaussians_err));
+      return;
+    }
+    // A PHOTO'S CLOUD placed from its views; a scene's Gaussians given the
+    // camera they were made from (the viewport opens through it).
+    if (g.photo) {
+      std::lock_guard lk(result_mu);
+      // Depth Pro 2 sends no camera record: its camera is the focal
+      // length its depth's sideband says, the middle its principal point.
+      auto cams = vp::camera_views(camera_records);
+      if (cams.empty()) cams = vp::cameras_of_depth(photo_depth);
+      auto views = vp::photo_views(photo_depth, photo_conf, photo_pixels,
+                                   cams, photo_sky);
+      // The photo's own lens over the model's guess: its depths placed
+      // through it (a vpipe with depth-anything3-picture/1 conditioned
+      // the model on it too, and reports the same K).
+      if (views && g.photo->f_px > 0) {
+        for (auto& v : *views) {
+          const double sx = double(v.width) / g.photo->view_width;
+          const double sy = double(v.height) / g.photo->view_height;
+          v.K = {g.photo->f_px * sx, 0, 0.5 * v.width,
+                 0, g.photo->f_px * sy, 0.5 * v.height, 0, 0, 1};
+        }
+      }
+      media::PhotoCloudOptions po;
+      po.far_keep = g.photo->far_keep;
+      po.drop_confidence = g.photo->drop_confidence;
+      auto cloud = views ? media::photo_cloud(*views, po)
+                         : Result<media::Splats>(views.error());
+      Status st = cloud ? media::write_splats_ply(
+                              {{&*cloud, media::mat4_identity()}}, g.output)
+                        : Status(cloud.error());
+      if (!st.ok()) {
+        fail_(q, Code::Engine, std::format("the photo was not placed in "
+                                           "3-D: {}", st.error().message));
+        return;
+      }
+      VALTZ_LOG_INFO("engine", "to 3d: {} a photo's cloud of {} points "
+                     "from {} view(s)", spec.id.str(), cloud->count,
+                     views->size());
+    } else if (!g.cameras_sink.empty() && fs::is_regular_file(g.output, ec)) {
+      std::lock_guard lk(result_mu);
+      const auto cams = vp::camera_views(camera_records);
+      if (!cams.empty()) {
+        if (auto st = vp::stamp_camera(g.output, cams.front(), g.far_keep);
+            !st.ok()) {
+          VALTZ_LOG_WARN("engine", "to 3d: the camera was not kept: {}",
+                         st.error().message);
+        }
+      }
+    }
     // A split DiT's rank that does not keep the clip: done once its
     // denoise ran (its latent written), nothing else to hand over.
     if (!g.denoised.empty()) {
@@ -3204,10 +3677,22 @@ private:
         spec.op == kOpExportMedia || spec.op == kOpUpscaleVideo ||
         spec.op == kOpUpscaleImage || spec.op == kOpInterpolateVideo ||
         spec.op == kOpEstimateDepth || spec.op == kOpEstimatePose ||
-        spec.op == kOpExtractEdges) {
+        spec.op == kOpExtractEdges || spec.op == kOpExtractClay ||
+        spec.op == kOpRemuxMedia ||
+        spec.op == kOpMakeMesh || spec.op == kOpMakeGaussians) {
       if (!fs::is_regular_file(g.output, ec)) {
         fail_(q, Code::Engine, no_file_(lane, "its file"));
         return;
+      }
+      // A mesh turned to face the viewport's front (DESIGN §6c): the
+      // catalog's `turn` for a model whose output faces elsewhere.
+      if (spec.op == kOpMakeMesh) {
+        if (const double t = jget(spec.params, "turn", 0.0); t != 0) {
+          if (auto st = media::turn_glb_about_up(g.output, t); !st.ok()) {
+            fail_(q, Code::Engine, st.error().message);
+            return;
+          }
+        }
       }
       JobEvent out;
       out.job = spec.id;
@@ -3388,6 +3873,31 @@ private:
       out.output_info.uti = "net.daringfireball.markdown";
       out.data = {{"beats", media::to_json(beats)}};
       q.sink(out);
+    } else if (spec.op == kOpDetectShots) {
+      // Told as text, kept as data: what a plan is laid on.
+      if (shots.shots.empty()) {
+        fail_(q, Code::Engine, no_file_(lane, "its shots"));
+        return;
+      }
+      std::ranges::sort(shots.shots, {}, &media::Shot::start);
+      const fs::path text = spec.output_dir / (spec.id.str() + ".md");
+      {
+        std::ofstream f(text, std::ios::binary);
+        f << media::shots_text(jget<std::string>(spec.params, "name", ""),
+                               shots);
+        if (!f) {
+          fail_(q, Code::Io, "could not write the shots");
+          return;
+        }
+      }
+      JobEvent out;
+      out.job = spec.id;
+      out.kind = JobEventKind::Output;
+      out.output = text;
+      out.output_info.type = media::MediaType::Text;
+      out.output_info.uti = "net.daringfireball.markdown";
+      out.data = {{"shots", media::to_json(shots)}};
+      q.sink(out);
     } else if (spec.op == kOpSummarizeVideo) {
       // Told as text: the whole, then the scenes in order.
       if (summary.scenes.empty()) {
@@ -3429,6 +3939,9 @@ private:
       // drafter's rounds (the person debugging it reads its speed).
       out.data = result_turn;
       out.data.erase("text");
+      // Why it ended: a plain prompt's record says none (vp::chat_finish)
+      // -- a reply cut at its budget is asked again (submit_chat_).
+      out.data["finish"] = vp::chat_finish(spec, result_turn);
       q.sink(out);
     } else if (spec.op == kOpAgentTurn) {
       // A turn may be its tool calls alone, with no words: what decides
@@ -4295,7 +4808,12 @@ private:
   bool                                  _interpolates = false;
   bool                                  _depth = false;
   bool                                  _pose = false;
+  bool                                  _normals = false;
+  bool                                  _clay = false;
+  bool                                  _mesh = false;
+  bool                                  _gaussians = false;
   bool                                  _edges = false;
+  bool                                  _remux = false;
   bool                                  _tracks_beats = false;
   bool                                  _trains_loras = false;
   // The running job whose stage takes commands (a LoRA's training),
@@ -4305,6 +4823,8 @@ private:
   vpipe::StageHandle                    _cmd_stage{};
   bool                                  _relays = false;
   bool                                  _kandinsky_sr = false;
+  bool                                  _scene_gaussians = false;
+  bool                                  _moving_gaussians = false;
   bool                                  _esrgan = false;
   bool                                  _vidu = false;
   bool                                  _vidu_previews = false;
@@ -4320,6 +4840,10 @@ private:
   bool                                  _pins = false;
   bool                                  _pixel_drafts = false;
   bool                                  _second_passes = false;
+  bool                                  _second_pass_grids = false;
+  bool                                  _spark = false;
+  bool                                  _video_attention = false;
+  bool                                  _da3_picture = false;
   std::vector<std::string>              _split_families;
   std::uint64_t                         _flops_scanned = 0;
   // The wired limit (set_wired_limit_mb), under _mu: the one asked (0

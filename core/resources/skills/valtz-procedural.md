@@ -160,6 +160,78 @@ frame flicker: make them once, at setup, and animate from them.
 - `name` it, the first time: a few words of what it shows ("Spinning
   Low-Poly Planet").
 
+## A 3-D scene
+
+When the person asks for a 3-D SCENE -- a model, a set, a world to look
+around in, "make it 3D", or their card says 3-D Scene -- write a
+three.js program and draw it with `render_program` `scene: true`. Valtz
+then keeps no pictures: the scene the program renders is TAKEN as a 3-D
+composition of Valtz's own, which its viewport draws and the person
+edits object by object. So:
+
+- Build it with three.js as usual: a `Scene`, a camera, meshes, lights,
+  and render it -- `renderer.render(scene, camera)` in `valtz.onFrame`
+  or at the end of setup. A program that renders nothing names its scene
+  with `valtz.scene(scene, camera)`.
+- What is kept: meshes of any geometry (a cube -- `BoxGeometry` of equal
+  sides -- a whole sphere, cylinder, cone or capsule become Valtz's own
+  primitives, their numbers editable), `InstancedMesh` (each instance in
+  its `instanceColor`), vertex colours (`vertexColors: true`),
+  `flatShading`, groups and the tree, materials (`MeshStandardMaterial`'s
+  colour, metalness, roughness, emissive; a `map` texture made in code),
+  perspective and orthographic cameras, directional, point and spot
+  lights, a background `Color`.
+- What MOVES: each object's position, rotation, scale and visibility,
+  per frame over `seconds` -- animate them in `valtz.onFrame((t) =>
+  ...)`. A shape that changes its vertices (skinning, morphs, a
+  geometry rebuilt each frame) is kept in its first shape -- move
+  vertices in a SHADER instead (below).
+- SHADERS are kept and drawn as written, so motion and looks a shader
+  makes play in the viewport too: a `ShaderMaterial` or
+  `RawShaderMaterial` (GLSL: vertex animation, waves, a sky), a node
+  material with nodes of its own (TSL from 'three/tsl' on
+  `three/webgpu`'s `WebGPURenderer`: `positionNode`, `colorNode` ...),
+  a material changed by `onBeforeCompile`, and `Points` and `Lines`
+  (PARTICLES: `Points` with a `ShaderMaterial`, per-point attributes of
+  your own, `gl_PointSize`, `AdditiveBlending`; an `InstancedMesh` and
+  `instanceMatrix`, or an `InstancedBufferGeometry` with
+  `InstancedBufferAttribute`s). Drive them by uniforms you set in
+  `valtz.onFrame` (`material.uniforms.time.value = t`) -- each frame's
+  values are kept; the camera's and object's matrices are the viewport's
+  own. What a shader samples is kept as it is at each frame: pictures,
+  `DataTexture`s (float ones too), `CubeTexture`s, and what the program
+  DRAWS into a render target -- a `WebGLRenderTarget` it renders a scene
+  into each frame (a screen, a mirror, a ping-pong simulation's state),
+  a `CubeCamera`'s six faces. A `SkinnedMesh` whose material is a shader
+  -- or a built-in one changed by `onBeforeCompile` -- moves its
+  vertices as its bones move. Points keep their size against the
+  picture: `gl_PointSize` is in your canvas's pixels. Not kept: compute
+  shaders, WGSL written by hand (`wgslFn`; write `glslFn`), a depth
+  texture, a 3-D or array texture.
+- METAL of your own: `valtz.metal(material, {vertex, fragment})` gives a
+  material Metal Shading Language the viewport draws in place of its
+  GLSL (three.js still draws its own). Write `vertex <Out>
+  valtz_vertex(VALTZ_VERTEX_ARGS)` and `fragment float4
+  valtz_fragment(<Out> in [[stage_in]], VALTZ_FRAGMENT_ARGS)`, one
+  source or two. Valtz writes the header before it: `in` the geometry's
+  attributes by name (`in.position`, `in.uv`, `in.aSeed`), `frame` the
+  camera and object -- `frame.projectionMatrix` (Metal's clip space),
+  `frame.modelViewMatrix`, `modelMatrix`, `viewMatrix`, `normalMatrix`
+  (3 x 3), `cameraPosition`, `time`, `pointScale` (multiply a
+  `[[point_size]]` by it: the viewport's pixels a pixel of your canvas's)
+  -- `u` the material's `uniforms` by
+  name (a number a float, a Color or Vector3 a float3, ...), each
+  texture uniform `name` with its sampler `nameSampler`, `vertexId`,
+  `instanceId`.
+- Left out, said in the result's `scene.notes`: sprites, ambient and
+  hemisphere lights (Valtz's viewport lights with its sky),
+  post-processing; a shader that will not translate is drawn by its
+  material's colour, said with the first error.
+- Name objects (`mesh.name = 'Tower'`): the person sees them by name.
+  Model in metres, the ground at y = 0.
+- You see three.js's own frames of it; the result's `scene` counts what
+  was kept -- objects, primitives, meshes, triangles, cameras, lights.
+
 ## Writing well
 
 - One self-contained file of plain modern JavaScript: no TypeScript, no

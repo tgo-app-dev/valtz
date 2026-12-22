@@ -1,5 +1,7 @@
 #include "valtz/assist/video-summary.h"
 
+#include "valtz/assist/assistant.h"
+
 #include <algorithm>
 #include <cmath>
 #include <format>
@@ -32,6 +34,31 @@ const char* const kSummaryScenePrompt =
     "moves. Write two to four sentences of plain prose in {language}. Do "
     "not mention frames or timestamps, and do not guess at what is not "
     "shown.";
+// Its MOMENTS (assist::shot_told): what is seen and done, timed by the
+// frames' own marks -- a shot's action split where it changes (DESIGN
+// §4ab).
+const char* const kSummaryShotPrompt =
+    "These are frames from {start} to {end} of one shot of a video, one "
+    "every {every} seconds, each marked with its time. Describe the shot "
+    "so it could be filmed again: who or what is seen and how they look, "
+    "where it is, what happens in order and how it is framed (wide, "
+    "medium, close-up). Write two to four sentences of plain prose in "
+    "{language}, in the present tense, without times. Then, on a line of "
+    "its own, write \"Lighting:\" and the light in a few words (its key "
+    "source, its direction, its quality and colour: \"soft overcast "
+    "daylight from the left\", \"low warm sun behind, rim light\"). Then, "
+    "on a line of its own, write \"Setting:\" and the place in a few "
+    "words, without the people in it (\"the wooden deck of a passenger "
+    "ship at sea, rails and rigging, pale sky\"). Then "
+    "write \"Moments:\" on a line of its own and under it what happens "
+    "moment by moment, one a line: its start and end in seconds as the "
+    "frames are marked, then what is seen and done in it, in {language} "
+    "-- \"12.0-15.5: ...\". Begin a new moment wherever what is seen "
+    "changes: someone or something comes into view or leaves it, or "
+    "someone begins or ends an action. A shot where nothing changes is one "
+    "moment. Do not mention frames, the camera's movement or any "
+    "subtitles or captions over the picture (they are read apart), and do "
+    "not guess at what is not shown.";
 const char* const kSummaryOverallPrompt =
     "A video was described part by part, in order:\n\n{scenes}\n"
     "Write a summary of the whole video in {language}: what it shows and "
@@ -49,7 +76,15 @@ summary_scene(const Json& beat)
   s.end = jget(beat, "end", s.start);
   s.frames = jget(beat, "frames", 0);
   s.at_cut = jget(beat, "at_cut", false);
-  s.text = jget<std::string>(beat, "text", "");
+  // A model that reasoned first, thinking off (Qwen4 now and then): its
+  // words after its reasoning alone.
+  s.text = outside_thinking(jget<std::string>(beat, "text", ""));
+  if (const auto a = s.text.find_first_not_of(" \t\r\n");
+      a != std::string::npos) {
+    s.text.erase(0, a);
+  } else {
+    s.text.clear();
+  }
   if (s.text.empty()) {
     return std::nullopt;
   }
@@ -60,7 +95,7 @@ std::string
 summary_overall(const Json& beat)
 {
   return jget<std::string>(beat, "kind", "") == "overall"
-             ? jget<std::string>(beat, "text", "")
+             ? outside_thinking(jget<std::string>(beat, "text", ""))
              : std::string();
 }
 

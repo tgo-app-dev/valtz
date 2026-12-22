@@ -49,6 +49,7 @@ struct SimpleView: View {
                     .frame(width: geo.size.width, height: geo.size.height)
                 if immersive {
                     topLeft(geo.size)
+                    editorSeamHint(geo.size)
                     editorEdge(geo.size)
                     // A notice, over the card's foot: here too -- the
                     // editor drew none, and a refused Make said nothing.
@@ -75,7 +76,14 @@ struct SimpleView: View {
                     Group {
                         // Gen (DESIGN §10a Gen): its own stage -- but a
                         // picture marked up, which the editor's draws on.
-                        if model.genMode && model.genMarkupCopy == nil {
+                        if model.sceneOnStage && !immersive
+                            && !model.genMode {
+                            // A 3-D composition: the viewport, the stage's
+                            // whole room (DESIGN §6c).
+                            SceneStage(model: model,
+                                       topClear: model.genMode ? 44 : 0)
+                        } else if model.genMode && model.genMarkupCopy == nil
+                                    && !model.genReferencePreview {
                             GenStage(model: model)
                         } else {
                             ResultStage(model: model, area: area,
@@ -396,7 +404,8 @@ struct SimpleView: View {
             + max(0, model.editorToolbarBottom - area.minY)
         let height = max(0, size.height - top - StatusBar.height)
         Group {
-            if model.genStageShown || model.planReelShown {
+            if model.genStageShown || model.planReelShown
+                || model.genReferencePreview {
                 Color.clear
                     .frame(width: room, height: height)
                     .anchorPreference(key: StageSlotKey.self,
@@ -418,7 +427,8 @@ struct SimpleView: View {
     /// either mode's once the card's left edge was dragged (its width
     /// kept per mode: AppModel.editorStageWidths). nil: no room for both
     /// (a card under 480 points), or Edit's editor not dragged -- laid out
-    /// as Edit's, the card centred, its small stage at the top left.
+    /// as Edit's, the card centred, its small stage at the top left -- but
+    /// while a reference is previewed with no room for it beside the card.
     private func editorLayout(_ size: CGSize)
         -> (stage: CGFloat, card: CGFloat, cardX: CGFloat)? {
         guard model.promptImmersive else { return nil }
@@ -431,7 +441,12 @@ struct SimpleView: View {
             let least = model.genMode ? Self.leastGenStage
                                       : Self.leastEditStage
             guard most >= least else { return nil }
-            stage = min(max(CGFloat(w), least), most)
+            // A SHARE of the room the two split (a dragged edge's since
+            // 2026-12-18: the window widened or narrowed, both keep their
+            // proportion); a width in points, as kept before.
+            let want = w <= 1 ? CGFloat(w) * (size.width - around)
+                              : CGFloat(w)
+            stage = min(max(want, least), most)
         } else if model.genMode {
             // At least 200 points of stage, the card narrowed for it to
             // 480; short of that, no stage column.
@@ -442,6 +457,17 @@ struct SimpleView: View {
             guard size.width - around - stage >= leastCard(size) else {
                 return nil
             }
+        } else if model.focusedReference != nil {
+            // A REFERENCE PREVIEWED -- a click on the row, the prompt's or
+            // the planner's: the stage shows it. Where the card, centred,
+            // leaves it less than a preview's width (a window of the
+            // default size, the inspector open: none at all), the card
+            // narrows for it, to its least; given back as it is let go.
+            let free = (size.width - base) / 2 - railRoom - 28
+            guard free < Self.previewStage else { return nil }
+            let room = size.width - around - leastCard(size)
+            guard room >= Self.leastEditStage else { return nil }
+            stage = min(Self.previewStage, room)
         } else {
             return nil
         }
@@ -514,7 +540,11 @@ struct SimpleView: View {
             drag: { start, dx in
                 let most = size.width - around - leastCard(size)
                 let w = min(max(start + dx, least), max(least, most))
-                model.editorStageWidths[key] = Double(w.rounded())
+                // Kept as its share of the room, so a window resized
+                // after keeps the stage and the editor in proportion.
+                let room = max(1, size.width - around)
+                model.editorStageWidths[key] =
+                    (Double(w.rounded() / room) * 10_000).rounded() / 10_000
             },
             reset: {
                 withAnimation(AppModel.motion) {
@@ -529,6 +559,29 @@ struct SimpleView: View {
                     y: top)
     }
 
+    /// A HAIRLINE down the seam between the stage column and the card,
+    /// fading in as the pointer nears it -- from as soon as it is over the
+    /// card's tab rail, full at the seam -- so the edge reads as one to
+    /// drag. A visual aid alone: it takes no click (the grip does).
+    private func editorSeamHint(_ size: CGSize) -> some View {
+        let x = editorLayout(size).map { $0.cardX - railRoom }
+            ?? (size.width - min(Self.columnWidth, size.width - 80)) / 2
+                - railRoom
+        let top = max(0, model.editorToolbarBottom - area.minY)
+        let seam = x - Self.editorGap / 2
+        // From a little on the stage's side of the seam to the rail's
+        // far edge (the card's left edge).
+        let left = seam - Self.seamHintBefore
+        let width = Self.seamHintBefore + Self.editorGap / 2 + railRoom
+        return SeamHint(seam: seam - left)
+            .frame(width: max(0, width),
+                   height: max(0, size.height - top - StatusBar.height))
+            .offset(x: left, y: top)
+    }
+
+    /// How far on the stage's side of the seam the hairline fades in.
+    static let seamHintBefore: CGFloat = 24
+
     /// The gap between the stage column and the card's tabs; the edge's
     /// grip in it; the least of each.
     static let editorGap: CGFloat = 20
@@ -537,6 +590,9 @@ struct SimpleView: View {
     static let leastPlanCard: CGFloat = 580
     static let leastGenStage: CGFloat = 200
     static let leastEditStage: CGFloat = 120
+    /// A reference previewed in the full editor: its stage at least so
+    /// wide, the card narrowed for it.
+    static let previewStage: CGFloat = 200
 
     /// The small stage's margin, left and top.
     static let smallInset: CGFloat = 16
@@ -1018,6 +1074,7 @@ struct ResultStage: View {
                     StagePages(model: model)
                         .transition(.opacity)
                 }
+                HStack(spacing: 10) {
                 CompareBar(
                     mode: model.stage.mode,
                     hasB: model.stage.b != nil,
@@ -1031,6 +1088,14 @@ struct ResultStage: View {
                     swap: model.swapStage,
                     returnToCurrent: model.returnToCurrent,
                     drop: { model.dropOnCompare($1, in: $0) })
+                // A picture's object made 3-D (DESIGN §6c), its result
+                // into Assets.
+                if model.to3DSource != nil && !model.compareOn
+                    && !model.viewOnly && !model.agentHolds {
+                    To3DButton(model: model)
+                        .transition(.opacity)
+                }
+                }
                 }
                 .transition(.opacity)
             }
@@ -1588,20 +1653,50 @@ struct TransportButtons: View {
     /// Three alone -- |< ▶ >| -- where five do not fit (Gen's stage in a
     /// narrow column).
     var minimal = false
+    /// The sound's button: none where nothing is heard (a 3-D scene).
+    var mutes = true
+    /// The mute button's MENU in its place (Gen's stage of several: the
+    /// one heard chosen): a click opens it, under the button.
+    var muteMenu: AnyView? = nil
+    /// Its menu open (the owner's: a script opens it too).
+    var muteMenuShown: Binding<Bool> = .constant(false)
     let act: Actions
+    /// When its menu last closed: a click on the button while it is open
+    /// first dismisses it (a click outside it), then reaches the button --
+    /// which, toggling, opened it again.
+    @State private var menuClosed = Date.distantPast
 
     var body: some View {
         HStack(spacing: 10) {
             // The player's sound, off or on: what plays heard or not, its
             // layers' own volumes as they are.
-            if !compact && !minimal {
+            if !compact && !minimal && mutes {
                 TitleBarButton(
                     symbol: muted ? "speaker.slash.fill"
                                   : "speaker.wave.2.fill",
                     title: muted ? "Unmute" : "Mute",
-                    help: muted ? "Turn the sound on" : "Turn the sound off",
-                    on: muted, action: act.mute)
+                    help: muteMenu != nil
+                        ? "Choose which one is heard"
+                        : muted ? "Turn the sound on" : "Turn the sound off",
+                    on: muted, action: {
+                        if muteMenu != nil {
+                            // Closed by this very click: it stays closed.
+                            if Date().timeIntervalSince(menuClosed) < 0.3 {
+                                return
+                            }
+                            muteMenuShown.wrappedValue.toggle()
+                        } else {
+                            act.mute()
+                        }
+                    })
                     .titleBarCapsule()
+                    .popover(isPresented: muteMenuShown,
+                             arrowEdge: .top) {
+                        muteMenu
+                    }
+                    .onChange(of: muteMenuShown.wrappedValue) { _, open in
+                        if !open { menuClosed = Date() }
+                    }
             }
             buttons.titleBarCapsule()
         }

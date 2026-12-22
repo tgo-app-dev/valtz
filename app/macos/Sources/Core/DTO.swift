@@ -43,6 +43,14 @@ struct ModelOption: Decodable, Sendable, Hashable {
     var diskGb: Double
     var minRamGb: Int
     var dir: String
+    /// Rebuilds a scene from views (Depth Anything 3): a picture read
+    /// whole, or a clip -- and the long sides it is read at.
+    var scene: Bool?
+    var sizes: [Int]?
+    /// Its motion kept (NoPo4D): moving Gaussians from a clip alone.
+    var moving: Bool?
+    /// One picture alone (DA3 Mono / Metric): a photo's cloud, no clip.
+    var pictureOnly: Bool?
 }
 
 /// What the model field's Auto picks for one modality and op (core
@@ -92,6 +100,8 @@ struct CapabilityStatus: Decodable, Sendable, Identifiable {
         case "micro-agent": String(localized: "Micro agent")
         case "text-to-audio": String(localized: "Text to audio")
         case "text-to-speech": String(localized: "Text to speech")
+        case "image-to-mesh": String(localized: "Picture to mesh")
+        case "image-to-gaussians": String(localized: "Picture to 3-D Gaussians")
         default: english ?? capability.replacingOccurrences(of: "-", with: " ")
         }
     }
@@ -210,6 +220,9 @@ struct CatalogModel: Decodable, Sendable, Identifiable {
     /// It keeps its clip's latents when asked (catalog `keeps_latents`:
     /// MiniMax H3) -- the generation card's Latents row.
     var keepsLatents: Bool?
+    /// Its pictures may be made on a transparent background (catalog
+    /// `prompting.transparent`: Qwen-Image 2.1's).
+    var transparent: Bool?
     /// How many references the prompt's row may hold for it (catalog
     /// `edit.max_references`: an edit's pictures, the base among them;
     /// `references`: a clip's, by kind and in all) -- a folder dropped on
@@ -533,6 +546,8 @@ struct RecipeParamsDTO: Decodable, Sendable, Hashable {
     /// A program's drawing (DESIGN §4t): its rate.
     var fpsNum: Int?
     var fpsDen: Int?
+    /// "scene": a program drawn as a 3-D scene (its three.js taken).
+    var output: String?
     /// A batch's picture: how many pictures the batch was asked for,
     /// and how it ran them ("parallel" | "serial": set on a batch alone).
     var batchSize: Int?
@@ -540,7 +555,7 @@ struct RecipeParamsDTO: Decodable, Sendable, Hashable {
 
     private enum K: String, CodingKey {
         case prompt, negative, seed, steps, width, height, frames, lora
-        case cot, maxSeconds, writtenFor, fpsNum, fpsDen
+        case cot, maxSeconds, writtenFor, fpsNum, fpsDen, output
         case batchSize, batchMode
     }
 
@@ -575,6 +590,7 @@ struct RecipeParamsDTO: Decodable, Sendable, Hashable {
         maxSeconds = try? c.decode(Double.self, forKey: .maxSeconds)
         fpsNum = try? c.decode(Int.self, forKey: .fpsNum)
         fpsDen = try? c.decode(Int.self, forKey: .fpsDen)
+        output = try? c.decode(String.self, forKey: .output)
         batchSize = try? c.decode(Int.self, forKey: .batchSize)
         batchMode = try? c.decode(String.self, forKey: .batchMode)
     }
@@ -913,11 +929,15 @@ struct AssetOperationDTO: Decodable, Sendable, Hashable, Identifiable {
         case "separate": String(localized: "Separate Vocals and Accompaniment")
         case "separate-lead": String(localized: "Separate Lead and Backing Vocals")
         case "beats": String(localized: "Detect Beats")
+        case "shots": String(localized: "Detect Shots")
         case "upscale": String(localized: "Render Upscaled")
         case "interpolate": String(localized: "Render Interpolated")
         case "depth": String(localized: "Extract Depth")
         case "pose": String(localized: "Extract Pose")
         case "edges": String(localized: "Extract Edges")
+        case "clay": String(localized: "Extract Clay")
+        case "mesh": String(localized: "Make a Textured Mesh")
+        case "gaussians": String(localized: "Make 3-D Gaussians")
         default: label
         }
     }
@@ -930,11 +950,15 @@ struct AssetOperationDTO: Decodable, Sendable, Hashable, Identifiable {
         case "separate": String(localized: "Its voice and its accompaniment, each into a sound of its own")
         case "separate-lead": String(localized: "Its lead vocals and its backing vocals, each into a sound of its own. Best on a song's vocals: given a whole song, the accompaniment goes with the backing")
         case "beats": String(localized: "Where the beats of its music fall, into a text asset attached to it: on a timeline they are events, and drags snap to them")
+        case "shots": String(localized: "Where each shot begins -- a cut, a dissolve, a fade -- and how the camera moves in it, into a text asset attached to it as bookmarks")
         case "upscale": String(localized: "The layer's picture or clip restored at the size it is shown")
         case "interpolate": String(localized: "The layer's clip at the rate its timeline shows it, the frames in between made by RIFE")
         case "depth": String(localized: "Its depth, grey -- near light, far dark -- a picture or clip beside it: a guide a clip can follow")
         case "pose": String(localized: "Its people's poses drawn as skeletons on black, a picture or clip beside it: a guide a clip can follow")
         case "edges": String(localized: "Its edges by Canny, white on black, a picture or clip beside it: a guide a clip can follow")
+        case "clay": String(localized: "It as a 2-D clay model, grey under one light: people from Sapiens 2's normals, the rest from a depth model")
+        case "mesh": String(localized: "Its object cut out and made a textured 3-D mesh by TRELLIS.2, into a mesh asset a 3-D scene can hold")
+        case "gaussians": String(localized: "Its object cut out and made a cloud of 3-D Gaussians by TripoSplat, into an asset a 3-D scene can hold")
         default: label
         }
     }
@@ -950,6 +974,10 @@ struct AssetOperationDTO: Decodable, Sendable, Hashable, Identifiable {
         case "depth": String(localized: "Download Depth Pro 2 in Settings › Capabilities › Depth Estimation to extract depth")
         case "pose": String(localized: "Download a pose model and the person detector in Settings › Capabilities › Pose Estimation to extract poses")
         case "edges": String(localized: "This vpipe has no edge detector: update Valtz for a newer one")
+        case "clay": String(localized: "This engine draws no clay model: update Valtz for a newer one.")
+        case "shots": String(localized: "Shots are found by Valtz's own plugin: start the engine to find them")
+        case "mesh": String(localized: "Download TRELLIS.2 in Settings › Capabilities › To 3D to make a mesh")
+        case "gaussians": String(localized: "Download TripoSplat in Settings › Capabilities › To 3D to make 3-D Gaussians")
         default: String(localized: "Download a model for it in Settings › Capabilities")
         }
     }
@@ -962,9 +990,13 @@ struct AssetOperationDTO: Decodable, Sendable, Hashable, Identifiable {
         case "separate": String(localized: "Separating \(asset): its vocals and accompaniment go to Assets.")
         case "separate-lead": String(localized: "Separating \(asset): its lead and backing vocals go to Assets.")
         case "beats": String(localized: "Finding the beats of \(asset): they go to Assets, attached to it.")
+        case "shots": String(localized: "Finding the shots of \(asset): they go to Assets, attached to it as bookmarks.")
         case "depth": String(localized: "Extracting the depth of \(asset): it goes to Assets.")
         case "pose": String(localized: "Extracting the poses in \(asset): they go to Assets.")
         case "edges": String(localized: "Extracting the edges of \(asset): they go to Assets.")
+        case "clay": String(localized: "Making a clay model of \(asset): it goes to Assets.")
+        case "mesh": String(localized: "Making \(asset) a textured mesh: it goes to Assets.")
+        case "gaussians": String(localized: "Making \(asset) 3-D Gaussians: they go to Assets.")
         default: title
         }
     }
@@ -1149,7 +1181,11 @@ struct AssetDTO: Decodable, Sendable, Identifiable, Hashable {
     var isVideoSummary: Bool {
         kind == "text" && recipe?.op == "summarize-video"
     }
-    var givesBookmarks: Bool { isTranscript || isVideoSummary }
+    /// Detect Shots' text (DESIGN §4ab): its shots, bookmarks too.
+    var isShots: Bool {
+        kind == "text" && recipe?.op == "detect-shots"
+    }
+    var givesBookmarks: Bool { isTranscript || isVideoSummary || isShots }
 
     var isComposition: Bool {
         assetClass == "still" || assetClass == "composition"
@@ -1978,6 +2014,37 @@ struct Tuning: Equatable, Codable, Sendable {
         }
     }
 
+    /// What makes a clip's second pass: nil for a clip made in one --
+    /// "own" the model's own DiT, "regenerate" / "regenerate-ic" a
+    /// refiner, "ultraframe" DWD UltraFrame.
+    var twoPassBy: String? {
+        if flags["ultraframe"] == true { return "ultraframe" }
+        guard flags["two_pass"] == true else { return nil }
+        return choices["two_pass_by"] ?? "own"
+    }
+    /// ...a refiner of NVIDIA's.
+    var refinedBy: String? {
+        twoPassBy.flatMap { $0.hasPrefix("regenerate") ? $0 : nil }
+    }
+
+    /// The size a clip of `c` is drafted at (core models::draft_size): a
+    /// share of it, or its short side in pixels, never past the clip's.
+    func draftSize(of c: PixelSize, align: Int) -> PixelSize {
+        let g = Double(max(1, align))
+        func grid(_ v: Double) -> Int {
+            max(Int(g), Int((v / g).rounded()) * Int(g))
+        }
+        let w = Double(c.width), h = Double(c.height)
+        if choices["two_pass_size_by"] != "edge" {
+            let s = min(1, max(0.25, numbers["two_pass_scale"] ?? 0.8))
+            return PixelSize(width: grid(w * s), height: grid(h * s))
+        }
+        let e = numbers["two_pass_edge"] ?? 768
+        if e >= min(w, h) { return c }
+        return w >= h ? PixelSize(width: grid(e * w / h), height: grid(e))
+                      : PixelSize(width: grid(e), height: grid(e * h / w))
+    }
+
     /// As a request carries it.
     var json: [String: Any] {
         var out: [String: Any] = [:]
@@ -2175,6 +2242,7 @@ struct MemoryFailure: Sendable, Equatable {
         case "frame_ring": String(localized: "Keyframes' keys and values")
         case "vdn_branch": String(localized: "VDN branch")
         case "sol_attn": String(localized: "Sol-Attn")
+        case "spark_attn": String(localized: "Spark-Attn")
         case "sage_attn": String(localized: "SageAttention")
         case "ane": String(localized: "ANE modules")
         case "decoded_frames": String(localized: "Decoded frames")

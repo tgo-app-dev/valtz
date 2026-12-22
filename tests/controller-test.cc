@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 
+#include "valtz/assist/attention-map.h"
 #include "valtz/assist/assistant.h"
 #include "valtz/assist/magi2.h"
 #include "valtz/assist/transcript.h"
@@ -17,6 +18,9 @@
 #include "valtz/media/capture.h"
 #include "valtz/media/exif.h"
 #include "valtz/media/markup.h"
+#include "valtz/media/mesh3d.h"
+#include "valtz/media/shader-msl.h"
+#include "valtz/media/splats.h"
 #include "valtz/media/model-input.h"
 #include "valtz/media/movie.h"
 #include "valtz/media/pdf.h"
@@ -1438,6 +1442,9 @@ public:
   // vpipe's minimax-h3-pins/1.
   bool pins = false;
   bool pins_pictures() const override { return pins; }
+  // vpipe's minimax-h3-video-attention/1.
+  bool vmap = false;
+  bool video_attention() const override { return vmap; }
   // vpipe's minimax-h3-pixel-upscale/1.
   bool pixel_drafts = false;
   bool pixel_upscaled_drafts() const override { return pixel_drafts; }
@@ -2572,13 +2579,17 @@ TEST(controller, a_song_is_split_into_its_voice_and_accompaniment)
   }
   CHECK((names == std::vector<std::string>{
             "transcribe", "summarize", "separate", "separate-lead",
-            "beats", "upscale", "interpolate", "depth", "pose", "edges"}));
+            "beats", "shots", "upscale", "interpolate", "depth", "pose",
+            "edges", "clay", "mesh", "gaussians"}));
   REQUIRE(separate.is_object());
   CHECK(!jget(separate, "on_layer", true));
   CHECK(separate["makes"] == Json::array({"vocals", "accompaniment"}));
-  REQUIRE(separate["takes"].size() == 1);
+  // A sound, or a clip's sound (a plan's transcription hears its voice
+  // apart: DESIGN §4ab).
+  REQUIRE(separate["takes"].size() == 2);
   const Json take = separate["takes"][0];
   CHECK(jget<std::string>(take, "kind", "") == "audio");
+  CHECK(jget<std::string>(separate["takes"][1], "kind", "") == "video");
   CHECK(jget(take, "ready", false));
   CHECK(jget<std::string>(take, "model", "") == "bs-roformer-vocals");
   CHECK(jget<std::string>(take, "family", "") == "separate");
@@ -5988,11 +5999,11 @@ TEST(controller, a_gated_download_takes_a_token_kept_nowhere)
               id == "qwen3.8-flash-next-q5km" ||
               id == "qwen3.8-flash-next-gguf-mmproj" ||
               id == "t5gemma-9b" || id == "ideogram46-dev" ||
-              id.starts_with("sapiens-pose-"));  // the COCO mirror
+              id == "dinov3-vitl16");  // TRELLIS.2's eyes
       }
     }
   }
-  CHECK(gated == 13);
+  CHECK(gated == 10);
 
   // What everything the controller says carries: never the token.
   auto drain = [&] {
@@ -12572,6 +12583,77 @@ TEST(controller, a_projects_file_is_moved_tagged_and_locked)
   }
 }
 
+// AUTO SAVE is a setting of the file's, saved with it: set while clean,
+// the project stays clean; refused untitled or locked. A save -- an auto
+// save's, every minute -- keeps the history: undo and redo reach past
+// the saved step. Closed, the history goes with the working copy.
+TEST(controller, auto_save_is_kept_and_a_save_keeps_the_history)
+{
+  auto root = test::temp_dir("ctl-autosave");
+  ControllerConfig cfg;
+  cfg.support_root = root / "support";
+  cfg.model_roots = {root / "models"};
+  cfg.with_engine = false;
+  REQUIRE(write_png(root / "red.png", 16, 16, {0xff, 0, 0, 0xff}));
+  auto made = Controller::create(cfg);
+  REQUIRE_OK(made);
+  Controller& ctl = **made;
+  auto pid = ctl.create_project(root / "Doc.valtz", "Doc");
+  REQUIRE_OK(pid);
+  CHECK(jget<std::string>(ctl.project_state(*pid), "autosave", "") ==
+        "off");
+  REQUIRE_OK(ctl.set_project_autosave(*pid, "5m"));
+  CHECK(!jget(ctl.project_state(*pid), "dirty", true));
+  CHECK(jget<std::string>(ctl.project_file(*pid), "autosave", "") == "5m");
+  CHECK(!ctl.set_project_autosave(*pid, "hourly").ok());
+  // Edits, each saved as made, then undone and redone past the saves.
+  auto red = import_and_wait(ctl, *pid, root / "red.png");
+  REQUIRE(red);
+  REQUIRE_OK(ctl.save_project(*pid));
+  REQUIRE_OK(ctl.rename_asset(*pid, *red, "One"));
+  REQUIRE_OK(ctl.save_project(*pid));
+  REQUIRE_OK(ctl.rename_asset(*pid, *red, "Two"));
+  REQUIRE_OK(ctl.save_project(*pid));
+  CHECK(!jget(ctl.project_state(*pid), "dirty", true));
+  REQUIRE_OK(ctl.undo(*pid));
+  CHECK(ctl.project(*pid)->asset(*red)->name == "One");
+  REQUIRE_OK(ctl.undo(*pid));
+  CHECK(ctl.project(*pid)->asset(*red)->name != "One");
+  CHECK(jget(ctl.project_state(*pid), "dirty", false));
+  REQUIRE_OK(ctl.redo(*pid));
+  REQUIRE_OK(ctl.redo(*pid));
+  CHECK(ctl.project(*pid)->asset(*red)->name == "Two");
+  CHECK(!jget(ctl.project_state(*pid), "dirty", true));
+  // Set while not clean: kept, not saved for it.
+  REQUIRE_OK(ctl.rename_asset(*pid, *red, "Three"));
+  REQUIRE_OK(ctl.set_project_autosave(*pid, "generation"));
+  CHECK(jget(ctl.project_state(*pid), "dirty", false));
+  REQUIRE_OK(ctl.save_project(*pid));
+  // Closed and opened again: the setting with it, the history gone.
+  REQUIRE_OK(ctl.close_project(*pid));
+  auto again = ctl.open_project(root / "Doc.valtz");
+  REQUIRE_OK(again);
+  CHECK(jget<std::string>(ctl.project_state(*again), "autosave", "") ==
+        "generation");
+  CHECK(ctl.project_state(*again)["undo"].is_null());
+  CHECK(!ctl.undo(*again).ok());
+  // Locked: refused; untitled: refused.
+  REQUIRE_OK(ctl.set_project_locked(*again, true));
+  CHECK(ctl.set_project_autosave(*again, "1m").error().key ==
+        "core.project_locked");
+  CHECK(!jget(ctl.project_state(*again), "dirty", true));
+  CHECK(jget<std::string>(ctl.project_state(*again), "autosave", "") ==
+        "generation");
+  REQUIRE_OK(ctl.set_project_locked(*again, false));
+  REQUIRE_OK(ctl.set_project_autosave(*again, "1m"));
+  CHECK(jget<std::string>(ctl.project_state(*again), "autosave", "") ==
+        "1m");
+  auto un = ctl.create_untitled(root / "untitled", "Scratch");
+  REQUIRE_OK(un);
+  CHECK(!ctl.set_project_autosave(*un, "1m").ok());
+  CHECK(jget<std::string>(ctl.project_state(*un), "autosave", "") == "off");
+}
+
 // SAVE AS leaves the file it was saved from as it was saved, a project of
 // its own: opened beside the new one (it was refused as the same project,
 // one id), its changes its own.
@@ -14699,6 +14781,230 @@ TEST(controller, a_video_upscaler_is_auto_or_picked)
 // 2, its people's poses by the pose model with its person detector beside
 // it -- each an asset operation making a picture or a clip beside it;
 // edges reserved, refused by name.
+TEST(controller, a_pictures_object_is_made_3d)
+{
+  // To 3D (DESIGN §6c): a picture's object made a cloud of Gaussians
+  // (TripoSplat) or a mesh (TRELLIS.2), cleaned up first by Qwen-Image
+  // 2.1's transparency when asked.
+  auto root = test::temp_dir("ctl-to3d");
+  const fs::path models = root / "models";
+  auto put = [&](const fs::path& file, const std::string& text = "w") {
+    const fs::path f = models / file;
+    fs::create_directories(f.parent_path());
+    std::ofstream(f) << text;
+  };
+  for (const char* f : {"diffusion_models/triposplat_fp16.safetensors",
+                        "vae/triposplat_vae_decoder_fp16.safetensors",
+                        "vae/flux2-vae.safetensors",
+                        "clip_vision/dino_v3_vit_h.safetensors"}) {
+    put(fs::path("VAST-AI/TripoSplat") / f);
+  }
+  ControllerConfig cfg;
+  cfg.support_root = root / "support";
+  cfg.model_roots = {models};
+  cfg.with_engine = false;
+  cfg.extensions = false;
+  HeldEngine* engine = nullptr;
+  cfg.engine_factory = [&engine] {
+    auto e = std::make_unique<HeldEngine>();
+    engine = e.get();
+    return std::unique_ptr<engine::Engine>(std::move(e));
+  };
+  auto made = Controller::create(cfg);
+  REQUIRE_OK(made);
+  Controller& ctl = **made;
+  auto pid = ctl.create_project(root / "T.valtz", "to3d");
+  REQUIRE_OK(pid);
+  REQUIRE(write_png(root / "toy.png", 64, 64, {0xff, 0x20, 0x20, 0xff}));
+  auto toy = import_and_wait(ctl, *pid, root / "toy.png");
+  REQUIRE(toy);
+
+  // Gaussians at Fast: TripoSplat, int8 and no Sage, its count kept on
+  // the grid of 32, the picture its one input.
+  Controller::AssetOpRequest req;
+  req.project = *pid;
+  req.asset = *toy;
+  req.operation = "gaussians";
+  req.options = {{"favor", "fast"}, {"gaussians", 100001}, {"seed", 7}};
+  auto g = ctl.run_asset_operation(req);
+  REQUIRE_OK(g);
+  auto held = engine->held_of(engine::kOpMakeGaussians);
+  REQUIRE(held.size() == 1);
+  const engine::JobSpec* gs = engine->spec(held[0]);
+  REQUIRE(gs != nullptr);
+  CHECK(gs->model.id == "triposplat");
+  CHECK(jget(gs->params, "gaussians", 0) == 100000);
+  CHECK(jget(gs->params, "seed", 0) == 7);
+  CHECK(jget(jget(gs->params, "tuning", Json::object()), "i8_gemm",
+             false));
+  CHECK(!jget(gs->params, "tuning", Json::object()).contains("sage_attn"));
+  CHECK(gs->inputs.size() == 1);
+  REQUIRE(g->made.size() == 1);
+  auto ga = ctl.project(*pid)->asset(g->made.front());
+  REQUIRE_OK(ga);
+  CHECK(ga->kind == project::AssetKind::Gaussians);
+  CHECK(ga->name == "toy.png gaussians");
+
+  // Clean Up None: the picture whole, nothing cut out; Vision's the
+  // default.
+  CHECK(jget<std::string>(gs->params, "cut_out", "") == "auto");
+  req.options = {{"clean_up", "none"}};
+  auto whole = ctl.run_asset_operation(req);
+  REQUIRE_OK(whole);
+  held = engine->held_of(engine::kOpMakeGaussians);
+  REQUIRE(held.size() == 2);
+  CHECK(jget<std::string>(engine->spec(held[1])->params, "cut_out", "") ==
+        "none");
+  // A clean-up model named that is not here: refused.
+  req.options = {{"clean_up", "qwen-image-2.1"}};
+  auto named = ctl.run_asset_operation(req);
+  REQUIRE(!named.ok());
+  CHECK(named.error().key == msg::kNoCleanUpModel.key);
+
+  // A mesh: TRELLIS.2 is not here -- refused, naming it.
+  req.operation = "mesh";
+  req.options = Json::object();
+  auto mesh = ctl.run_asset_operation(req);
+  REQUIRE(!mesh.ok());
+  CHECK(mesh.error().message.find("TRELLIS") != std::string::npos);
+  req.operation = "gaussians";
+
+  // Pixal3D, named, here with its parts: posed views, NAF and the
+  // encoder by catalog id; Draft its 1024 cascade (it has no 512), Fine
+  // its 1536 (vpipe's auto).
+  {
+    auto stub = [&](const fs::path& f) {
+      fs::create_directories((models / f).parent_path());
+      std::ofstream(models / f) << "w";
+    };
+    for (const char* f : {"pipeline_mv.json",
+             "ckpts/ss_flow_img_dit_1_3B_64_bf16_mv.safetensors",
+             "ckpts/slat_flow_img2shape_dit_1_3B_1024_bf16_mv.safetensors",
+             "ckpts/slat_flow_imgshape2tex_dit_1_3B_1024_bf16_mv.safetensors",
+             "ckpts/ss_dec_conv3d_16l8_fp16.safetensors",
+             "ckpts/shape_dec_next_dc_f16c32_fp16.safetensors",
+             "ckpts/tex_dec_next_dc_f16c32_fp16.safetensors"}) {
+      stub(fs::path("TencentARC/Pixal3D") / f);
+    }
+    stub("valeoai/NAF/naf_release.pth");
+    stub("facebook/dinov3-vitl16-pretrain-lvd1689m/config.json");
+    stub("facebook/dinov3-vitl16-pretrain-lvd1689m/model.safetensors");
+    ctl.rescan_models();
+    Controller::AssetOpRequest pq = req;
+    pq.operation = "mesh";
+    pq.model = "pixal3d";
+    for (const auto& [detail, pipe] :
+         {std::pair{"draft", "1024_cascade"}, std::pair{"fine", "auto"}}) {
+      pq.options = {{"detail", detail}};
+      auto pm = ctl.run_asset_operation(pq);
+      REQUIRE_OK(pm);
+      const engine::JobSpec* ps = engine->spec(pm->job);
+      REQUIRE(ps != nullptr);
+      CHECK(ps->model.id == "pixal3d");
+      CHECK(jget(ps->params, "views", false));
+      // Its mesh faces +Y: turned to the viewport's -Y as it lands.
+      CHECK(jget(ps->params, "turn", 0.0) == 180.0);
+      CHECK(jget<std::string>(ps->params, "naf", "") == "naf-release");
+      CHECK(jget<std::string>(ps->params, "image_encoder", "") ==
+            "dinov3-vitl16");
+      CHECK(!ps->params.contains("ss_decoder"));
+      CHECK(jget<std::string>(ps->params, "pipeline", "") == pipe);
+    }
+  }
+
+  // Cleaned up first, no Qwen-Image 2.1 here: refused by name.
+  req.operation = "gaussians";
+  req.options = {{"clean_up", true}};
+  auto bare = ctl.run_asset_operation(req);
+  REQUIRE(!bare.ok());
+  CHECK(bare.error().key == msg::kNoCleanUpModel.key);
+
+  // With the Turbo here: its edit makes the object alone on a clear
+  // background -- the wrapper's words, the VAE f16 (its int8 decode
+  // drops the alpha) -- and the cloud waits for it, made from it.
+  fake_pipeline(models / "Qwen" / "Qwen-Image-2.1-Turbo",
+                "QwenImage21Pipeline", "QwenImage21Transformer2DModel");
+  ctl.rescan_models();
+  auto clean = ctl.run_asset_operation(req);
+  REQUIRE_OK(clean);
+  auto edits = engine->held_of(engine::kOpEditImage);
+  REQUIRE(edits.size() == 1);
+  const engine::JobSpec* es = engine->spec(edits[0]);
+  REQUIRE(es != nullptr);
+  CHECK(es->model.id == "qwen-image-2.1-turbo");
+  CHECK(jget(es->params, "transparent", false));
+  const std::string words = jget<std::string>(es->params, "prompt", "");
+  CHECK(words.starts_with("This is an RGBA image with transparency."));
+  CHECK(words.find("background is transparent") != std::string::npos);
+  CHECK(!jget(jget(es->params, "tuning", Json::object()), "vae_i8_gemm",
+              false));
+  // Held until the cleaned picture is made.
+  CHECK(engine->held_of(engine::kOpMakeGaussians).size() == 2);
+  REQUIRE(write_png(root / "clean.png", 64, 64, {0xff, 0x20, 0x20, 0x80}));
+  engine->finish(edits[0], root / "clean.png");
+  held = engine->held_of(engine::kOpMakeGaussians);
+  REQUIRE(held.size() == 3);
+
+  // NoPo4D here: a CLIP made moving Gaussians -- Auto's for a clip, its
+  // frames one camera's (16 unasked), its motion kept (`moving`); a
+  // picture never gets it, and is refused it by name.
+  put("bralani01/nopo4d/config.json", "{}");
+  put("bralani01/nopo4d/model.safetensors");
+  ctl.rescan_models();
+  auto shot = ctl.create_composition(
+      *pid, project::AssetClass::Composition, {64, 64}, {24, 1}, "shot");
+  REQUIRE_OK(shot);
+  auto in_shot = ctl.instantiate(*pid, *toy, *shot);
+  REQUIRE_OK(in_shot);
+  project::LayerTime t24;
+  t24.duration = 24;
+  REQUIRE_OK(ctl.set_layer_time(*pid, *shot, in_shot->second, t24));
+  auto movie = ctl.rendered(*pid, *shot);
+  REQUIRE_OK(movie);
+  fs::copy_file(*movie, root / "clip.mov");
+  auto clip = import_and_wait(ctl, *pid, root / "clip.mov");
+  REQUIRE(clip);
+  Controller::AssetOpRequest mq;
+  mq.project = *pid;
+  mq.asset = *clip;
+  mq.operation = "gaussians";
+  auto mv = ctl.run_asset_operation(mq);
+  REQUIRE_OK(mv);
+  const engine::JobSpec* ms = engine->spec(mv->job);
+  REQUIRE(ms != nullptr);
+  CHECK(ms->model.id == "nopo4d");
+  CHECK(jget(ms->params, "moving", false));
+  CHECK(!ms->params.contains("output"));   // moving: never a photo's
+  CHECK(jget(ms->params, "scene", false));
+  CHECK(jget(ms->params, "views", 0) == 16);
+  mq.options = {{"views", 40}};
+  auto most = ctl.run_asset_operation(mq);
+  REQUIRE_OK(most);
+  CHECK(jget(engine->spec(most->job)->params, "views", 0) == 32);
+  // The picture: Auto's is not it; named, refused.
+  Controller::AssetOpRequest pic = req;
+  pic.options = Json::object();
+  auto auto_pic = ctl.run_asset_operation(pic);
+  REQUIRE_OK(auto_pic);
+  CHECK(engine->spec(auto_pic->job)->model.id == "triposplat");
+  CHECK(!jget(engine->spec(auto_pic->job)->params, "moving", false));
+  pic.model = "nopo4d";
+  auto refused = ctl.run_asset_operation(pic);
+  REQUIRE(!refused.ok());
+  CHECK(refused.error().key == msg::kMovingNeedsClip.key);
+  // With TripoSplat gone, Auto has none for a picture -- never NoPo4D.
+  fs::remove_all(models / "VAST-AI" / "TripoSplat");
+  ctl.rescan_models();
+  pic.model = "";
+  auto bare_pic = ctl.run_asset_operation(pic);
+  CHECK(!bare_pic.ok() ||
+        engine->spec(bare_pic->job)->model.id != "nopo4d");
+  // An engine without its stage (an older vpipe): no moving model.
+  engine->lacks.insert(std::string(engine::kOpMovingGaussians));
+  auto none = ctl.run_asset_operation(mq);
+  REQUIRE(!none.ok());
+}
+
 TEST(controller, a_guide_is_extracted_from_a_picture_or_a_clip)
 {
   auto root = test::temp_dir("ctl-guide");
@@ -14805,6 +15111,9 @@ TEST(controller, a_guide_is_extracted_from_a_picture_or_a_clip)
   CHECK(jget<std::string>(ps->params, "family", "") == "rtmw");
   CHECK(jget(ps->params, "flip_test", false));   // RTMW's: cheap
   CHECK(jget(ps->params, "batch", 0) == 8);
+  // Its raw SimCC peaks onto 0...1 by the catalog's factor: one
+  // Confidence for every model.
+  CHECK(jget(ps->params, "score_scale", 0.0) == 0.1);
   CHECK(!jget(ps->params, "face", true));
   CHECK(jget(ps->params, "hands", false));
   CHECK(jget<std::string>(ps->params, "over", "") == "picture");
@@ -14815,6 +15124,43 @@ TEST(controller, a_guide_is_extracted_from_a_picture_or_a_clip)
   engine->finish(held[0], *movie);
   CHECK(ctl.project(*pid)->asset(pose->made.front())->name ==
         "clip.mov pose");
+  // A DANCER AND THEIR MIRROR: asked for, said to the engine, its window
+  // held to what it buffers.
+  req.options = {{"mirror", true}, {"mirror_window", 5000}};
+  auto mirrored = ctl.run_asset_operation(req);
+  REQUIRE_OK(mirrored);
+  held = engine->held_of(engine::kOpEstimatePose);
+  REQUIRE(held.size() == 1);
+  const engine::JobSpec* ms = engine->spec(held[0]);
+  REQUIRE(ms != nullptr);
+  CHECK(jget(ms->params, "mirror", false));
+  CHECK(jget(ms->params, "mirror_window", 0) == 900);
+  engine->finish(held[0], *movie);
+  // ...on a layout whose left and right are known: Sapiens 2's Goliath
+  // (308 keypoints) too -- its checkpoint a repo's folder.
+  put("facebook/sapiens2-pose-0.4b/config.json");
+  put("facebook/sapiens2-pose-0.4b/sapiens2_0.4b_pose.safetensors");
+  ctl.rescan_models();
+  req.model = "sapiens2-pose-0.4b";
+  auto goliath = ctl.run_asset_operation(req);
+  REQUIRE_OK(goliath);
+  held = engine->held_of(engine::kOpEstimatePose);
+  REQUIRE(held.size() == 1);
+  CHECK(jget(engine->spec(held[0])->params, "mirror", false));
+  CHECK(jget<std::string>(engine->spec(held[0])->params, "family", "") ==
+        "sapiens");
+  CHECK(!engine->spec(held[0])->params.contains("checkpoint"));
+  engine->finish(held[0], *movie);
+  req.options = Json::object();
+  auto plain = ctl.run_asset_operation(req);  // not asked: as before
+  REQUIRE_OK(plain);
+  held = engine->held_of(engine::kOpEstimatePose);
+  REQUIRE(held.size() == 1);
+  CHECK(!jget(engine->spec(held[0])->params, "mirror", false));
+  // Sapiens' heatmap peaks are on 0...1 already.
+  CHECK(jget(engine->spec(held[0])->params, "score_scale", 0.0) == 1.0);
+  engine->finish(held[0], *movie);
+  req.model = "auto";
 
   // Edges: no model -- Canny, the engine's own; its thresholds in order.
   req.operation = "edges";
@@ -14850,6 +15196,121 @@ TEST(controller, a_guide_is_extracted_from_a_picture_or_a_clip)
   auto sound = ctl.run_asset_operation(req);
   REQUIRE(!sound.ok());
   CHECK(sound.error().key == "core.guide_kind");
+}
+
+TEST(controller, a_clay_model_is_made_of_people_and_the_scene)
+{
+  // A 2-D CLAY MODEL (DESIGN §4e Guides): people by a normal model, the
+  // rest by a depth model -- the subject as asked, else people where a
+  // normal model is here.
+  auto root = test::temp_dir("ctl-clay");
+  const fs::path models = root / "models";
+  auto put = [&](const fs::path& file) {
+    const fs::path f = models / file;
+    fs::create_directories(f.parent_path());
+    std::ofstream(f) << "w";
+  };
+  put("apple/DepthPro2-S/config.json");
+  put("apple/DepthPro2-S/model.safetensors");
+  ControllerConfig cfg;
+  cfg.support_root = root / "support";
+  cfg.model_roots = {models};
+  cfg.with_engine = false;
+  cfg.extensions = false;
+  HeldEngine* engine = nullptr;
+  cfg.engine_factory = [&engine] {
+    auto e = std::make_unique<HeldEngine>();
+    engine = e.get();
+    return std::unique_ptr<engine::Engine>(std::move(e));
+  };
+  auto made = Controller::create(cfg);
+  REQUIRE_OK(made);
+  Controller& ctl = **made;
+  auto pid = ctl.create_project(root / "C.valtz", "clay");
+  REQUIRE_OK(pid);
+  REQUIRE(write_png(root / "red.png", 64, 32, {0xff, 0x20, 0x20, 0xff}));
+  auto red = import_and_wait(ctl, *pid, root / "red.png");
+  REQUIRE(red);
+  Controller::AssetOpRequest req;
+  req.project = *pid;
+  req.asset = *red;
+  req.operation = "clay";
+
+  // No normal model here: the scene's clay, by its depth model -- the
+  // job's model; people asked for refused, naming the download.
+  auto scene = ctl.run_asset_operation(req);
+  REQUIRE_OK(scene);
+  auto held = engine->held_of(engine::kOpExtractClay);
+  REQUIRE(held.size() == 1);
+  const engine::JobSpec* c = engine->spec(held[0]);
+  REQUIRE(c != nullptr);
+  CHECK(c->model.id == "depth-pro2-s");
+  CHECK(jget<std::string>(c->params, "subject", "") == "scene");
+  CHECK(jget<std::string>(c->params, "light", "") == "left");
+  CHECK(!c->params.contains("depth_model"));
+  engine->finish(held[0], root / "red.png");
+  CHECK(ctl.project(*pid)->asset(scene->made.front())->name ==
+        "red.png clay");
+  req.options = {{"subject", "people"}};
+  auto none = ctl.run_asset_operation(req);
+  REQUIRE(!none.ok());
+  CHECK(none.error().key == "core.no_normal_model");
+
+  // Sapiens 2 Normal here: people by default, its the job's model.
+  put("facebook/sapiens2-normal-0.4b/config.json");
+  put("facebook/sapiens2-normal-0.4b/sapiens2_0.4b_normal.safetensors");
+  ctl.rescan_models();
+  req.options = Json::object();
+  auto people = ctl.run_asset_operation(req);
+  REQUIRE_OK(people);
+  held = engine->held_of(engine::kOpExtractClay);
+  REQUIRE(held.size() == 1);
+  c = engine->spec(held[0]);
+  CHECK(c->model.id == "sapiens2-normal-0.4b");
+  CHECK(jget<std::string>(c->params, "subject", "") == "people");
+  CHECK(!c->params.contains("depth_dir"));
+  engine->finish(held[0], root / "red.png");
+
+  // Both: the normal model the job's, the depth model's folder beside it;
+  // a light asked for kept, one not known the default.
+  req.options = {{"subject", "both"}, {"light", "top"}};
+  auto both = ctl.run_asset_operation(req);
+  REQUIRE_OK(both);
+  held = engine->held_of(engine::kOpExtractClay);
+  REQUIRE(held.size() == 1);
+  c = engine->spec(held[0]);
+  CHECK(c->model.id == "sapiens2-normal-0.4b");
+  CHECK(jget<std::string>(c->params, "subject", "") == "both");
+  CHECK(jget<std::string>(c->params, "light", "") == "top");
+  CHECK(jget<std::string>(c->params, "depth_model", "") == "depth-pro2-s");
+  CHECK(jget<std::string>(c->params, "depth_dir", "").ends_with(
+      "DepthPro2-S"));
+  engine->finish(held[0], root / "red.png");
+  req.options = {{"light", "sideways"}};
+  auto odd = ctl.run_asset_operation(req);
+  REQUIRE_OK(odd);
+  held = engine->held_of(engine::kOpExtractClay);
+  REQUIRE(held.size() == 1);
+  CHECK(jget<std::string>(engine->spec(held[0])->params, "light", "") ==
+        "left");
+  engine->finish(held[0], root / "red.png");
+
+  // A depth model asked for by `model`: the scene's, by it.
+  req.model = "depth-pro2-s";
+  req.options = {{"subject", "scene"}};
+  auto asked = ctl.run_asset_operation(req);
+  REQUIRE_OK(asked);
+  held = engine->held_of(engine::kOpExtractClay);
+  REQUIRE(held.size() == 1);
+  CHECK(engine->spec(held[0])->model.id == "depth-pro2-s");
+  engine->finish(held[0], root / "red.png");
+  req.model.clear();
+
+  // An engine without the clay: refused by name.
+  engine->lacks.insert(std::string(engine::kOpExtractClay));
+  auto old = ctl.run_asset_operation(req);
+  REQUIRE(!old.ok());
+  CHECK(old.error().key == "core.clay_needs_engine");
 }
 
 TEST(controller, a_layers_clip_is_interpolated_to_its_timelines_rate)
@@ -16661,10 +17122,13 @@ TEST(controller, a_clip_is_made_in_two_passes)
   const auto why = [&](const char* model) {
     auto opts = b.ctl->tuning(model, "balanced", false, Json::object());
     for (const auto& o : (*opts)["options"]) {
-      if (o["key"] == "two_pass") return jget<std::string>(o, "why", "");
+      if (o["key"] == "two_pass_upscaler") {
+        return jget<std::string>(o, "why", "");
+      }
     }
     return std::string("-");
   };
+  // (Offered for its refiner; the model's own pass needs the engine.)
   CHECK(why("minimax-h3-fl2va") == "needs-engine");
   const fs::path lora = b.root / "film.safetensors";
   const fs::path turbo = b.root / "turbo.safetensors";
@@ -16709,6 +17173,39 @@ TEST(controller, a_clip_is_made_in_two_passes)
   s = b.job(engine::kOpGenerateVideo, 2);
   REQUIRE(s != nullptr);
   CHECK(jget(s->params, "keep_latents", false));
+  // By its refiner (NVIDIA's) as Custom says -- at any size its draft is
+  // smaller than -- the draft where its size is put, the two passes' own
+  // values kept out of the recipe; a draft as large is the clip.
+  GenerateVideoRequest two = req;
+  two.width = 1920;
+  two.height = 1088;
+  two.tuning = {{"two_pass", true}, {"two_pass_by", "regenerate"},
+                {"two_pass_size_by", "edge"}, {"two_pass_edge", 640}};
+  REQUIRE_OK(b.ctl->generate_video(two));
+  s = b.job(engine::kOpGenerateVideo, 3);
+  REQUIRE(s != nullptr);
+  CHECK(jget<std::string>(s->params, "regenerate", "") ==
+        "open-h3-regenerate-2k");
+  CHECK(jget(s->params["draft"], "height", 0) == 640);
+  CHECK(!s->params["tuning"].contains("two_pass"));
+  CHECK(!s->params["tuning"].contains("two_pass_edge"));
+  // Asked for, it is made whatever the card's High-res row said.
+  two.regenerate = false;
+  REQUIRE_OK(b.ctl->generate_video(two));
+  s = b.job(engine::kOpGenerateVideo, 4);
+  REQUIRE(s != nullptr);
+  CHECK(jget<std::string>(s->params, "regenerate", "") ==
+        "open-h3-regenerate-2k");
+  two.regenerate.reset();
+  two.width = 1120;
+  two.height = 640;
+  REQUIRE_OK(b.ctl->generate_video(two));
+  s = b.job(engine::kOpGenerateVideo, 5);
+  REQUIRE(s != nullptr);
+  CHECK(jget<std::string>(s->params, "regenerate", "").empty());
+  CHECK(!s->params.contains("draft"));
+  two.tuning["two_pass_by"] = "regenerate-ic";  // not here
+  CHECK(!b.ctl->generate_video(two).ok());
   // An upscaler not here is refused, never another in its place.
   req.tuning["two_pass_upscaler"] = "ultrasharp";
   CHECK(!b.ctl->generate_video(req).ok());
@@ -16824,6 +17321,14 @@ TEST(controller, a_clip_runs_pi_h3_over_the_pruned_dit)
                               "balanced",
                               {{"pi_h3", true}, {"pi_h3_steps", "2"}}) ==
         Json::array({"minimax-h3-pi-2step-dwd-v1.5"}));
+  // The steps as valtzctl's --tune reads them, a NUMBER: the 2-step
+  // adapter all the same (it settled to the 4-step, run as 2 steps).
+  req.tuning = {{"pi_h3", true}, {"pi_h3_steps", 2}, {"pi_h3_vae", true}};
+  REQUIRE_OK(b.ctl->generate_video(req));
+  s = b.job(engine::kOpGenerateVideo, 7);
+  REQUIRE(s != nullptr);
+  CHECK(jget<std::string>(s->params, "lora", "") == "minimax-h3-pi-2step");
+  CHECK(jget(s->params, "steps", 0) == 2);
 }
 
 // HyperFlow H3 Flash (Custom's hyperflow_flash): its own DiT named to the
@@ -17858,7 +18363,13 @@ TEST(controller, the_micro_agent_names_prompts_and_writes_2k_words)
   b.engine->finish(*j1, clip_file);
   auto on_tl = b.ctl->instantiate(b.pid, c1, *tl);
   REQUIRE_OK(on_tl);
-  b.engine->turn(naming, {{"text", "Title: \"Fox at Dawn.\""}});
+  // Its reasoning before its answer, a title drafted there: the
+  // answer's read (a reasoning model's draft read first, 2026-12-21).
+  b.engine->turn(naming,
+                 {{"text", std::string(assist::kThinkStart) +
+                               "Maybe Title: \"Snow Fox\"? No." +
+                               std::string(assist::kThinkEnd) +
+                               "Title: \"Fox at Dawn.\""}});
   project::Project* p = b.ctl->project(b.pid);
   {
     auto t = p->asset(*tl);
@@ -21377,6 +21888,308 @@ TEST(agent, a_voice_is_split_into_its_lead_and_backing)
 // models listed and their need of the person detector; a clip's pose
 // guide extracted in the background; a shot following a control clip
 // refused, naming what follows one, where no FL2VA is here.
+TEST(controller, a_scene_is_made_3d_from_a_picture_or_a_clip)
+{
+  // Depth Anything 3 (DESIGN §6c): a SCENE's Gaussians -- a picture read
+  // whole, nothing cut out or cleaned up, at a long side its catalog
+  // lists; a clip, by a scene model alone, as `views` of its frames.
+  auto root = test::temp_dir("ctl-to3d-scene");
+  const fs::path models = root / "models";
+  auto put = [&](const fs::path& file) {
+    const fs::path f = models / file;
+    fs::create_directories(f.parent_path());
+    std::ofstream(f) << "w";
+  };
+  for (const char* f : {"diffusion_models/triposplat_fp16.safetensors",
+                        "vae/triposplat_vae_decoder_fp16.safetensors",
+                        "vae/flux2-vae.safetensors",
+                        "clip_vision/dino_v3_vit_h.safetensors"}) {
+    put(fs::path("VAST-AI/TripoSplat") / f);
+  }
+  ControllerConfig cfg;
+  cfg.support_root = root / "support";
+  cfg.model_roots = {models};
+  cfg.with_engine = false;
+  cfg.extensions = false;
+  HeldEngine* engine = nullptr;
+  cfg.engine_factory = [&engine] {
+    auto e = std::make_unique<HeldEngine>();
+    engine = e.get();
+    return std::unique_ptr<engine::Engine>(std::move(e));
+  };
+  auto made = Controller::create(cfg);
+  REQUIRE_OK(made);
+  Controller& ctl = **made;
+  auto pid = ctl.create_project(root / "S.valtz", "scene");
+  REQUIRE_OK(pid);
+  REQUIRE(write_png(root / "room.png", 64, 48, {0x30, 0x80, 0xd0, 0xff}));
+  auto room = import_and_wait(ctl, *pid, root / "room.png");
+  REQUIRE(room);
+  // A clip: two seconds at 24 of the picture, rendered and imported.
+  auto shot = ctl.create_composition(*pid, project::AssetClass::Composition,
+                                     {64, 48}, {24, 1}, "walk");
+  REQUIRE_OK(shot);
+  auto in_shot = ctl.instantiate(*pid, *room, *shot);
+  REQUIRE_OK(in_shot);
+  project::LayerTime two;
+  two.duration = 48;
+  REQUIRE_OK(ctl.set_layer_time(*pid, *shot, in_shot->second, two));
+  auto movie = ctl.rendered(*pid, *shot);
+  REQUIRE_OK(movie);
+  fs::copy_file(*movie, root / "walk.mov");
+  auto clip = import_and_wait(ctl, *pid, root / "walk.mov");
+  REQUIRE(clip);
+
+  Controller::AssetOpRequest req;
+  req.project = *pid;
+  req.asset = *clip;
+  req.operation = "gaussians";
+  // A clip with no scene model here: refused by name -- TripoSplat, here,
+  // reads no scene; named, the same.
+  auto none = ctl.run_asset_operation(req);
+  REQUIRE(!none.ok());
+  CHECK(none.error().key == msg::kNoSceneModel.key);
+  req.model = "triposplat";
+  none = ctl.run_asset_operation(req);
+  REQUIRE(!none.ok());
+  CHECK(none.error().key == msg::kNoSceneModel.key);
+  req.model.clear();
+  // A clip made a mesh: not To 3D's.
+  req.operation = "mesh";
+  auto mesh = ctl.run_asset_operation(req);
+  REQUIRE(!mesh.ok());
+  CHECK(mesh.error().key == msg::kTo3DKind.key);
+  req.operation = "gaussians";
+
+  for (const char* f : {"config.json", "model.safetensors"}) {
+    put(fs::path("depth-anything/DA3-GIANT-1.1") / f);
+  }
+  ctl.rescan_models();
+  // The clip: Auto's a scene model, 30 views asked held to its 24, the
+  // read size one it lists, int8 at Fast, nothing cut out.
+  req.options = {{"favor", "fast"}, {"views", 30}, {"size", 756}};
+  auto c = ctl.run_asset_operation(req);
+  REQUIRE_OK(c);
+  const engine::JobSpec* cs = engine->spec(c->job);
+  REQUIRE(cs != nullptr);
+  CHECK(cs->model.id == "da3-giant-1.1");
+  CHECK(jget(cs->params, "scene", false));
+  CHECK(jget(cs->params, "views", 0) == 24);
+  CHECK(jget(cs->params, "process_res", 0) == 756);
+  CHECK(jget<std::string>(cs->params, "cut_out", "") == "none");
+  // A photo's cloud unasked, the nearest 85% of its depths.
+  CHECK(jget<std::string>(cs->params, "output", "") == "photo");
+  CHECK(jget(cs->params, "far_keep", 0.0) == 0.85);
+  // The least sure 40% dropped, the photo's own lens where it has one.
+  CHECK(jget(cs->params, "drop_confidence", 0.0) == 0.4);
+  CHECK(jget<std::string>(cs->params, "lens", "") == "auto");
+  CHECK(jget(jget(cs->params, "tuning", Json::object()), "i8_gemm",
+             false));
+  REQUIRE(cs->inputs.size() == 1);
+  CHECK(cs->inputs.front().info.type == media::MediaType::Video);
+  REQUIRE(c->made.size() == 1);
+  auto ca = ctl.project(*pid)->asset(c->made.front());
+  REQUIRE_OK(ca);
+  CHECK(ca->kind == project::AssetKind::Gaussians);
+
+  // The picture, named: read whole even with a clean-up asked (none
+  // queued), a size it does not list its first, no views.
+  req.asset = *room;
+  req.model = "da3-giant-1.1";
+  req.options = {{"clean_up", true}, {"size", 999},
+                 {"output", "gaussians"}, {"far_keep", 0.2},
+                 {"drop_confidence", 2.0}, {"lens", "model"}};
+  auto p = ctl.run_asset_operation(req);
+  REQUIRE_OK(p);
+  const engine::JobSpec* ps = engine->spec(p->job);
+  REQUIRE(ps != nullptr);
+  CHECK(ps->model.id == "da3-giant-1.1");
+  // The model's own Gaussians asked; the far cut held to half at least.
+  CHECK(jget<std::string>(ps->params, "output", "") == "gaussians");
+  CHECK(jget(ps->params, "far_keep", 0.0) == 0.5);
+  CHECK(jget(ps->params, "drop_confidence", 0.0) == 0.95);
+  CHECK(jget<std::string>(ps->params, "lens", "") == "model");
+  CHECK(jget(ps->params, "process_res", 0) == 504);
+  CHECK(!ps->params.contains("views"));
+  CHECK(!ps->params.contains("cleaned_up"));
+  CHECK(jget<std::string>(ps->params, "cut_out", "") == "none");
+  CHECK(engine->held_of(engine::kOpGenerateImage).empty());
+  // Auto for a picture stays TripoSplat's (an object, its sides made).
+  req.model.clear();
+  req.options = Json::object();
+  auto t = ctl.run_asset_operation(req);
+  REQUIRE_OK(t);
+  CHECK(engine->spec(t->job)->model.id == "triposplat");
+  CHECK(!jget(engine->spec(t->job)->params, "scene", false));
+
+  // DA3 MONO (a single picture's model): a photo's cloud alone -- the
+  // model's Gaussians asked, a photo's made -- its sky taken, flagged
+  // picture-only (the engine gives it a lens: it guesses none).
+  for (const char* f : {"config.json", "model.safetensors"}) {
+    put(fs::path("depth-anything/DA3MONO-LARGE") / f);
+  }
+  ctl.rescan_models();
+  req.asset = *room;
+  req.model = "da3-mono-large";
+  req.options = {{"output", "gaussians"}, {"lens", "model"}};
+  auto mono = ctl.run_asset_operation(req);
+  REQUIRE_OK(mono);
+  const engine::JobSpec* ms = engine->spec(mono->job);
+  REQUIRE(ms != nullptr);
+  CHECK(ms->model.id == "da3-mono-large");
+  CHECK(jget(ms->params, "scene", false));
+  CHECK(jget<std::string>(ms->params, "output", "") == "photo");
+  CHECK(jget(ms->params, "picture_only", false));
+  CHECK(jget(ms->params, "sky", false));
+  CHECK(jget<std::string>(ms->params, "lens", "") == "model");
+  // ...the Giant has no sky head, nor is it a picture's alone.
+  CHECK(!jget(ps->params, "sky", false));
+  CHECK(!jget(ps->params, "picture_only", false));
+  // A clip named it: refused by name.
+  req.asset = *clip;
+  auto mclip = ctl.run_asset_operation(req);
+  REQUIRE(!mclip.ok());
+  CHECK(mclip.error().key == msg::kPictureOnlyModel.key);
+  // A vpipe without depth-anything3-picture/1: not ready, refused.
+  engine->lacks.insert(std::string(engine::kOpScenePicture));
+  req.asset = *room;
+  CHECK(!ctl.run_asset_operation(req).ok());
+  engine->lacks.erase(std::string(engine::kOpScenePicture));
+  CHECK(ctl.run_asset_operation(req).ok());
+  CHECK(!jget(ms->params, "depth_pro", false));
+
+  // DEPTH PRO 2: a picture's cloud too -- its config, no sky -- and its
+  // focal-length estimator named only once it is here.
+  for (const char* f : {"config.json", "model.safetensors"}) {
+    put(fs::path("apple/DepthPro2-L") / f);
+  }
+  ctl.rescan_models();
+  req.model = "depth-pro2-l";
+  req.options = Json::object();
+  auto pro = ctl.run_asset_operation(req);
+  REQUIRE_OK(pro);
+  const engine::JobSpec* prs = engine->spec(pro->job);
+  REQUIRE(prs != nullptr);
+  CHECK(jget(prs->params, "depth_pro", false));
+  CHECK(jget(prs->params, "picture_only", false));
+  CHECK(!jget(prs->params, "sky", false));
+  CHECK(!prs->params.contains("focal_model"));
+  CHECK(!prs->params.contains("focal_dir"));
+  for (const char* f : {"config.json", "model.safetensors"}) {
+    put(fs::path("apple/DepthPro2-focal") / f);
+  }
+  ctl.rescan_models();
+  auto pf = ctl.run_asset_operation(req);
+  REQUIRE_OK(pf);
+  const engine::JobSpec* pfs = engine->spec(pf->job);
+  REQUIRE(pfs != nullptr);
+  CHECK(jget<std::string>(pfs->params, "focal_model", "") ==
+        "depth-pro2-focal");
+  CHECK(jget<std::string>(pfs->params, "focal_dir", "")
+            .ends_with("apple/DepthPro2-focal"));
+  // A clip: refused it by name.
+  req.asset = *clip;
+  auto pclip = ctl.run_asset_operation(req);
+  REQUIRE(!pclip.ok());
+  CHECK(pclip.error().key == msg::kPictureOnlyModel.key);
+}
+
+TEST(agent, a_pictures_object_is_made_3d)
+{
+  auto root = test::temp_dir("agent-to3d");
+  const fs::path models = root / "models";
+  for (const char* f : {"diffusion_models/triposplat_fp16.safetensors",
+                        "vae/triposplat_vae_decoder_fp16.safetensors",
+                        "vae/flux2-vae.safetensors",
+                        "clip_vision/dino_v3_vit_h.safetensors"}) {
+    const fs::path p = models / "VAST-AI/TripoSplat" / f;
+    fs::create_directories(p.parent_path());
+    std::ofstream(p) << "w";
+  }
+  // Depth Anything 3 too: a scene's.
+  for (const char* f : {"config.json", "model.safetensors"}) {
+    const fs::path p = models / "depth-anything/DA3-GIANT-1.1" / f;
+    fs::create_directories(p.parent_path());
+    std::ofstream(p) << "w";
+  }
+  auto script = std::make_shared<ScriptedBackend::Shared>();
+  ControllerConfig cfg;
+  cfg.support_root = root / "support";
+  cfg.model_roots = {models};
+  cfg.with_engine = false;
+  cfg.extensions = false;
+  HeldEngine* engine = nullptr;
+  cfg.engine_factory = [&engine] {
+    auto e = std::make_unique<HeldEngine>();
+    engine = e.get();
+    return std::unique_ptr<engine::Engine>(std::move(e));
+  };
+  cfg.agent_backend = [script] {
+    return std::unique_ptr<agent::Backend>(
+        std::make_unique<ScriptedBackend>(script));
+  };
+  auto made = Controller::create(cfg);
+  REQUIRE_OK(made);
+  Controller& ctl = **made;
+  auto pid = ctl.create_project(root / "A.valtz", "toy");
+  REQUIRE_OK(pid);
+  REQUIRE(write_png(root / "toy.png", 64, 64, {0xff, 0x20, 0x20, 0xff}));
+  auto toy = import_and_wait(ctl, *pid, root / "toy.png");
+  REQUIRE(toy);
+  script->replies = {
+      {call("get_project", Json::object())},
+      {call("list_models", {{"task", "gaussians"}})},
+      {call("make_3d", {{"asset", toy->str()}, {"kind", "mesh"}})},
+      {call("make_3d", {{"asset", toy->str()}, {"kind", "3DGS"},
+                        {"favor", "fine"}, {"gaussians", 65536}})},
+      // A scene's: the model's own Gaussians, the nearest 70% kept.
+      {call("make_3d", {{"asset", toy->str()}, {"kind", "gaussians"},
+                        {"model", "da3-giant-1.1"}, {"output", "Gaussians"},
+                        {"far_keep", 0.7}, {"drop_confidence", 0.2},
+                        {"lens", "Model"}})},
+      {call("wait_for_generations", Json::object())}};
+  AgentRequest req;
+  req.project = *pid;
+  req.prompt = "Make the toy 3-D";
+  req.review = false;
+  auto id = ctl.agent_start(req);
+  REQUIRE_OK(id);
+  Json st = agent_wait(ctl, *id, "waiting");
+  Json steps = jget(st, "steps", Json::array());
+  REQUIRE(steps.size() == 6);
+  auto result = [&](int i) { return jget(steps[i], "result", Json()); };
+  CHECK(jget(result(0), "can_make_gaussians", false));
+  CHECK(!jget(result(0), "can_make_meshes", true));
+  bool tripo = false;
+  for (const auto& m : jget(result(1), "models", Json::array())) {
+    tripo = tripo || jget<std::string>(m, "id", "") == "triposplat";
+  }
+  CHECK(tripo);
+  // No TRELLIS.2 here: refused by name.
+  CHECK(jget<std::string>(steps[2], "error", "").find("TRELLIS") !=
+        std::string::npos);
+  const auto cloud =
+      AssetId::parse(jget<std::string>(result(3), "gaussians", ""));
+  REQUIRE(cloud);
+  const auto jobs = engine->held_of(engine::kOpMakeGaussians);
+  REQUIRE(jobs.size() == 2);
+  const engine::JobSpec* gs = engine->spec(jobs[0]);
+  REQUIRE(gs != nullptr);
+  CHECK(jget(gs->params, "gaussians", 0) == 65536);
+  CHECK(jget(gs->params, "tuning", Json::object()).empty());  // fine
+  const engine::JobSpec* da = engine->spec(jobs[1]);
+  REQUIRE(da != nullptr);
+  CHECK(da->model.id == "da3-giant-1.1");
+  CHECK(jget<std::string>(da->params, "output", "") == "gaussians");
+  CHECK(jget(da->params, "far_keep", 0.0) == 0.7);
+  CHECK(jget(da->params, "drop_confidence", 0.0) == 0.2);
+  CHECK(jget<std::string>(da->params, "lens", "") == "model");
+  engine->finish(jobs[0], root / "toy.png");
+  engine->finish(jobs[1], root / "toy.png");
+  st = agent_wait(ctl, *id, "done");
+  CHECK(jget<std::string>(st, "state", "") == "done");
+}
+
 TEST(agent, a_guide_is_extracted_for_a_shot_to_follow)
 {
   auto root = test::temp_dir("agent-guide");
@@ -21430,7 +22243,7 @@ TEST(agent, a_guide_is_extracted_for_a_shot_to_follow)
       {call("list_models", {{"task", "pose"}})},
       {call("extract_guide", {{"asset", clip->str()}, {"kind", "depth"}})},
       {call("extract_guide", {{"asset", clip->str()}, {"kind", "Pose"},
-                              {"face", false}})},
+                              {"face", false}, {"mirror", true}})},
       {call("extract_guide", {{"asset", clip->str()}, {"kind", "canny"},
                               {"low_threshold", 50}})},
       {call("generate_video", {{"description", "A robot dances"},
@@ -21481,6 +22294,7 @@ TEST(agent, a_guide_is_extracted_for_a_shot_to_follow)
   REQUIRE(ps != nullptr);
   CHECK(ps->model.id == "rtmw-m-256x192");
   CHECK(!jget(ps->params, "face", true));
+  CHECK(jget(ps->params, "mirror", false));  // a dancer at a mirror
   // Edges, no model: Canny, its low threshold as asked.
   REQUIRE(AssetId::parse(jget<std::string>(result(4), "guide", "")));
   const auto canny = engine->held_of(engine::kOpExtractEdges);
@@ -21622,7 +22436,7 @@ TEST(agent, a_model_is_listed_and_chosen_by_name)
   CHECK(error(6).find("the task is one of") != std::string::npos);
   // Every task at once.
   const Json every = jget(result(7), "tasks", Json::array());
-  CHECK(every.size() == 13);
+  CHECK(every.size() == 15);
   // The chosen model failing: told with its name, so it is said (once
   // nothing else is out).
   engine->fail(images[0], "tokenizer load failed");
@@ -28377,6 +29191,828 @@ else {
 
 // A program that never returns is stopped at its frame's time, its
 // page's process with it; a render asked to stop stops.
+// A three.js program drawn as a 3-D SCENE (media/program-scene.h): its
+// renderer intercepted, its scene walked each frame and made Valtz's
+// own -- primitives, a mesh file's nodes, keys, a camera, lights -- the
+// drawing a 3-D composition the viewport draws, three.js not run again.
+TEST(controller, a_three_js_scene_is_made_valtzs_own)
+{
+  constexpr double kPiTest = 3.14159265358979323846;
+  if (media::procedural_helper().empty()) {
+    SKIP("no valtz-procedural");
+  }
+  auto root = test::temp_dir("ctl-program-scene");
+  ControllerConfig cfg;
+  cfg.support_root = root / "support";
+  cfg.model_roots = {root / "models"};
+  cfg.with_engine = false;
+  cfg.extensions = false;
+  auto made = Controller::create(cfg);
+  REQUIRE_OK(made);
+  Controller& ctl = **made;
+  auto pid = ctl.create_project(root / "P.valtz", "scenes");
+  REQUIRE_OK(pid);
+  auto finish = [&](JobId job) {
+    Event ev;
+    for (int i = 0; i < 900; ++i) {
+      if (ctl.events().wait(ev, 100) && ev.job == job &&
+          (ev.kind == "job.finished" || ev.kind == "job.failed")) {
+        return ev;
+      }
+    }
+    return Event{};
+  };
+  ProceduralRequest req;
+  req.project = *pid;
+  req.scene = true;
+  req.width = 64;
+  req.height = 48;
+  req.seconds = 1;
+  req.fps = 24;
+  req.name = "Spinning Things";
+  req.code = R"JS(
+import * as THREE from 'three';
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x336699);
+const camera = new THREE.PerspectiveCamera(50, valtz.width / valtz.height,
+                                           0.1, 100);
+camera.position.set(0, 2, 6);
+camera.lookAt(0, 0, 0);
+const box = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1),
+    new THREE.MeshStandardMaterial({color: 0xff0000, roughness: 0.25,
+                                    metalness: 0.5}));
+box.name = 'Box';
+scene.add(box);
+const knot = new THREE.Mesh(new THREE.TorusKnotGeometry(0.5, 0.15, 48, 6),
+    new THREE.MeshStandardMaterial({color: 0x00ff00, flatShading: true}));
+knot.name = 'Knot';
+knot.position.set(2, 0, 0);
+scene.add(knot);
+const tri = new THREE.BufferGeometry();
+tri.setAttribute('position', new THREE.Float32BufferAttribute(
+    [0, 0, 0, 1, 0, 0, 0, 1, 0], 3));
+tri.setAttribute('color', new THREE.Float32BufferAttribute(
+    [1, 0, 0, 0, 1, 0, 0, 0, 1], 3));
+const fan = new THREE.Mesh(tri, new THREE.MeshBasicMaterial(
+    {vertexColors: true, side: THREE.DoubleSide}));
+fan.name = 'Fan';
+fan.position.set(-2, 0, 0);
+scene.add(fan);
+// A box of unequal sides: no cube, a mesh.
+const slab = new THREE.Mesh(new THREE.BoxGeometry(2, 0.2, 1),
+                            new THREE.MeshStandardMaterial());
+slab.name = 'Slab';
+slab.position.set(0, -2, 0);
+scene.add(slab);
+// Colours its material does not ask for: three.js draws none.
+const unasked = new THREE.Mesh(tri.clone(), new THREE.MeshStandardMaterial());
+unasked.name = 'Unasked';
+unasked.position.set(-2, 0, -2);
+scene.add(unasked);
+const blink = new THREE.Mesh(new THREE.SphereGeometry(0.3, 12, 8),
+                             new THREE.MeshStandardMaterial());
+blink.name = 'Blink';
+blink.position.set(0, 1.5, 0);
+scene.add(blink);
+const many = new THREE.InstancedMesh(new THREE.TetrahedronGeometry(0.1),
+    new THREE.MeshStandardMaterial(), 3);
+many.name = 'Many';
+for (let i = 0; i < 3; i++) {
+  many.setMatrixAt(i, new THREE.Matrix4().makeTranslation(i, -1, 0));
+  many.setColorAt(i, new THREE.Color(i / 2, 1, 0));
+}
+scene.add(many);
+const sun = new THREE.DirectionalLight(0xffffff, 3);
+sun.position.set(0, 10, 0);
+scene.add(sun);
+const bulb = new THREE.PointLight(0xffeedd, 20);
+bulb.position.set(1, 3, 1);
+scene.add(bulb);
+scene.add(new THREE.AmbientLight(0x404040));
+const dome = new THREE.Mesh(new THREE.SphereGeometry(40, 12, 8),
+    new THREE.MeshBasicMaterial({color: 0x223344, side: THREE.BackSide}));
+dome.name = 'Dome';
+scene.add(dome);
+const beam = new THREE.Mesh(new THREE.ConeGeometry(0.5, 3, 12),
+    new THREE.MeshBasicMaterial({color: 0xffffaa,
+                                 blending: THREE.AdditiveBlending}));
+beam.name = 'Beam';
+scene.add(beam);
+scene.add(new THREE.Points(new THREE.BufferGeometry().setFromPoints(
+    [new THREE.Vector3(), new THREE.Vector3(1, 1, 1)])));
+const renderer = new THREE.WebGLRenderer({canvas: valtz.canvas});
+renderer.setSize(valtz.width, valtz.height, false);
+valtz.onFrame((t, i) => {
+  box.rotation.y = t * Math.PI;
+  box.position.y = Math.sin(t * Math.PI);   // not a line: keyed between
+  blink.visible = i < 12;
+  renderer.render(scene, camera);
+});
+)JS";
+  auto started = ctl.render_procedural(req);
+  REQUIRE_OK(started);
+  Event ev = finish(started->job);
+  REQUIRE(ev.kind == "job.finished");
+  const Json summary = jget(ev.data, "scene", Json());
+  CHECK(jget(summary, "primitives", 0) == 2);   // the box, the sphere
+  // Knot, fan, the instances, and the dome and beam: seen from inside,
+  // added -- a part's own, never a primitive's; the points, drawn by
+  // their own program (media/shader-msl.h).
+  CHECK(jget(summary, "meshes", 0) == 8);
+  CHECK(jget(summary, "cameras", 0) == 1);
+  CHECK(jget(summary, "lights", 0) == 2);
+  CHECK(jget(summary, "left_out", 0) == 1);     // ambient
+  CHECK(jget(summary, "frames", 0) == 24);
+
+  auto* p = ctl.project(*pid);
+  auto a = p->asset(started->asset);
+  REQUIRE_OK(a);
+  CHECK(a->cls == project::AssetClass::Scene);
+  CHECK(a->kind == project::AssetKind::Scene);
+  REQUIRE(a->scene.has_value());
+  CHECK(a->timeline_frames == 24);
+  const media::Scene& s = *a->scene;
+  auto by_name = [&](const std::string& n) -> const media::SceneObject* {
+    for (const auto& o : s.objects) {
+      if (o.name == n) { return &o; }
+    }
+    return nullptr;
+  };
+  // The box a Valtz cube, red, turning about Valtz's Z (three.js's Y).
+  const auto* box = by_name("Box");
+  REQUIRE(box != nullptr);
+  CHECK(box->kind == media::SceneObjectKind::Primitive);
+  CHECK(box->primitive.shape == "cube");
+  CHECK(std::abs(box->primitive.size - 1) < 1e-9);
+  CHECK(box->keyed);
+  const media::Transform at12 = box->at(12);
+  CHECK(std::abs(at12.r.z - 90) < 0.01);
+  CHECK(std::abs(at12.r.x) < 0.01 && std::abs(at12.r.y) < 0.01);
+  // Risen on a sine -- three.js's y, Valtz's z: kept between its ends.
+  CHECK(std::abs(at12.t.z - 1) < 1e-4);
+  CHECK(std::abs(box->at(6).t.z - std::sin(kPiTest / 4)) < 1e-3);
+  const media::Material* red = s.material(box->material);
+  REQUIRE(red != nullptr);
+  CHECK(red->base_color[0] > 0.99 && red->base_color[1] < 0.01);
+  CHECK(std::abs(red->roughness - 0.25) < 1e-6);
+  CHECK(std::abs(red->metallic - 0.5) < 1e-6);
+  // The knot a node of the scene's own mesh file, faceted; at three.js's
+  // x 2.
+  const auto* knot = by_name("Knot");
+  REQUIRE(knot != nullptr);
+  CHECK(knot->kind == media::SceneObjectKind::Mesh);
+  CHECK(knot->source == started->asset.str());
+  CHECK(knot->source_node >= 0);
+  CHECK(!knot->keyed);
+  CHECK(std::abs(knot->at(0).t.x - 2) < 1e-6);
+  // The sphere shown for its first 12 frames: then its scale 0, held.
+  const auto* blink = by_name("Blink");
+  REQUIRE(blink != nullptr);
+  CHECK(blink->visible);
+  CHECK(std::abs(blink->at(11).s.x - 1) < 1e-9);
+  CHECK(blink->at(12).s.x == 0);
+  CHECK(std::abs(blink->at(11.5).s.x - 1) < 1e-9);
+  // Its camera, three.js's (0, 2, 6) at Valtz's (0, -6, 2).
+  const media::SceneObject* cam = s.find(s.active_camera);
+  REQUIRE(cam != nullptr);
+  CHECK(cam->kind == media::SceneObjectKind::Camera);
+  CHECK(std::abs(cam->camera.yfov - 50) < 1e-6);
+  const media::Mat4 cw = s.world(cam->id, 0);
+  CHECK(std::abs(cw[12]) < 1e-6 && std::abs(cw[13] + 6) < 1e-6 &&
+        std::abs(cw[14] - 2) < 1e-6);
+  // The sun aimed down: its -Z Valtz's -Z.
+  const media::SceneObject* sun = nullptr;
+  for (const auto& o : s.objects) {
+    if (o.kind == media::SceneObjectKind::Light && o.light.type == "sun") {
+      sun = &o;
+    }
+  }
+  REQUIRE(sun != nullptr);
+  CHECK(std::abs(s.world(sun->id, 0)[10] - 1) < 1e-6);
+  CHECK(std::abs(sun->light.power - 3) < 1e-9);
+  // Its background, sRGB.
+  CHECK(std::abs(s.background[0] - 0x33 / 255.0) < 1e-3);
+  CHECK(std::abs(s.background[2] - 0x99 / 255.0) < 1e-3);
+
+  // Its plan: each node a mesh of its own, the fan's vertex colours kept.
+  auto plan = ctl.scene_plan(*pid, started->asset);
+  REQUIRE_OK(plan);
+  int meshes = 0;
+  bool colored = false;
+  // It opens through the program's camera: at three.js's (0, 2, 6),
+  // turned about the world's middle along its view.
+  const Json vf = (*plan)["view_from"];
+  REQUIRE(vf.is_object());
+  CHECK(std::abs(vf["eye"][1].get<double>() + 6) < 1e-6);
+  CHECK(std::abs(vf["eye"][2].get<double>() - 2) < 1e-6);
+  CHECK(std::abs(vf["yfov"].get<double>() - 50) < 1e-6);
+  CHECK(std::abs(vf["focus"].get<double>() - std::sqrt(40.0)) < 1e-6);
+  for (const auto& o : (*plan)["objects"]) {
+    const Json m = jget(o, "mesh", Json());
+    if (!m.is_object() || jget<std::string>(o, "kind", "") != "mesh") {
+      continue;
+    }
+    ++meshes;
+    auto md = media::read_vmesh(jget<std::string>(m, "path", ""));
+    REQUIRE_OK(md);
+    CHECK(jget<std::int64_t>(m, "triangles", 0) ==
+          static_cast<std::int64_t>(md->triangles()));
+    if (jget<std::string>(o, "name", "") == "Fan") {
+      REQUIRE(md->has_colors());
+      CHECK(md->colors[0] > 0.99 && md->colors[5] > 0.99);
+      colored = true;
+    }
+    if (jget<std::string>(o, "name", "") == "Knot") {
+      // Faceted: three vertices a triangle.
+      CHECK(md->vertices() == md->triangles() * 3);
+    }
+    // The dome a backdrop -- not framed or picked -- the beam not.
+    const std::string nm = jget<std::string>(o, "name", "");
+    CHECK(jget(o, "backdrop", false) == (nm == "Dome"));
+    if (nm == "Unasked") {
+      CHECK(!md->has_colors());
+    }
+    if (nm == "Dome") {
+      CHECK(md->parts[0].back_side);
+    }
+    if (nm == "Beam") {
+      CHECK(md->parts[0].blend == 2);
+    }
+    if (jget<std::string>(o, "name", "") == "Many") {
+      // Three tetrahedra, each in its colour.
+      CHECK(md->triangles() == 12);
+      REQUIRE(md->has_colors());
+    }
+  }
+  CHECK(meshes == 8);
+  CHECK(colored);
+  // Written out as GLB, its nodes' meshes there.
+  auto glb = ctl.export_scene(*pid, started->asset, root / "out.glb", "glb",
+                              -1);
+  REQUIRE_OK(glb);
+  CHECK(jget(*glb, "meshes", 0) == 10);
+
+  // A program that renders no three.js scene: said, nothing kept.
+  ProceduralRequest none = req;
+  none.code = "console.log('nothing');";
+  none.seconds = 0;
+  auto n2 = ctl.render_procedural(none);
+  REQUIRE_OK(n2);
+  Event bad = finish(n2->job);
+  CHECK(bad.kind == "job.failed");
+  CHECK(jget<std::string>(bad.data, "message", "")
+            .find("valtz.scene(scene, camera)") != std::string::npos);
+  CHECK(!p->asset(n2->asset).ok());
+}
+
+// A program's SHADERS kept as Metal (media/shader-msl.h, DESIGN §6c): a
+// ShaderMaterial moving its vertices by time, points of a ShaderMaterial
+// with an attribute of their own, added, an instanced mesh of one, a
+// shader sampling a texture, a material's own Metal (valtz.metal), and a
+// node material's (TSL, WebGPURenderer on three's WebGL 2 back end) --
+// each a mesh drawn by its program: its streams raw, its program made
+// Metal and compiled, its uniforms' values by frame, the camera's roles.
+TEST(controller, a_three_js_programs_shaders_are_made_metal)
+{
+  if (media::procedural_helper().empty()) {
+    SKIP("no valtz-procedural");
+  }
+  auto root = test::temp_dir("ctl-program-shaders");
+  ControllerConfig cfg;
+  cfg.support_root = root / "support";
+  cfg.model_roots = {root / "models"};
+  cfg.with_engine = false;
+  cfg.extensions = false;
+  auto made = Controller::create(cfg);
+  REQUIRE_OK(made);
+  Controller& ctl = **made;
+  auto pid = ctl.create_project(root / "P.valtz", "shaders");
+  REQUIRE_OK(pid);
+  auto finish = [&](JobId job) {
+    Event ev;
+    for (int i = 0; i < 900; ++i) {
+      if (ctl.events().wait(ev, 100) && ev.job == job &&
+          (ev.kind == "job.finished" || ev.kind == "job.failed")) {
+        return ev;
+      }
+    }
+    return Event{};
+  };
+  ProceduralRequest req;
+  req.project = *pid;
+  req.scene = true;
+  req.width = 64;
+  req.height = 48;
+  req.seconds = 1;
+  req.fps = 24;
+  req.name = "Shaded";
+  req.code = R"JS(
+import * as THREE from 'three';
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(50, valtz.width / valtz.height,
+                                           0.1, 100);
+camera.position.set(0, 3, 6);
+camera.lookAt(0, 0, 0);
+const sea = new THREE.Mesh(new THREE.PlaneGeometry(4, 4, 8, 8),
+  new THREE.ShaderMaterial({
+    uniforms: {time: {value: 0}, deep: {value: new THREE.Color(0x0a3d62)}},
+    vertexShader: `uniform float time; varying float vH;
+      void main() { vec3 p = position; p.z += sin(p.x + time) * 0.25;
+        vH = p.z;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0); }`,
+    fragmentShader: `uniform vec3 deep; varying float vH;
+      void main() { gl_FragColor = vec4(deep + vH, 1.0); }`}));
+sea.name = 'Sea';
+sea.rotation.x = -Math.PI / 2;
+scene.add(sea);
+const g = new THREE.BufferGeometry();
+g.setAttribute('position', new THREE.Float32BufferAttribute(
+    [0, 0, 0, 1, 1, 1, -1, 0.5, 0], 3));
+g.setAttribute('aSeed', new THREE.Float32BufferAttribute([0.1, 0.5, 0.9], 1));
+const sparks = new THREE.Points(g, new THREE.ShaderMaterial({
+  uniforms: {time: {value: 0}}, transparent: true, depthWrite: false,
+  blending: THREE.AdditiveBlending,
+  vertexShader: `uniform float time; attribute float aSeed;
+    void main() { vec3 p = position; p.y += time * aSeed;
+      gl_PointSize = 4.0;
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0); }`,
+  fragmentShader: `void main() { gl_FragColor = vec4(1.0, 0.5, 0.2, 0.5); }`,
+}));
+sparks.name = 'Sparks';
+scene.add(sparks);
+const many = new THREE.InstancedMesh(new THREE.BoxGeometry(0.2, 0.2, 0.2),
+  new THREE.ShaderMaterial({
+    vertexShader: `void main() { gl_Position = projectionMatrix *
+      modelViewMatrix * instanceMatrix * vec4(position, 1.0); }`,
+    fragmentShader: `void main() { gl_FragColor = vec4(1.0); }`}), 3);
+many.name = 'Many';
+for (let i = 0; i < 3; i++) {
+  many.setMatrixAt(i, new THREE.Matrix4().makeTranslation(i * 2, 0, 0));
+}
+scene.add(many);
+const data = new Uint8Array([255, 0, 0, 255, 0, 255, 0, 255,
+                             0, 0, 255, 255, 255, 255, 255, 255]);
+const tex = new THREE.DataTexture(data, 2, 2);
+tex.wrapS = tex.wrapT = THREE.ClampToEdgeWrapping;
+tex.needsUpdate = true;
+const pic = new THREE.Mesh(new THREE.PlaneGeometry(1, 1),
+  new THREE.ShaderMaterial({uniforms: {map: {value: tex}},
+    vertexShader: `varying vec2 vUv; void main() { vUv = uv;
+      gl_Position = projectionMatrix * modelViewMatrix *
+                    vec4(position, 1.0); }`,
+    fragmentShader: `uniform sampler2D map; varying vec2 vUv;
+      void main() { gl_FragColor = texture2D(map, vUv); }`}));
+pic.name = 'Pic';
+pic.position.set(-2, 1, 0);
+scene.add(pic);
+const own = new THREE.ShaderMaterial({uniforms: {lift: {value: 0.5}},
+  vertexShader: `uniform float lift; void main() { gl_Position =
+    projectionMatrix * modelViewMatrix * vec4(position + lift, 1.0); }`,
+  fragmentShader: `void main() { gl_FragColor = vec4(0.0, 1.0, 0.0, 1.0); }`});
+valtz.metal(own, `
+struct VOut { float4 position [[position]]; };
+vertex VOut valtz_vertex(VALTZ_VERTEX_ARGS) {
+  VOut o;
+  o.position = frame.projectionMatrix * frame.modelViewMatrix *
+               float4(in.position + u.lift, 1);
+  return o;
+}
+fragment float4 valtz_fragment(VOut in [[stage_in]], VALTZ_FRAGMENT_ARGS) {
+  return float4(0, 1, 0, 1);
+}`);
+const mine = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.5, 0.5), own);
+mine.name = 'Mine';
+scene.add(mine);
+const renderer = new THREE.WebGLRenderer({canvas: valtz.canvas});
+renderer.setSize(valtz.width, valtz.height, false);
+valtz.onFrame((t) => {
+  sea.material.uniforms.time.value = t;
+  sparks.material.uniforms.time.value = t;
+  renderer.render(scene, camera);
+});
+)JS";
+  auto started = ctl.render_procedural(req);
+  REQUIRE_OK(started);
+  Event ev = finish(started->job);
+  REQUIRE(ev.kind == "job.finished");
+  const Json summary = jget(ev.data, "scene", Json());
+  CHECK(jget(summary, "meshes", 0) == 5);
+  CHECK(jget(summary, "left_out", 0) == 0);
+  // Every program made Metal: no note of one drawn by its colour.
+  for (const auto& n : jget(summary, "notes", Json::array())) {
+    CHECK(n.get<std::string>().find("shader") == std::string::npos);
+  }
+
+  auto* p = ctl.project(*pid);
+  auto a = p->asset(started->asset);
+  REQUIRE_OK(a);
+  REQUIRE(a->scene.has_value());
+  const media::Scene& s = *a->scene;
+  auto obj = [&](const std::string& n) -> const media::SceneObject* {
+    for (const auto& o : s.objects) {
+      if (o.name == n) { return &o; }
+    }
+    return nullptr;
+  };
+  // A part's program and values.
+  auto part = [&](const media::SceneObject* o) -> Json {
+    if (!o) { return Json(); }
+    const Json parts = jget(jget(o->rest, "shading", Json()), "parts",
+                            Json::array());
+    return parts.empty() ? Json() : parts[0];
+  };
+  auto program = [&](const Json& pt) -> Json {
+    const media::Material* m =
+        s.material(jget<std::string>(pt, "material", ""));
+    return m ? m->program : Json();
+  };
+  auto roled = [](const Json& prog, const std::string& name) {
+    auto mp = media::msl_program_of(jget(prog, "compiled", Json()));
+    if (!mp) { return std::string(); }
+    for (const auto* st : {&mp->vertex, &mp->fragment}) {
+      for (const auto& b : st->buffers) {
+        for (const auto& m : b.members) {
+          if (m.name == name) { return m.role; }
+        }
+      }
+    }
+    return std::string();
+  };
+
+  const auto* sea = obj("Sea");
+  REQUIRE(sea != nullptr);
+  CHECK(sea->kind == media::SceneObjectKind::Mesh);
+  const Json sea_part = part(sea);
+  const Json sea_prog = program(sea_part);
+  REQUIRE(sea_prog.is_object());
+  CHECK(jget<std::string>(sea_prog, "language", "") == "glsl");
+  CHECK(jget<std::string>(sea_prog, "vertex", "").find("time") !=
+        std::string::npos);
+  // The camera's matrices are the viewport's own; time, by frame.
+  CHECK(roled(sea_prog, "modelViewMatrix") == "modelView");
+  CHECK(roled(sea_prog, "projectionMatrix") == "projection");
+  CHECK(roled(sea_prog, "time").empty());
+  const Json u = jget(sea_part, "uniforms", Json::object());
+  CHECK(!u.contains("modelViewMatrix"));
+  REQUIRE(u.contains("time"));
+  CHECK(u["time"].size() == 24);
+  CHECK(std::abs(u["time"][12][1].get<double>() - 0.5) < 1e-6);
+  CHECK(u.contains("deep") && u["deep"].size() == 1);
+
+  const auto* sparks = obj("Sparks");
+  REQUIRE(sparks != nullptr);
+  const Json sp_prog = program(part(sparks));
+  REQUIRE(sp_prog.is_object());
+  const Json state = jget(sp_prog, "state", Json());
+  CHECK(jget<std::string>(state, "blend", "") == "add");
+  CHECK(!jget(state, "depth_write", true));
+  CHECK(jget(jget(sp_prog, "compiled", Json()), "point_size", false));
+
+  const auto* mine = obj("Mine");
+  REQUIRE(mine != nullptr);
+  const Json mine_prog = program(part(mine));
+  CHECK(jget<std::string>(mine_prog, "language", "") == "msl");
+  CHECK(jget<std::string>(jget(mine_prog, "compiled", Json()), "from", "") ==
+        "msl");
+  CHECK(jget(part(mine), "uniforms", Json::object()).contains("lift"));
+
+  // The plan: it plays (its shaders' values change), each part's program
+  // there; each node's streams read back from its decoded copy.
+  auto plan = ctl.scene_plan(*pid, started->asset);
+  REQUIRE_OK(plan);
+  CHECK(jget(*plan, "animated", false));
+  const Json programs = jget(*plan, "programs", Json::object());
+  CHECK(programs.size() >= 5);
+  bool saw_points = false, saw_instances = false, saw_texture = false;
+  for (const auto& o : (*plan)["objects"]) {
+    const std::string nm = jget<std::string>(o, "name", "");
+    const Json pt = jget(jget(o, "shading", Json()), "parts", Json::array());
+    if (pt.empty()) { continue; }
+    CHECK(programs.contains(jget<std::string>(pt[0], "material", "")));
+    auto md = media::read_vmesh(
+        jget<std::string>(jget(o, "mesh", Json()), "path", ""));
+    REQUIRE_OK(md);
+    REQUIRE(md->shaded());
+    if (nm == "Sparks") {
+      saw_points = md->draw_mode == "points";
+      bool seed = false;
+      for (const auto& st : md->streams) {
+        if (st.name == "aSeed") { seed = st.size == 1 && st.data.size() == 3; }
+      }
+      CHECK(seed);
+      CHECK(md->parts.size() == 1 && md->parts[0].draw_count == 3);
+      CHECK(md->vertices() == 3);   // framed by its points
+    }
+    if (nm == "Many") {
+      // A box's six faces of one material: one draw.
+      CHECK(md->parts.size() == 1 && md->parts[0].draw_count == 36);
+      saw_instances = md->instances == 3;
+      bool matrices = false;
+      for (const auto& st : md->streams) {
+        if (st.name == "instanceMatrix") {
+          matrices = st.instanced && st.size == 16 && st.data.size() == 48;
+        }
+      }
+      CHECK(matrices);
+      CHECK(md->triangles() == 36);   // framed where each instance is
+    }
+    if (nm == "Pic") {
+      REQUIRE(md->shader_textures.size() == 1);
+      const auto& t = md->shader_textures.begin()->second;
+      saw_texture = t.bytes.size() > 8 && t.format == "rgba8" &&
+                    t.sampling[0] == 0x812F && t.sampling[1] == 0x812F;
+    }
+  }
+  CHECK(saw_points);
+  CHECK(saw_instances);
+  CHECK(saw_texture);
+
+  // A node material (TSL) on WebGPURenderer: on three's WebGL 2 back end,
+  // its GLSL made Metal, its colour linear made sRGB, the camera's
+  // matrices told by value.
+  ProceduralRequest tsl = req;
+  tsl.name = "Nodes";
+  tsl.code = R"JS(
+import * as THREE from 'three/webgpu';
+import { positionLocal, sin, time, vec3, color } from 'three/tsl';
+const renderer = new THREE.WebGPURenderer({canvas: valtz.canvas});
+await renderer.init();
+renderer.setSize(valtz.width, valtz.height, false);
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(50, valtz.width / valtz.height,
+                                           0.1, 100);
+camera.position.set(0, 2, 5);
+camera.lookAt(0, 0, 0);
+const m = new THREE.MeshBasicNodeMaterial();
+m.positionNode = positionLocal.add(vec3(0, sin(time), 0));
+m.colorNode = color(0x2244ff);
+const box = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), m);
+box.name = 'Node Box';
+scene.add(box);
+valtz.onFrame(() => renderer.render(scene, camera));
+)JS";
+  auto t2 = ctl.render_procedural(tsl);
+  REQUIRE_OK(t2);
+  Event ev2 = finish(t2->job);
+  REQUIRE(ev2.kind == "job.finished");
+  auto a2 = p->asset(t2->asset);
+  REQUIRE_OK(a2);
+  REQUIRE(a2->scene.has_value());
+  const media::SceneObject* nb = nullptr;
+  for (const auto& o : a2->scene->objects) {
+    if (o.name == "Node Box") { nb = &o; }
+  }
+  REQUIRE(nb != nullptr);
+  const Json np = jget(jget(nb->rest, "shading", Json()), "parts",
+                       Json::array());
+  REQUIRE(np.size() == 1 && np[0].is_object());
+  const media::Material* nm =
+      a2->scene->material(jget<std::string>(np[0], "material", ""));
+  REQUIRE(nm != nullptr);
+  CHECK(jget<std::string>(nm->program, "language", "") == "tsl");
+  CHECK(roled(nm->program, "cameraProjectionMatrix") == "projection");
+  CHECK(roled(nm->program, "cameraViewMatrix") == "view");
+  auto mp = media::msl_program_of(jget(nm->program, "compiled", Json()));
+  REQUIRE_OK(mp);
+  CHECK(mp->fragment.source.find("12.92") != std::string::npos);
+
+  // What a shader samples as the program had it at each frame: a picture
+  // drawn into a render target each frame (read back, a version a frame),
+  // a cube made in code, a cube camera's six faces, and a skinned
+  // column's bones (a float texture three uploads each frame) -- each a
+  // texture of the mesh's, raw.
+  ProceduralRequest tex = req;
+  tex.name = "Targets";
+  tex.code = R"JS(
+import * as THREE from 'three';
+const inner = new THREE.Scene();
+inner.background = new THREE.Color(0x203040);
+const icam = new THREE.PerspectiveCamera(50, 1, 0.1, 10);
+icam.position.z = 3;
+const spin = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1),
+                            new THREE.MeshNormalMaterial());
+inner.add(spin);
+// Larger than the scene shown: still not the scene (drawn into a target).
+for (let i = 0; i < 8; i++) inner.add(new THREE.Group());
+const rt = new THREE.WebGLRenderTarget(32, 32);
+// A target drawn every frame the same: one picture.
+const still = new THREE.Scene();
+still.background = new THREE.Color(0x804020);
+const rt2 = new THREE.WebGLRenderTarget(8, 8);
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(50, valtz.width / valtz.height,
+                                           0.1, 100);
+camera.position.set(0, 0, 6);
+const vs = `varying vec3 vN; varying vec2 vUv; void main() { vUv = uv;
+  vN = normalize(mat3(modelMatrix) * normal);
+  gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`;
+const screen = new THREE.Mesh(new THREE.PlaneGeometry(1, 1),
+  new THREE.ShaderMaterial({uniforms: {map: {value: rt.texture}},
+    vertexShader: vs, fragmentShader: `uniform sampler2D map;
+      varying vec2 vUv; varying vec3 vN;
+      void main() { gl_FragColor = texture2D(map, vUv); }`}));
+screen.name = 'Screen';
+scene.add(screen);
+const plaque = new THREE.Mesh(new THREE.PlaneGeometry(1, 1),
+  new THREE.ShaderMaterial({uniforms: {map: {value: rt2.texture}},
+    vertexShader: vs, fragmentShader: `uniform sampler2D map;
+      varying vec2 vUv; varying vec3 vN;
+      void main() { gl_FragColor = texture2D(map, vUv); }`}));
+plaque.name = 'Plaque';
+plaque.position.y = -1.5;
+scene.add(plaque);
+const face = (c) => { const cv = document.createElement('canvas');
+  cv.width = cv.height = 4; const g = cv.getContext('2d');
+  g.fillStyle = c; g.fillRect(0, 0, 4, 4); return cv; };
+const env = new THREE.CubeTexture(['#ff0000', '#00ffff', '#00ff00',
+                                   '#ff00ff', '#0000ff', '#ffff00'].map(face));
+env.needsUpdate = true;
+const looks = (t) => new THREE.ShaderMaterial({uniforms: {env: {value: t}},
+  vertexShader: vs, fragmentShader: `uniform samplerCube env;
+    varying vec3 vN; varying vec2 vUv;
+    void main() { gl_FragColor = textureCube(env, vN); }`});
+const ball = new THREE.Mesh(new THREE.SphereGeometry(0.5, 8, 6), looks(env));
+ball.name = 'Ball';
+ball.position.x = -1.5;
+scene.add(ball);
+const crt = new THREE.WebGLCubeRenderTarget(8);
+const cc = new THREE.CubeCamera(0.1, 10, crt);
+cc.position.z = 2;   // outside the turning box: it sees it turn
+const mirror = new THREE.Mesh(new THREE.SphereGeometry(0.5, 8, 6),
+                              looks(crt.texture));
+mirror.name = 'Mirror';
+mirror.position.x = 1.5;
+scene.add(mirror);
+const g = new THREE.CylinderGeometry(0.2, 0.2, 2, 6, 4);
+const idx = [], wt = [];
+for (let i = 0; i < g.attributes.position.count; i++) {
+  const w = (g.attributes.position.getY(i) + 1) / 2;
+  idx.push(0, 1, 0, 0); wt.push(1 - w, w, 0, 0);
+}
+g.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(idx, 4));
+g.setAttribute('skinWeight', new THREE.Float32BufferAttribute(wt, 4));
+const root = new THREE.Bone(), tip = new THREE.Bone();
+root.position.y = -1; tip.position.y = 2; root.add(tip);
+const m = new THREE.MeshBasicMaterial({color: 0xffaa33});
+m.onBeforeCompile = (sh) => {
+  sh.fragmentShader = sh.fragmentShader.replace(
+      '#include <dithering_fragment>',
+      '#include <dithering_fragment>\n gl_FragColor.rgb *= 0.9;');
+};
+const column = new THREE.SkinnedMesh(g, m);
+column.name = 'Column';
+column.position.y = 1.5;
+column.add(root);
+column.bind(new THREE.Skeleton([root, tip]));
+scene.add(column);
+const renderer = new THREE.WebGLRenderer({canvas: valtz.canvas});
+renderer.setSize(valtz.width, valtz.height, false);
+valtz.onFrame((t) => {
+  spin.rotation.set(t * 2, t * 3, 0);
+  tip.rotation.z = Math.sin(t * Math.PI * 2);
+  renderer.setRenderTarget(rt);
+  renderer.render(inner, icam);
+  renderer.setRenderTarget(rt2);
+  renderer.render(still, icam);
+  renderer.setRenderTarget(null);
+  cc.update(renderer, inner);
+  renderer.render(scene, camera);
+});
+)JS";
+  auto t3 = ctl.render_procedural(tex);
+  REQUIRE_OK(t3);
+  Event ev3 = finish(t3->job);
+  REQUIRE(ev3.kind == "job.finished");
+  const Json s3 = jget(ev3.data, "scene", Json());
+  CHECK(jget(s3, "meshes", 0) == 5);   // the scene shown, not the inner
+  CHECK(jget(s3, "notes", Json::array()).empty());
+  auto plan3 = ctl.scene_plan(*pid, t3->asset);
+  REQUIRE_OK(plan3);
+  CHECK(jget(*plan3, "animated", false));
+  const Json progs3 = jget(*plan3, "programs", Json::object());
+  int seen = 0;
+  for (const auto& o : (*plan3)["objects"]) {
+    const std::string nm = jget<std::string>(o, "name", "");
+    const Json pts = jget(jget(o, "shading", Json()), "parts", Json::array());
+    if (pts.empty() || !pts[0].is_object()) { continue; }
+    const Json pt = pts[0];
+    auto md = media::read_vmesh(
+        jget<std::string>(jget(o, "mesh", Json()), "path", ""));
+    REQUIRE_OK(md);
+    const Json tracks = jget(pt, "textures", Json::object());
+    // A sampler's track: the textures it read, by frame.
+    auto track = [&](const char* k) {
+      return jget(tracks, k, Json::array());
+    };
+    auto texture = [&](const Json& tr, std::size_t i)
+        -> const media::MeshShaderTexture* {
+      if (i >= tr.size()) { return nullptr; }
+      auto it = md->shader_textures.find(tr[i][1].get<std::string>());
+      return it == md->shader_textures.end() ? nullptr : &it->second;
+    };
+    if (nm == "Screen") {
+      ++seen;
+      const Json tr = track("map");
+      CHECK(tr.size() > 12);   // a picture a frame: the cube turns
+      const auto* t = texture(tr, 0);
+      REQUIRE(t != nullptr);
+      CHECK(t->format == "rgba8" && t->width == 32 && t->height == 32 &&
+            t->faces == 1);
+    }
+    if (nm == "Plaque") {
+      ++seen;
+      CHECK(track("map").size() == 1);   // the same picture each frame
+    }
+    if (nm == "Ball") {
+      ++seen;
+      const Json tr = track("env");
+      CHECK(tr.size() == 1);   // made once
+      const auto* t = texture(tr, 0);
+      REQUIRE(t != nullptr);
+      CHECK(t->cube() && t->format == "rgba8" && t->width == 4);
+      // Its +y face (the third) green, as drawn.
+      CHECK(t->bytes[2 * 64 + 0] == 0 && t->bytes[2 * 64 + 1] == 255);
+    }
+    if (nm == "Mirror") {
+      ++seen;
+      const Json tr = track("env");
+      CHECK(tr.size() > 12);
+      const auto* t = texture(tr, 0);
+      REQUIRE(t != nullptr);
+      CHECK(t->cube() && t->width == 8);
+    }
+    if (nm == "Column") {
+      ++seen;
+      // three's skinning: its bones a float texture, a version a frame.
+      const Json tr = track("boneTexture");
+      CHECK(tr.size() > 12);
+      const auto* t = texture(tr, 0);
+      REQUIRE(t != nullptr);
+      CHECK(t->format == "rgba32f" && !t->cube());
+      bool skin = false;
+      for (const auto& st : md->streams) {
+        if (st.name == "skinIndex") { skin = st.size == 4; }
+      }
+      CHECK(skin);
+      const std::string pm = jget<std::string>(pt, "material", "");
+      const Json prog = jget(progs3, pm.c_str(), Json());
+      auto mp3 = media::msl_program_of(jget(prog, "compiled", Json()));
+      REQUIRE_OK(mp3);
+      // The bind matrix the program's, never the object's world.
+      bool bind = false;
+      for (const auto& b : mp3->vertex.buffers) {
+        for (const auto& mm : b.members) {
+          if (mm.name == "bindMatrix") { bind = mm.role.empty(); }
+        }
+      }
+      CHECK(bind);
+      CHECK(jget(jget(prog, "state", Json()), "height", 0) == 48);
+    }
+  }
+  CHECK(seen == 5);
+
+  // A scene moving through its picture alone (nothing keyed, no value
+  // changed): it plays.
+  ProceduralRequest flat = req;
+  flat.name = "Flat";
+  flat.code = R"JS(
+import * as THREE from 'three';
+const inner = new THREE.Scene();
+const icam = new THREE.PerspectiveCamera(50, 1, 0.1, 10);
+icam.position.z = 3;
+const spin = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1),
+                            new THREE.MeshNormalMaterial());
+inner.add(spin);
+const rt = new THREE.WebGLRenderTarget(16, 16);
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(50, valtz.width / valtz.height,
+                                           0.1, 100);
+camera.position.z = 3;
+scene.add(new THREE.Mesh(new THREE.PlaneGeometry(1, 1),
+  new THREE.ShaderMaterial({uniforms: {map: {value: rt.texture}},
+    vertexShader: `varying vec2 vUv; void main() { vUv = uv;
+      gl_Position = projectionMatrix * modelViewMatrix *
+                    vec4(position, 1.0); }`,
+    fragmentShader: `uniform sampler2D map; varying vec2 vUv;
+      void main() { gl_FragColor = texture2D(map, vUv); }`})));
+const renderer = new THREE.WebGLRenderer({canvas: valtz.canvas});
+renderer.setSize(valtz.width, valtz.height, false);
+valtz.onFrame((t) => {
+  spin.rotation.y = t * 3;
+  renderer.setRenderTarget(rt);
+  renderer.render(inner, icam);
+  renderer.setRenderTarget(null);
+  renderer.render(scene, camera);
+});
+)JS";
+  auto t4 = ctl.render_procedural(flat);
+  REQUIRE_OK(t4);
+  REQUIRE(finish(t4->job).kind == "job.finished");
+  auto plan4 = ctl.scene_plan(*pid, t4->asset);
+  REQUIRE_OK(plan4);
+  CHECK(jget(*plan4, "animated", false));
+}
+
 TEST(procedural, an_endless_loop_is_stopped)
 {
   if (media::procedural_helper().empty()) {
@@ -29035,7 +30671,7 @@ TEST(composition, the_valtz_mark_is_inserted_as_a_hidden_asset)
         mark->tags.end());
   auto len = ctl.composition_length(pid, put->composition);
   REQUIRE_OK(len);
-  CHECK(*len == 36);  // 1.5 s at 24
+  CHECK(*len == 96);  // 4 s at 24
   // Again, later: the same asset, a layer of its own from frame 48.
   auto again = ctl.insert_valtz_mark(pid, put->composition, 48);
   REQUIRE_OK(again);
@@ -30015,4 +31651,860 @@ TEST(agent, tasks_are_listed_and_cancelled)
     CHECK(std::ranges::find(tools, "cancel_task") != tools.end());
   }
   REQUIRE_OK(ctl.agent_stop(*id));
+}
+
+TEST(controller, a_clip_is_made_in_chunks_by_its_attention_map)
+{
+  RegenBench b("video-attention", false);
+  REQUIRE(b.ctl && b.engine);
+  GenerateVideoRequest req;
+  req.project = b.pid;
+  req.model = "minimax-h3-fl2va";
+  req.prompt = "A fox trotting through snow at dawn.";
+  req.width = 832;
+  req.height = 480;
+  req.frames = 124;
+  req.video_attention = assist::attention_preset(124, 2, 24, 0);
+  // An engine without the map: refused, never made dense unsaid.
+  auto r = b.ctl->generate_video(req);
+  REQUIRE(!r.ok());
+  CHECK(r.error().key == msg::kAttentionMapNeedsEngine.key);
+  b.engine->vmap = true;
+  REQUIRE_OK(b.ctl->generate_video(req));
+  const engine::JobSpec* s = b.job(engine::kOpGenerateVideo, 1);
+  REQUIRE(s != nullptr);
+  const Json va = jget(s->params, "video_attention", Json());
+  REQUIRE(va.is_object());
+  CHECK(jget<std::string>(va, "map", "") ==
+        "[[1,1,0],[1,1,1],[0,1,1]]");
+  // Every latent frame of the 124 made in some chunk.
+  int sum = 0;
+  std::string chunk;
+  for (char ch : jget<std::string>(va, "chunk_frames", "") + ",") {
+    if (ch == ',') {
+      sum += std::stoi(chunk);
+      chunk.clear();
+    } else {
+      chunk += ch;
+    }
+  }
+  CHECK(sum == assist::h3_latent_frames(124));
+  CHECK(jget<std::string>(va, "pins", "") == "all");
+  // TaoMate's streaming DiT replaces the attention it shapes: refused.
+  {
+    const fs::path a = b.root / "models" / "TaoLiveAIGC" / "TaoMate-H3" /
+                       "adapter_model.safetensors";
+    fs::create_directories(a.parent_path());
+    std::ofstream(a) << "w";
+    b.ctl->rescan_models();
+  }
+  req.tuning = {{"taomate", true}};
+  r = b.ctl->generate_video(req);
+  REQUIRE(!r.ok());
+  CHECK(r.error().key == msg::kAttentionMapWithOption.key);
+}
+
+// PLAN WRITING's parts (Settings › Agentic Helper, DESIGN §4ab): each
+// said ready or not by what it needs here, turned off and kept -- and a
+// clip's shots read before without people not reused once a person
+// re-identifier is here (a plan of no subjects, unsaid, on tgo-m5-3);
+// read with them, reused.
+TEST(controller, plan_writings_parts_follow_what_is_here)
+{
+  auto root = test::temp_dir("ctl-plan-writing");
+  ControllerConfig cfg;
+  cfg.support_root = root / "support";
+  cfg.model_roots = {root / "models"};
+  cfg.with_engine = false;
+  cfg.extensions = false;
+  HeldEngine* engine = nullptr;
+  cfg.engine_factory = [&engine] {
+    auto e = std::make_unique<HeldEngine>();
+    engine = e.get();
+    return std::unique_ptr<engine::Engine>(std::move(e));
+  };
+  auto made = Controller::create(cfg);
+  REQUIRE_OK(made);
+  REQUIRE(engine != nullptr);
+  Controller& ctl = **made;
+  const auto feature = [&](const char* id) {
+    for (const auto& f : jget(ctl.plan_writing(), "features",
+                              Json::array())) {
+      if (jget<std::string>(f, "id", "") == id) {
+        return f;
+      }
+    }
+    return Json();
+  };
+  const auto model_state = [&](const Json& f, const char* id) {
+    for (const auto& m : jget(f, "models", Json::array())) {
+      if (jget<std::string>(m, "id", "") == id) {
+        return jget<std::string>(m, "state", "");
+      }
+    }
+    return std::string("-");
+  };
+  // Every part listed; the shots always on.
+  std::vector<std::string> ids;
+  for (const auto& f : jget(ctl.plan_writing(), "features", Json::array())) {
+    ids.push_back(jget<std::string>(f, "id", ""));
+  }
+  CHECK(ids == (std::vector<std::string>{"shots", "people", "summary",
+                                         "transcript", "separate", "tempo",
+                                         "subtitles", "text"}));
+  CHECK(!jget(feature("shots"), "switchable", true));
+  CHECK(jget(feature("shots"), "ready", false));
+  engine->lacks.insert(std::string(engine::kOpDetectShots));
+  CHECK(!jget(feature("shots"), "ready", true));
+  engine->lacks.clear();
+  // People: not ready, PersonViT and its detector to download.
+  CHECK(!jget(feature("people"), "ready", true));
+  CHECK(model_state(feature("people"), "personvit-msmt-vitb") == "missing");
+  CHECK(model_state(feature("people"), "yolox-l-person") == "missing");
+  const auto install = [&](const std::string& f) {
+    const fs::path file = root / "models" / f;
+    fs::create_directories(file.parent_path());
+    std::ofstream(file) << "w";
+  };
+  install("lakeAGI/PersonViTReID/"
+          "msmt.vitb.lup.256x128.wopt.csk.4-8.ar.375.n8.e0260/"
+          "transformer_120.pth");
+  install("tgo-app-dev/vpipe-supplement/yolox_l_1024x640_w8.tar");
+  install("tgo-app-dev/vpipe-supplement/yolox_l_1024x640/"
+          "yolox_l_1024x640_w8.mlpackage/Manifest.json");
+  ctl.rescan_models();
+  CHECK(jget(feature("people"), "ready", false));
+  CHECK(model_state(feature("people"), "personvit-msmt-vitb") ==
+        "installed");
+  // Turned off, kept; on again.
+  REQUIRE_OK(ctl.set_plan_writing({{"people", false}, {"text", false}}));
+  CHECK(!jget(feature("people"), "on", true));
+  CHECK(!jget(feature("text"), "on", true));
+  CHECK(jget(feature("subtitles"), "on", false));
+  {
+    std::ifstream in(root / "support" / "assistant.json");
+    const Json j = Json::parse(in, nullptr, false);
+    CHECK(!jget(jget(j, "plan_writing", Json::object()), "people", true));
+  }
+  REQUIRE_OK(ctl.set_plan_writing({{"people", true}, {"text", true}}));
+  CHECK(!ctl.set_plan_writing(Json::array()).ok());
+  // The plan's language: English unless set; Simplified Chinese kept;
+  // another refused.
+  CHECK(jget<std::string>(ctl.plan_writing(), "language", "") == "en");
+  REQUIRE_OK(ctl.set_plan_writing({{"language", "zh"}}));
+  CHECK(jget<std::string>(ctl.plan_writing(), "language", "") == "zh");
+  {
+    std::ifstream in(root / "support" / "assistant.json");
+    const Json j = Json::parse(in, nullptr, false);
+    CHECK(jget<std::string>(jget(j, "plan_writing", Json::object()),
+                            "language", "") == "zh");
+  }
+  CHECK(!ctl.set_plan_writing({{"language", "fr"}}).ok());
+  CHECK(jget<std::string>(ctl.plan_writing(), "language", "") == "zh");
+  REQUIRE_OK(ctl.set_plan_writing({{"language", "en"}}));
+
+  // A clip, its shots read before WITHOUT people.
+  auto pid = ctl.create_project(root / "P.valtz", "plan writing");
+  REQUIRE_OK(pid);
+  std::vector<std::uint8_t> px(24 * 3 * 32 * 32, 90);
+  media::PlanarFrames pf;
+  pf.data = px.data();
+  pf.frames = 24;
+  pf.height = 32;
+  pf.width = 32;
+  REQUIRE_OK(media::write_frames(pf, root / "frames.mov", 24));
+  REQUIRE(write_tone(root / "tone.wav", 1, 440, 0.5));
+  REQUIRE_OK(media::add_soundtrack(root / "frames.mov", root / "tone.wav",
+                                   root / "clip.mov"));
+  auto clip = import_and_wait(ctl, *pid, root / "clip.mov");
+  REQUIRE(clip);
+  Controller::AssetOpRequest old;
+  old.project = *pid;
+  old.asset = *clip;
+  old.operation = "shots";
+  old.options = {{"people", false}};
+  auto read = ctl.run_asset_operation(old);
+  REQUIRE_OK(read);
+  const engine::JobSpec* spec = engine->spec(read->job);
+  REQUIRE(spec != nullptr);
+  CHECK(!spec->params.contains("reid_dir") && !spec->params.contains("reid"));
+  media::Shots none;
+  none.seconds = 1;
+  none.fps = 24;
+  none.shots = {{0, 1, 0, 24, "start", 0, 0, {}, {}, {}}};
+  {
+    std::ofstream(root / "shots.txt") << "shots";
+  }
+  engine->finish(read->job, root / "shots.txt",
+                 {{"shots", media::to_json(none)}});
+  // A plan now: the shots read again, looking for people.
+  const Json just_shots = {{"summarize", false}, {"transcribe", false},
+                           {"tempo", false}, {"read_text", false},
+                           {"subtitles", false}};
+  // A run's language asked of it: one not known refused.
+  Json french = just_shots;
+  french["plan_language"] = "fr";
+  CHECK(!ctl.plan_from_video(*pid, *clip, french).ok());
+  REQUIRE_OK(ctl.plan_from_video(*pid, *clip, just_shots));
+  auto again = engine->held_of(engine::kOpDetectShots);
+  REQUIRE(again.size() == 1);
+  CHECK(engine->spec(again[0])->params.contains("reid_dir") ||
+        jget<std::string>(engine->spec(again[0])->params, "reid", "") ==
+            "personvit-msmt-vitb");
+  media::Shots with = none;
+  with.people = true;
+  engine->finish(again[0], root / "shots.txt",
+                 {{"shots", media::to_json(with)}});
+  // Read with them: reused, nothing read again.
+  REQUIRE_OK(ctl.plan_from_video(*pid, *clip, just_shots));
+  CHECK(engine->held_of(engine::kOpDetectShots).empty());
+  // People turned off: the one without them would do -- here, read again
+  // without (the one there looked for them).
+  REQUIRE_OK(ctl.set_plan_writing({{"people", false}}));
+  REQUIRE_OK(ctl.plan_from_video(*pid, *clip, just_shots));
+  auto third = engine->held_of(engine::kOpDetectShots);
+  CHECK(third.empty());  // the first, read without people, is taken
+  // ...and a clip read for the first time is read without them.
+  std::ranges::fill(px, std::uint8_t{160});
+  REQUIRE_OK(media::write_frames(pf, root / "other.mov", 24));
+  auto other = import_and_wait(ctl, *pid, root / "other.mov");
+  REQUIRE(other);
+  REQUIRE_OK(ctl.plan_from_video(*pid, *other, just_shots));
+  auto fresh = engine->held_of(engine::kOpDetectShots);
+  REQUIRE(fresh.size() == 1);
+  CHECK(!engine->spec(fresh[0])->params.contains("reid_dir") &&
+        jget<std::string>(engine->spec(fresh[0])->params, "reid", "")
+            .empty());
+  engine->finish(fresh[0], root / "shots.txt",
+                 {{"shots", media::to_json(none)}});
+  REQUIRE_OK(ctl.set_plan_writing({{"people", true}}));
+  // A part not named in the options goes as the settings say: the
+  // tempo on, a beat tracker asked of the clip; off, none.
+  const Json no_tempo_named = {{"summarize", false}, {"transcribe", false},
+                               {"read_text", false}, {"subtitles", false}};
+  REQUIRE_OK(ctl.plan_from_video(*pid, *clip, no_tempo_named));
+  const auto beats_jobs = engine->held_of(engine::kOpTrackBeats);
+  CHECK(beats_jobs.size() == 1);
+  REQUIRE_OK(ctl.set_plan_writing({{"tempo", false}}));
+  REQUIRE_OK(ctl.plan_from_video(*pid, *clip, no_tempo_named));
+  CHECK(engine->held_of(engine::kOpTrackBeats).size() == beats_jobs.size());
+  REQUIRE_OK(ctl.set_plan_writing({{"tempo", true}}));
+
+  // THE MUSIC TAKEN OUT before the speech is heard: with a vocals
+  // separator and a speech model here, the clip separated first, then
+  // transcribed -- the vocals its voice, the clip still its source (the
+  // sounds heard in the whole).
+  CHECK(!jget(feature("separate"), "ready", true));
+  install("pcunwa/BS-Roformer-Resurrection/BS-Roformer-Resurrection.ckpt");
+  {
+    const fs::path asr = root / "models" / "mlx-community" /
+                         "Qwen3-ASR-0.6B-8bit";
+    fs::create_directories(asr);
+    std::ofstream(asr / "config.json") << R"({"model_type": "qwen3_asr"})";
+    std::ofstream(asr / "model.safetensors") << "w";
+  }
+  install("tgo-app-dev/vpipe-supplement/silero-vad-unified-v6.tar");
+  install("tgo-app-dev/vpipe-supplement/silero_vad_unified_v6/"
+          "silero-vad-unified-v6.mlpackage/Manifest.json");
+  ctl.rescan_models();
+  CHECK(jget(feature("separate"), "ready", false));
+  CHECK(jget(feature("transcript"), "ready", false));
+  const Json listen = {{"summarize", false}, {"tempo", false},
+                       {"read_text", false}, {"subtitles", false}};
+  REQUIRE_OK(ctl.plan_from_video(*pid, *clip, listen));
+  auto split = engine->held_of(engine::kOpSeparateAudio);
+  REQUIRE(split.size() == 1);
+  CHECK(engine->held_of(engine::kOpTranscribeAudio).empty());
+  REQUIRE(write_tone(root / "voice.wav", 1, 880, 0.3));
+  REQUIRE(write_tone(root / "band.wav", 1, 220, 0.3));
+  engine->finish_outputs(split[0], {{"vocals", root / "voice.wav"},
+                                    {"accompaniment", root / "band.wav"}});
+  auto heard = engine->held_of(engine::kOpTranscribeAudio);
+  REQUIRE(heard.size() == 1);
+  const engine::JobSpec* ts = engine->spec(heard[0]);
+  REQUIRE(ts->inputs.size() == 2);
+  CHECK(ts->inputs[0].role == "source");
+  CHECK(ts->inputs[1].role == "voice");
+  CHECK(ts->inputs[1].path != ts->inputs[0].path);
+  // Turned off: the clip heard whole, at once.
+  REQUIRE_OK(ctl.set_plan_writing({{"separate", false}}));
+  std::ranges::fill(px, std::uint8_t{30});
+  REQUIRE_OK(media::write_frames(pf, root / "frames3.mov", 24));
+  REQUIRE_OK(media::add_soundtrack(root / "frames3.mov", root / "tone.wav",
+                                   root / "third.mov"));
+  auto third_clip = import_and_wait(ctl, *pid, root / "third.mov");
+  REQUIRE(third_clip);
+  REQUIRE_OK(ctl.plan_from_video(*pid, *third_clip, listen));
+  CHECK(engine->held_of(engine::kOpSeparateAudio).empty());
+  auto whole = engine->held_of(engine::kOpTranscribeAudio);
+  REQUIRE(whole.size() == 2);
+  CHECK(engine->spec(whole[1])->inputs.size() == 1);
+  // Heard so -- through the music -- it is not taken once the music can
+  // be taken out: separated anew.
+  {
+    std::ofstream(root / "t.md") << "# words";
+  }
+  engine->finish(whole[1], root / "t.md",
+                 {{"transcript", assist::to_json(assist::Transcript{})}});
+  REQUIRE_OK(ctl.set_plan_writing({{"separate", true}}));
+  REQUIRE_OK(ctl.plan_from_video(*pid, *third_clip, listen));
+  CHECK(engine->held_of(engine::kOpSeparateAudio).size() == 1);
+
+  // HOW OFTEN AND HOW LARGE the shots are watched: a summary read so
+  // before is taken; one read at another frame size, or another rate
+  // where one is set, is not.
+  project::Project* p = ctl.project(*pid);
+  project::Recipe told;
+  told.op = std::string(engine::kOpSummarizeVideo);
+  told.inputs.push_back({"source", *clip, p->asset(*clip)->head});
+  told.params = {{"prompt", "shots"}, {"shot_prompt", 6},
+                 {"every", 0.5}, {"max_width", 576}, {"max_height", 320}};
+  auto d = p->define_derived("clip summary", project::AssetKind::Text, told);
+  REQUIRE_OK(d);
+  fs::create_directories(p->blobs().tmp_dir());
+  std::ofstream(p->blobs().tmp_dir() / "s.md") << "# words\n";
+  project::Project::BuildRecord br;
+  br.recipe = told;
+  br.output = p->blobs().tmp_dir() / "s.md";
+  br.outputs = {{"summary", assist::to_json(assist::VideoSummary{})}};
+  REQUIRE_OK(p->commit_build(d->id, std::move(br)));
+  const Json watch = {{"transcribe", false}, {"tempo", false},
+                      {"read_text", false}, {"subtitles", false}};
+  const auto summary_of = [&] {
+    auto r = ctl.plan_from_video(*pid, *clip, watch);
+    return r.ok() ? jget<std::string>(*r, "summary", "") : std::string("!");
+  };
+  CHECK(summary_of() == d->id.str());
+  REQUIRE_OK(ctl.set_plan_writing({{"size", "high"}}));
+  CHECK(summary_of() != d->id.str());
+  REQUIRE_OK(ctl.set_plan_writing({{"size", ""}, {"every", 0.25}}));
+  CHECK(summary_of() != d->id.str());
+  REQUIRE_OK(ctl.set_plan_writing({{"every", 0.5}}));
+  CHECK(summary_of() == d->id.str());
+  CHECK(jget(ctl.plan_writing(), "every", 0.0) == 0.5);
+  {
+    std::ifstream in(root / "support" / "assistant.json");
+    const Json j = Json::parse(in, nullptr, false);
+    CHECK(jget(jget(j, "plan_writing", Json::object()), "every", 0.0) ==
+          0.5);
+  }
+  // A summary read anew at the plan's own rate and size: with a model
+  // that watches here, its job asked so.
+  {
+    const fs::path vlm =
+        root / "models" / "mlx-community" / "Qwen3.5-9B-OptiQ-4bit";
+    fs::create_directories(vlm);
+    std::ofstream(vlm / "model.safetensors") << "w";
+    std::ofstream(vlm / "config.json") << "{}";
+  }
+  ctl.rescan_models();
+  REQUIRE_OK(ctl.set_plan_writing({{"every", 0.75}, {"size", "highest"}}));
+  const auto before = engine->held_of(engine::kOpSummarizeVideo).size();
+  CHECK(summary_of() != d->id.str());
+  auto told_now = engine->held_of(engine::kOpSummarizeVideo);
+  REQUIRE(told_now.size() == before + 1);
+  const engine::JobSpec* sj = engine->spec(told_now.back());
+  CHECK(jget(sj->params, "every", 0.0) == 0.75);
+  CHECK(jget(sj->params, "max_width", 0) == 1152);
+  CHECK(!ctl.set_plan_writing({{"size", "huge"}}).ok());
+  // EVERY SO MANY OF ITS OWN FRAMES: at the clip's rate, asked so and
+  // kept so; the rate in seconds cleared, and back.
+  REQUIRE_OK(ctl.set_plan_writing({{"every_frames", 2}}));
+  CHECK(jget(ctl.plan_writing(), "every_frames", 0) == 2);
+  CHECK(jget(ctl.plan_writing(), "every", 1.0) == 0.0);
+  CHECK(summary_of() != d->id.str());
+  told_now = engine->held_of(engine::kOpSummarizeVideo);
+  sj = engine->spec(told_now.back());
+  CHECK(jget(sj->params, "every_frames", 0) == 2);
+  {
+    const Rational fr = p->version(*clip)->info.frame_rate;
+    REQUIRE(fr.num > 0);
+    CHECK(std::abs(jget(sj->params, "every", 0.0) - 2.0 / fr.to_double()) <
+          1e-9);
+  }
+  CHECK(!ctl.set_plan_writing({{"every_frames", 99}}).ok());
+  REQUIRE_OK(ctl.set_plan_writing({{"every", 0.5}}));
+  CHECK(jget(ctl.plan_writing(), "every_frames", 9) == 0);
+
+  // WRITTEN AS IT COMES: the plan laid in draft as soon as the shots are
+  // in -- marked as being written -- the same plan laid again once the
+  // rest has landed, no longer marked; the whole one undo step.
+  REQUIRE_OK(ctl.set_plan_writing({{"people", false}}));
+  std::ranges::fill(px, std::uint8_t{200});
+  REQUIRE_OK(media::write_frames(pf, root / "frames4.mov", 24));
+  REQUIRE_OK(media::add_soundtrack(root / "frames4.mov", root / "tone.wav",
+                                   root / "fourth.mov"));
+  REQUIRE_OK(ctl.import_files(*pid, {root / "fourth.mov"}));
+  std::optional<AssetId> fourth;
+  for (int i = 0; i < 200 && !fourth; ++i) {
+    if (auto all = p->assets(); all.ok()) {
+      for (const auto& a : *all) {
+        if (a.name.starts_with("fourth") &&
+            a.kind == project::AssetKind::Video && a.head > 0) {
+          fourth = a.id;
+        }
+      }
+    }
+    if (!fourth) {
+      Event ev;
+      (void)ctl.events().wait(ev, 50);
+    }
+  }
+  REQUIRE(fourth);
+  const auto plans = [&] {
+    std::vector<AssetId> out;
+    auto all = p->assets();
+    if (!all.ok()) {
+      return out;
+    }
+    for (const auto& a : *all) {
+      if (std::ranges::find(a.tags, std::string(assist::kPlanTag)) !=
+              a.tags.end() &&
+          a.name.starts_with("fourth") && a.kind == project::AssetKind::Text) {
+        out.push_back(a.id);
+      }
+    }
+    return out;
+  };
+  auto fstarted = ctl.plan_from_video(*pid, *fourth, listen);
+  REQUIRE_OK(fstarted);
+  auto fshots = engine->held_of(engine::kOpDetectShots);
+  REQUIRE(!fshots.empty());
+  // At once, before the shots: a draft of the plan's frame, the planner
+  // opened on it (the plan named in the answer).
+  REQUIRE(plans().size() == 1);
+  const AssetId fplan = plans()[0];
+  CHECK(jget<std::string>(*fstarted, "plan", "") == fplan.str());
+  const auto writing = [&] {
+    auto t = p->read_text(fplan);
+    if (!t.ok()) {
+      return -1;
+    }
+    const Json d = Json::parse(*t, nullptr, false);
+    return jget(jget(d, "source", Json::object()), "writing", false) ? 1
+                                                                     : 0;
+  };
+  CHECK(writing() == 1);
+  engine->finish(fshots.back(), root / "shots.txt",
+                 {{"shots", media::to_json(none)}});
+  // The shots in, the separation under way: the same draft, its shots
+  // laid.
+  REQUIRE(plans().size() == 1);
+  CHECK(plans()[0] == fplan);
+  CHECK(writing() == 1);
+  auto fsplit = engine->held_of(engine::kOpSeparateAudio);
+  REQUIRE(!fsplit.empty());
+  engine->finish_outputs(fsplit.back(), {{"vocals", root / "voice.wav"},
+                                     {"accompaniment", root / "band.wav"}});
+  auto fheard = engine->held_of(engine::kOpTranscribeAudio);
+  REQUIRE(!fheard.empty());
+  engine->finish(fheard.back(), root / "t.md",
+                 {{"transcript", assist::to_json(assist::Transcript{})}});
+  // Done: the same plan, written.
+  REQUIRE(plans().size() == 1);
+  CHECK(plans()[0] == fplan);
+  CHECK(writing() == 0);
+  // One undo: the plan gone (the transcription's and separation's own
+  // commands after it).
+  for (int i = 0; i < 6 && p->asset(fplan).ok(); ++i) {
+    REQUIRE_OK(ctl.undo(*pid));
+  }
+  CHECK(!p->asset(fplan).ok());
+  // A run whose shots fail takes its first draft away.
+  for (const auto& a : plans()) {
+    REQUIRE_OK(p->remove_asset(a));
+  }
+  REQUIRE_OK(ctl.plan_from_video(*pid, *fourth, listen));
+  auto lost = engine->held_of(engine::kOpDetectShots);
+  REQUIRE(!lost.empty());
+  REQUIRE(plans().size() == 1);
+  engine->fail(lost.back(), "no frames");
+  for (int i = 0; i < 100 && !plans().empty(); ++i) {
+    Event ev;
+    (void)ctl.events().wait(ev, 20);
+  }
+  CHECK(plans().empty());
+}
+
+// A Matroska or an AVI (DESIGN §5): AVFoundation reads neither, so the
+// import copies its streams into a QuickTime file through the engine's
+// remux and imports that, in the file's name, from the file's place; its
+// bytes told as they go. Driven by a WAV saved as ".avi" -- FFmpeg reads a
+// container by its content, AVFoundation will not open the name -- so no
+// encoder is needed to make one.
+TEST(controller, a_matroska_or_avi_is_imported_through_the_remux)
+{
+  auto root = test::temp_dir("ctl-remux");
+  ControllerConfig cfg;
+  cfg.support_root = root / "support";
+  cfg.model_roots = {root / "models"};
+  cfg.extensions = false;
+  auto made = Controller::create(cfg);
+  REQUIRE_OK(made);
+  Controller& ctl = **made;
+  CHECK(Controller::needs_remux("a/b.MKV"));
+  CHECK(Controller::needs_remux("x.avi"));
+  CHECK(Controller::needs_remux("x.webm"));
+  CHECK(!Controller::needs_remux("x.mov"));
+  CHECK(!Controller::needs_remux("x.mp4"));
+  if (!ctl.engine_supports(engine::kOpRemuxMedia)) {
+    SKIP("no engine, or a vpipe without media-remux");
+  }
+  auto pid = ctl.create_project(root / "R.valtz", "remux");
+  REQUIRE_OK(pid);
+  REQUIRE(write_clicks(root / "clicks.avi", 3, 120, 0.5));
+  // The stand-ins' folders there before (another run's): not this one's.
+  std::error_code ec;
+  const fs::path tmp = fs::temp_directory_path() / "valtz-remux";
+  std::set<fs::path> before;
+  if (fs::is_directory(tmp, ec)) {
+    for (const auto& e : fs::directory_iterator(tmp, ec)) {
+      before.insert(e.path());
+    }
+  }
+  auto job = ctl.import_files(*pid, {root / "clicks.avi"});
+  REQUIRE_OK(job);
+  bool done = false;
+  for (int i = 0; i < 100 && !done; ++i) {
+    Event ev;
+    if (ctl.events().wait(ev, 100) && ev.job == *job) {
+      REQUIRE(ev.kind != "job.failed");
+      done = ev.kind == "job.finished";
+    }
+  }
+  REQUIRE(done);
+  auto assets = ctl.project(*pid)->assets();
+  REQUIRE_OK(assets);
+  REQUIRE(assets->size() == 1);
+  const auto& a = assets->front();
+  CHECK(a.name == "clicks.avi");
+  CHECK(a.kind == project::AssetKind::Audio);
+  CHECK(!a.linked);
+  CHECK(fs::path(a.source_path).filename() == "clicks.avi");
+  auto v = ctl.project(*pid)->version(a.id);
+  REQUIRE_OK(v);
+  CHECK(std::abs(v->info.duration.seconds() - 3) < 0.1);
+  // The stand-in's folder gone with it.
+  bool left = false;
+  if (fs::is_directory(tmp, ec)) {
+    for (const auto& e : fs::directory_iterator(tmp, ec)) {
+      left = left || !before.count(e.path());
+    }
+  }
+  CHECK(!left);
+}
+
+// A 3-D composition (DESIGN §6c): made as Blender starts, edited a command
+// at a time and undone; a glTF mesh and a 3DGS cloud imported and put in
+// it; laid out for the viewport (their decoded copies made); written out
+// as GLB and PLY.
+TEST(controller, a_3d_scene_is_made_edited_laid_out_and_written)
+{
+  auto root = test::temp_dir("ctl-scene");
+  ControllerConfig cfg;
+  cfg.support_root = root / "support";
+  cfg.model_roots = {root / "models"};
+  cfg.extensions = false;
+  auto made = Controller::create(cfg);
+  REQUIRE_OK(made);
+  Controller& ctl = **made;
+  auto pid = ctl.create_project(root / "S.valtz", "scene");
+  REQUIRE_OK(pid);
+  auto sid = ctl.new_scene(*pid, "Stage");
+  REQUIRE_OK(sid);
+  {
+    auto a = ctl.project(*pid)->asset(*sid);
+    REQUIRE_OK(a);
+    CHECK(a->cls == project::AssetClass::Scene);
+    CHECK(a->kind == project::AssetKind::Scene);
+    REQUIRE(a->scene.has_value());
+    CHECK(a->scene->objects.size() == 3);
+    CHECK(a->scene->active_camera == "camera1");
+  }
+  // A sphere added at a place, then keyed across frames.
+  auto add = ctl.scene_op(*pid, *sid,
+                          {{"op", "add"}, {"kind", "primitive"},
+                           {"shape", "sphere"},
+                           {"transform", {{"t", {0, 0, 3}}}}});
+  REQUIRE_OK(add);
+  const std::string ball = (*add)["id"].get<std::string>();
+  REQUIRE_OK(ctl.scene_op(*pid, *sid, {{"op", "key"}, {"id", ball},
+                                       {"frame", 0}}));
+  REQUIRE_OK(ctl.scene_op(*pid, *sid,
+                          {{"op", "place"}, {"id", ball}, {"frame", 24},
+                           {"transform", {{"t", {5, 0, 3}}}}}));
+  {
+    auto a = ctl.project(*pid)->asset(*sid);
+    REQUIRE_OK(a);
+    const auto* o = a->scene->find(ball);
+    REQUIRE(o != nullptr);
+    CHECK(o->name == "Sphere");
+    CHECK(o->transform.keys.size() == 2);
+    CHECK(std::abs(o->at(12).t.x - 2.5) < 1e-9);
+    CHECK(a->scene->animated());
+  }
+  // A place on an object of one key moves it, no key made.
+  REQUIRE_OK(ctl.scene_op(*pid, *sid,
+                          {{"op", "place"}, {"id", "obj1"}, {"frame", 30},
+                           {"transform", {{"s", {2, 2, 2}}}}}));
+  {
+    auto a = ctl.project(*pid)->asset(*sid);
+    const auto* cube = a->scene->find("obj1");
+    REQUIRE(cube->transform.keys.size() == 1);
+    CHECK(cube->transform.keys[0].value.s.z == 2);
+  }
+  // Undone, the cube's scale back; undone again, the sphere's second key
+  // gone.
+  REQUIRE_OK(ctl.undo(*pid));
+  REQUIRE_OK(ctl.undo(*pid));
+  {
+    auto a = ctl.project(*pid)->asset(*sid);
+    CHECK(a->scene->find("obj1")->transform.keys[0].value.s.z == 1);
+    CHECK(a->scene->find(ball)->transform.keys.size() == 1);
+  }
+  // A child under its own child refused; a parent's removal takes its
+  // children.
+  REQUIRE_OK(ctl.scene_op(*pid, *sid, {{"op", "set"}, {"id", ball},
+                                       {"parent", "obj1"}}));
+  auto loop = ctl.scene_op(*pid, *sid, {{"op", "set"}, {"id", "obj1"},
+                                        {"parent", ball}});
+  CHECK(!loop.ok());
+  {
+    // Reparented, it stays where it was in the world.
+    auto a = ctl.project(*pid)->asset(*sid);
+    const auto w = a->scene->world(ball, 0);
+    CHECK(std::abs(w[14] - 3) < 1e-9);
+  }
+  // A mesh and a cloud imported.
+  const fs::path glb = root / "box.glb";
+  {
+    media::Scene s;
+    media::SceneObject o;
+    o.id = "a";
+    o.name = "Box";
+    o.kind = media::SceneObjectKind::Primitive;
+    s.objects = {o};
+    REQUIRE_OK(media::write_scene_glb(s, {}, 24, glb));
+  }
+  auto mesh = import_and_wait(ctl, *pid, glb);
+  REQUIRE(mesh.has_value());
+  auto ma = ctl.project(*pid)->asset(*mesh);
+  REQUIRE_OK(ma);
+  CHECK(ma->kind == project::AssetKind::Mesh);
+  const fs::path ply = root / "cloud.ply";
+  {
+    std::ofstream f(ply, std::ios::binary);
+    f << "ply\nformat binary_little_endian 1.0\nelement vertex 1\n";
+    for (const char* k : {"x", "y", "z", "f_dc_0", "f_dc_1", "f_dc_2",
+                          "opacity", "scale_0", "scale_1", "scale_2",
+                          "rot_0", "rot_1", "rot_2", "rot_3"}) {
+      f << "property float " << k << "\n";
+    }
+    f << "end_header\n";
+    const float row[14] = {0, 0, 0, 1, 0, 0, 3, -2, -2, -2, 1, 0, 0, 0};
+    f.write(reinterpret_cast<const char*>(row), sizeof row);
+  }
+  auto cloud = import_and_wait(ctl, *pid, ply);
+  REQUIRE(cloud.has_value());
+  CHECK(ctl.project(*pid)->asset(*cloud)->kind ==
+        project::AssetKind::Gaussians);
+  // A picture is not a scene's.
+  auto bad = ctl.scene_op(*pid, *sid, {{"op", "add"}, {"kind", "asset"},
+                                       {"asset", sid->str()}});
+  CHECK(!bad.ok());
+  auto m1 = ctl.scene_op(*pid, *sid, {{"op", "add"}, {"kind", "asset"},
+                                      {"asset", mesh->str()}});
+  REQUIRE_OK(m1);
+  auto g1 = ctl.scene_op(*pid, *sid, {{"op", "add"}, {"kind", "asset"},
+                                      {"asset", cloud->str()},
+                                      {"transform", {{"t", {0, 5, 0}}}}});
+  REQUIRE_OK(g1);
+  // Laid out: every object, a mesh's and a cloud's decoded copy there.
+  auto plan = ctl.scene_plan(*pid, *sid);
+  REQUIRE_OK(plan);
+  CHECK((*plan)["objects"].size() == 6);
+  bool mesh_there = false, cloud_there = false;
+  for (const auto& o : (*plan)["objects"]) {
+    if (o.contains("mesh")) {
+      CHECK(fs::exists(o["mesh"]["path"].get<std::string>()));
+      mesh_there = mesh_there || o["kind"] == "mesh";
+    }
+    if (o.contains("splats")) {
+      CHECK(fs::exists(o["splats"]["path"].get<std::string>()));
+      CHECK(o["splats"]["count"] == 1);
+      cloud_there = true;
+    }
+  }
+  CHECK(mesh_there);
+  CHECK(cloud_there);
+  // Written out.
+  auto out = ctl.export_scene(*pid, *sid, root / "out.glb", "glb");
+  REQUIRE_OK(out);
+  CHECK((*out)["meshes"] == 3);   // cube, sphere, the imported box
+  CHECK((*out)["left_out"] == 1); // the cloud
+  auto pl = ctl.export_scene(*pid, *sid, root / "out.ply", "ply");
+  REQUIRE_OK(pl);
+  CHECK((*pl)["gaussians"] == 1);
+  auto back = media::read_splats(root / "out.ply");
+  REQUIRE_OK(back);
+  CHECK(std::abs(back->position[1] - 5) < 1e-5);
+  CHECK(!ctl.export_scene(*pid, *sid, root / "out.obj", "obj").ok());
+  // Kept through a save and an open.
+  REQUIRE_OK(ctl.save_project(*pid));
+}
+
+// A MOVING cloud (NoPo4D, DESIGN §6c) in a scene: imported as it is, its
+// motion kept; the scene as long as its clip at the scene's rate, played
+// from the start; a PLY export bakes it -- a file a frame, or the one
+// frame asked -- each the cloud at that frame's time.
+// A cloud made from a photo (DESIGN §6c) keeps its camera: viewed alone,
+// its plan holds a Photo Camera where the photo was taken -- the scene's
+// camera -- and says to open the viewport through it; a cloud without
+// one has neither.
+TEST(controller, a_photos_cloud_opens_through_its_camera)
+{
+  auto root = test::temp_dir("ctl-photo-camera");
+  ControllerConfig cfg;
+  cfg.support_root = root / "support";
+  cfg.model_roots = {root / "models"};
+  cfg.extensions = false;
+  auto made = Controller::create(cfg);
+  REQUIRE_OK(made);
+  Controller& ctl = **made;
+  auto pid = ctl.create_project(root / "P.valtz", "photo");
+  REQUIRE_OK(pid);
+  media::Splats c;
+  c.count = 1;
+  c.position = {0, 3, 0};
+  c.scale = {-2, -2, -2};
+  c.rotation = {1, 0, 0, 0};
+  c.opacity = {3};
+  c.dc = {0, 0, 0};
+  REQUIRE_OK(media::write_splats_ply({{&c, media::mat4_identity()}},
+                                     root / "plain.ply"));
+  // Its camera one unit back, looking along +Y, a 60 degree lens.
+  c.camera.present = true;
+  c.camera.eye = {0, -1, 0};
+  c.camera.forward = {0, 1, 0};
+  c.camera.up = {0, 0, 1};
+  c.camera.yfov = 60;
+  c.camera.focus = 4;
+  REQUIRE_OK(media::write_splats_ply({{&c, media::mat4_identity()}},
+                                     root / "photo.ply"));
+  auto photo = import_and_wait(ctl, *pid, root / "photo.ply");
+  auto plain = import_and_wait(ctl, *pid, root / "plain.ply");
+  REQUIRE(photo.has_value() && plain.has_value());
+
+  auto plan = ctl.scene_plan(*pid, *photo);
+  REQUIRE_OK(plan);
+  CHECK(jget<std::string>(*plan, "camera", "") == "photo-camera");
+  const Json vf = (*plan)["view_from"];
+  REQUIRE(vf.is_object());
+  CHECK(vf["eye"] == Json::array({0.0, -1.0, 0.0}));
+  CHECK(vf["forward"] == Json::array({0.0, 1.0, 0.0}));
+  CHECK(std::abs(jget(vf, "yfov", 0.0) - 60) < 1e-9);
+  CHECK(std::abs(jget(vf, "focus", 0.0) - 4) < 1e-9);
+  const Json* cam = nullptr;
+  for (const auto& o : (*plan)["objects"]) {
+    if (jget<std::string>(o, "id", "") == "photo-camera") cam = &o;
+  }
+  REQUIRE(cam != nullptr);
+  CHECK(jget<std::string>(*cam, "kind", "") == "camera");
+  CHECK(std::abs(jget((*cam)["camera"], "yfov", 0.0) - 60) < 1e-9);
+  // Blender's camera looks down its -Z: turned 90 about X to look along
+  // +Y, up +Z; where the photo was taken.
+  const Json t = (*cam)["keys"][0];
+  CHECK(std::abs(t["t"][1].get<double>() + 1) < 1e-9);
+  CHECK(std::abs(t["r"][0].get<double>() - 90) < 1e-6);
+  CHECK(std::abs(t["r"][1].get<double>()) < 1e-6);
+  CHECK(std::abs(t["r"][2].get<double>()) < 1e-6);
+
+  auto none = ctl.scene_plan(*pid, *plain);
+  REQUIRE_OK(none);
+  CHECK((*none)["view_from"].is_null());
+  CHECK(jget<std::string>(*none, "camera", "") == "");
+  CHECK((*none)["objects"].size() == 1);
+}
+
+TEST(controller, a_moving_cloud_plays_in_its_scene_and_exports_baked)
+{
+  auto root = test::temp_dir("ctl-moving");
+  ControllerConfig cfg;
+  cfg.support_root = root / "support";
+  cfg.model_roots = {root / "models"};
+  cfg.extensions = false;
+  auto made = Controller::create(cfg);
+  REQUIRE_OK(made);
+  Controller& ctl = **made;
+  auto pid = ctl.create_project(root / "M.valtz", "moving");
+  REQUIRE_OK(pid);
+  // One Gaussian at its own time 0, moving +1 a unit of time along X,
+  // lasting (a large variance): over a 0.5 s clip.
+  media::Splats c;
+  c.count = 1;
+  c.position = {0, 0, 0};
+  c.scale = {-2, -2, -2};
+  c.rotation = {1, 0, 0, 0};
+  c.opacity = {3};
+  c.dc = {0, 0, 0};
+  c.moving = true;
+  c.duration = 0.5;
+  c.time = {0};
+  c.time_var = {100};
+  c.vel_fwd = {1, 0, 0};
+  c.vel_bwd = {0, 0, 0};
+  c.omega_fwd = {0, 0, 0};
+  c.omega_bwd = {0, 0, 0};
+  c.opacity_dc = {0};
+  REQUIRE_OK(media::write_moving_splats(c, root / "walk.ply"));
+  auto cloud = import_and_wait(ctl, *pid, root / "walk.ply");
+  REQUIRE(cloud.has_value());
+  CHECK(ctl.project(*pid)->asset(*cloud)->kind ==
+        project::AssetKind::Gaussians);
+  auto sid = ctl.new_scene(*pid, "Walk", /*empty=*/true);
+  REQUIRE_OK(sid);
+  REQUIRE_OK(ctl.scene_op(*pid, *sid, {{"op", "add"}, {"kind", "asset"},
+                                       {"asset", cloud->str()}}));
+  auto plan = ctl.scene_plan(*pid, *sid);
+  REQUIRE_OK(plan);
+  CHECK(jget((*plan), "animated", false));
+  // At least its clip's 0.5 s at the scene's rate (an empty scene keeps
+  // its own length, Blender's 250, past it held at its end).
+  const Json r = (*plan)["rate"];
+  const double rate = r[0].get<double>() / r[1].get<double>();
+  const auto frames = jget((*plan), "frames", 0);
+  CHECK(frames >= std::llround(0.5 * rate) + 1);
+  bool moving = false;
+  for (const auto& o : (*plan)["objects"]) {
+    if (o.contains("splats")) {
+      moving = jget(o["splats"], "moving", false);
+      CHECK(std::abs(jget(o["splats"], "duration", 0.0) - 0.5) < 1e-6);
+    }
+  }
+  CHECK(moving);
+  // Every frame baked: its first where it starts, its last moved the
+  // whole of its time (1 unit along X).
+  auto all = ctl.export_scene(*pid, *sid, root / "out.ply", "ply");
+  REQUIRE_OK(all);
+  CHECK(jget((*all), "baked", false));
+  CHECK(jget((*all), "frames", 0) == frames);
+  auto first = media::read_splats(root / "out-0001.ply");
+  REQUIRE_OK(first);
+  CHECK(!first->moving);
+  CHECK(std::abs(first->position[0]) < 1e-5);
+  auto last = media::read_splats(
+      root / std::format("out-{:04}.ply", frames));
+  REQUIRE_OK(last);
+  CHECK(std::abs(last->position[0] - 1) < 1e-5);
+  // One frame asked: that one, to the file named -- a quarter of the
+  // clip in, a quarter of a unit along X.
+  const auto quarter = std::llround(0.125 * rate);
+  auto one = ctl.export_scene(*pid, *sid, root / "q.ply", "ply", quarter);
+  REQUIRE_OK(one);
+  auto q = media::read_splats(root / "q.ply");
+  REQUIRE_OK(q);
+  CHECK(std::abs(q->position[0] - double(quarter) / rate / 0.5) < 1e-4);
+  CHECK(!fs::exists(root / "q-0001.ply"));
+  // A GLB holds no Gaussians: a scene of a cloud alone is refused.
+  CHECK(!ctl.export_scene(*pid, *sid, root / "out.glb", "glb").ok());
 }

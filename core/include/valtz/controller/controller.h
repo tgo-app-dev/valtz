@@ -40,6 +40,7 @@
 #include "valtz/assist/assistant.h"
 #include "valtz/assist/segments.h"
 #include "valtz/assist/shot-plan.h"
+#include "valtz/assist/video-plan.h"
 #include "valtz/base/paths.h"
 #include "valtz/base/result.h"
 #include "valtz/cache/cache-store.h"
@@ -62,8 +63,10 @@
 #include "valtz/media/crop.h"
 #include "valtz/media/keyframes.h"
 #include "valtz/media/markup.h"
+#include "valtz/media/mesh3d.h"
 #include "valtz/media/model-input.h"
 #include "valtz/media/pdf.h"
+#include "valtz/media/splats.h"
 #include "valtz/media/procedural.h"
 #include "valtz/media/sound.h"
 #include "valtz/media/stamp.h"
@@ -177,6 +180,11 @@ struct GenerateImageRequest {
   Json                 tuning = Json::object();
   std::int64_t         seed = -1;    // -1 = random (materialized)
   bool                 preview = true;
+  // A TRANSPARENT BACKGROUND (a model whose catalog `prompting` has a
+  // `transparent` wrapper: Qwen-Image 2.1, its Turbo -- RGBA decoded by
+  // its four-channel VAE): the words put in the wrapper's {prompt}, as
+  // its makers' card asks. Refused by a model with none.
+  bool                 transparent = false;
   // TENSOR PARALLEL (DESIGN §11c): this Mac one RANK of an H3 picture's
   // DiT split with another, as GenerateVideoRequest's. Null: not split.
   Json                 tensor_parallel;
@@ -318,6 +326,14 @@ struct GenerateVideoRequest {
     std::int32_t steps = 0;
   };
   std::vector<PinnedPicture> pins;
+  // A VIDEO TOKEN ATTENTION MAP (assist/attention-map.h; catalog
+  // `video_attention`: FL2VA and Ref2VA; vpipe's
+  // minimax-h3-video-attention/1): which of the clip's generated frames
+  // attend which -- groups of its frames as asked (a clip continued
+  // through its end's after the tail it redoes, which joins the first)
+  // and a map over them. Made in ONE pass as if in chunks continued one
+  // from another. Null: dense.
+  Json video_attention;
   // A CONTROL CLIP the clip FOLLOWS (catalog `controlnet`: FL2VA under
   // alibaba-pai's MiniMax-H3-Fun-Controlnet-Union, vpipe 09df9cab): an
   // edge map, a depth map, a pose skeleton, line segments, a scribble --
@@ -598,6 +614,13 @@ struct ProceduralRequest {
   // served to its page by name, read-only, nothing else (DESIGN §4t):
   // the drawing's inputs, stale when they change.
   std::vector<AssetId>   assets;
+  // A 3-D SCENE, not pictures (media/program-scene.h): the program's
+  // three.js scene taken -- intercepted as it renders -- and made a 3-D
+  // composition of Valtz's own: its objects and motion the scene's, its
+  // meshes one glTF file, its own version (a node each). `seconds` its
+  // motion's length (0: one pose); the size the page's (its camera's
+  // shape).
+  bool                   scene = false;
 };
 
 struct ProceduralStarted {
@@ -672,6 +695,9 @@ public:
   const models::ModelStore& model_store() const noexcept { return *_store; }
   std::string version() const;
   std::string engine_description() const;
+  // Whether this engine runs `op` (engine::kOp*): what a test, or
+  // valtzctl, asks before relying on it.
+  bool engine_supports(std::string_view op) const;
   // A control clip may lie beside a first or last frame, references, a
   // sound or a continuation through a clip's end (the engine's
   // control_beside_conditions); else a clip following one is made from
@@ -681,6 +707,8 @@ public:
   bool several_controls() const;
   // Pictures pinned at frames, a soundtrack held (its pins_pictures).
   bool pins_pictures() const;
+  // A clip's video token attention map (its video_attention).
+  bool video_attention() const;
   // Who wrote a file Valtz hands out: "Valtz 0.1.0 build 141 (Vpipe 0.1
   // 29ef2378*0)" (base/version.h). An export stamps its own; a picture
   // flattened to a file, shared or dragged out, is stamped by stamp_file
@@ -1526,6 +1554,20 @@ public:
   //               {"composition"} at once
   //   "assemble" {"plan", "landing"...} -> {"composition"}
   Result<Json> plan_op(ProjectId, const Json& req);
+  // WRITE PLAN FROM VIDEO (DESIGN §4ab, controller/video-plans.cc): a
+  // multi-shot plan laid on what is read of `clip` -- its shots and their
+  // camera (Detect Shots), what is said and heard (Transcribe, where it
+  // can), what each shot shows (Summarize Video cut at the shots, where a
+  // model watches video) -- each an asset operation of its own, a
+  // reading made before used again. `opts`: "scratch" (the plan, and the
+  // readings made, in the tray: Gen's), "name", "segment_seconds" (15),
+  // "width" / "height" (the clip's shape at a short side of 480),
+  // "transcribe" / "summarize" (true), "language" ("English"). ->
+  // {"run", "shots", "transcript", "summary", "notes", "written"?}; the
+  // plan follows as event "video-plan.made" {"project", "clip", "run",
+  // "plan", "notes", "scratch"} (or "video-plan.failed" {"message"}).
+  Result<Json> plan_from_video(ProjectId, AssetId clip,
+                               const Json& opts = Json::object());
   static bool is_plan(const project::Asset&);
   // A plan told in sum, for its tile: {"segments", "frames", "seconds",
   // "width", "height", "empty" (nothing laid out), "take" (its first
@@ -1796,12 +1838,15 @@ public:
   // ranges and whether this Mac and install can have them -- with
   // `overrides` (Custom's) settled in: models::tuning_options. A request
   // that continues a clip (`continuation`) has the catalog's continuation
-  // presets (TuningContext::continuation).
+  // presets (TuningContext::continuation). `width` x `height`, the clip's:
+  // past the size its model was trained at it is made in two passes by its
+  // refiner, unless `regenerate` is false (one pass asked).
   Result<Json> tuning(const std::string& model_id,
                       std::string_view preference, bool edit,
                       const Json& overrides = Json::object(),
                       bool continuation = false,
-                      bool control = false) const;
+                      bool control = false, int width = 0, int height = 0,
+                      bool regenerate = true) const;
   // What decides the options beyond the catalog, for `m`.
   models::TuningContext tuning_context(const models::ModelEntry& m) const;
   // Each few-step METHOD's parts in `options` (Custom's HyperFlow, Pika
@@ -2005,6 +2050,20 @@ public:
   // {"model", "using", "names", "refine", "enhance", "models": [{"id",
   // "name", "state", "disk_gb", "min_ram_gb", "license"}]}.
   Json micro_settings() const;
+  // PLAN WRITING (Write Plan from Video, DESIGN §4ab; Settings › Agentic
+  // Helper): its parts, each on or off, and what each needs here --
+  // {"features": [{"id": "shots" | "people" | "summary" | "transcript"
+  // | "tempo" | "subtitles" | "text", "on", "switchable" (false: always
+  // on), "ready", "by" (the model that does it), "models": [{"id",
+  // "name", "state", "need": "needs" | "optional" | "names"}]}]}.
+  Json plan_writing() const;
+  // {"people"?, "summary"?, "transcript"?, "tempo"?, "subtitles"?,
+  // "text"?}: bools; "every" (s a frame, 0 Auto) or "every_frames" (a
+  // frame in so many of the clip's: 2, 4, 8 -- each clears the other);
+  // "size"; "language": "en" | "zh" -- the plan's words (subjects,
+  // places, actions, camera, lighting) in English or Simplified Chinese.
+  // Kept in assistant.json "plan_writing".
+  Status set_plan_writing(const Json& changes);
   // Any of {"model", "names", "refine", "enhance"}, kept.
   Status set_micro(const Json& changes);
 
@@ -2288,7 +2347,15 @@ public:
   Status move_project(ProjectId, const std::filesystem::path& package);
   Status set_project_tags(ProjectId, const std::vector<std::string>& tags);
   Status set_project_locked(ProjectId, bool locked);
-  // {"path", "folder", "tags": [...], "locked"} ({} untitled).
+  // AUTO SAVE (the title panel's): "off", "generation" (saved as each
+  // new generation lands), "5m" or "1m" -- kept in its view state, saved
+  // with it. The app saves as it says; valtzctl saves at every command
+  // anyway. Set while it is clean, it is saved again at once, clean.
+  // Refused untitled, or locked.
+  Status set_project_autosave(ProjectId, const std::string& mode);
+  std::string project_autosave(ProjectId) const;
+  // {"path", "folder", "tags": [...], "locked", "autosave"} ({}
+  // untitled).
   Json project_file(ProjectId) const;
   // A copy of its SAVED file at `package` (Duplicate: the lock's alert),
   // a project of its own -- a new id, named after its file, unlocked --
@@ -2320,6 +2387,9 @@ public:
   Result<JobId> import_files(ProjectId,
                              std::vector<std::filesystem::path> files,
                              project::ImportOptions = {});
+  // A file the import reads through the engine's remux (a Matroska, a
+  // WebM, an AVI): valtzctl starts its engine for one.
+  static bool needs_remux(const std::filesystem::path&);
 
   // Check every linked original in the background: follow relocations,
   // turn edited originals into new versions, report missing ones. Runs
@@ -2487,6 +2557,51 @@ public:
   // the original's, numbered; capture_prompt would find the original by
   // its words.
   Result<AssetId> duplicate_prompt(ProjectId, AssetId);
+
+  // 3-D COMPOSITIONS (DESIGN §6c): a scene of objects -- meshes and
+  // Gaussians (assets), primitives, cameras, lights, groups -- in a tree,
+  // each keyed over a timeline. New: Blender's start (a cube, a light, a
+  // camera, the camera the view's) unless `empty`.
+  Result<AssetId> new_scene(ProjectId, std::string name = {},
+                            bool empty = false, std::string folder = {});
+  // An edit of the scene, one command each (kind "scene.<op>"):
+  //   {"op": "add", "kind": "primitive" (+ "shape") | "camera" | "light"
+  //    (+ "type") | "group" | "asset" (+ "asset": a mesh or Gaussians
+  //    asset's id), "name"?, "parent"?, "transform"?, "frame"?}
+  //    -> {"id"};
+  //   {"op": "remove", "ids": [...]} (their children with them);
+  //   {"op": "set", "id", "name"?, "visible"?, "parent"?, "primitive"?,
+  //    "camera"?, "light"?, "material"? ({base_color, metallic,
+  //    roughness, emissive}: the object's own)};
+  //   {"op": "place", "id", "transform": {t?, r?, s?} -- the parts given
+  //    -- "frame"?, "key"?}: where it is at `frame` -- a KEY there if it
+  //    is keyed already (two keys or more) or `key` is true, else its one
+  //    place;
+  //   {"op": "key" | "unkey", "id", "frame"};
+  //   {"op": "duplicate", "ids"} -> {"ids"};
+  //   {"op": "camera", "id"} (the view's camera, "" none);
+  //   {"op": "length", "frames"}; {"op": "background", "color": [r,g,b]}.
+  Result<Json> scene_op(ProjectId, AssetId, const Json& op);
+  // What the viewport draws (no command): the scene, each object's keys
+  // and what it is -- a mesh's and a cloud's decoded copy in the managed
+  // cache (mesh3d.h, splats.h; made if need be), a primitive's made --
+  // {"rate", "frames", "animated", "background", "camera",
+  //  "objects": [{"id", "name", "parent", "kind", "visible", "keys",
+  //   "bounds", "mesh": {"path", "triangles", "parts"},
+  //   "splats": {"path", "count", "moving"?, "duration"?}, "camera",
+  //   "light", "material",
+  //   "source", "source_name", "missing"?}]}.
+  Result<Json> scene_plan(ProjectId, AssetId);
+  // A 3-D composition, a mesh or a Gaussians asset written to `out`:
+  // "glb" (meshes, primitives, cameras, lights, animation) or "ply"
+  // (its Gaussians, placed). {"nodes", "meshes", ..., "left_out", ...}.
+  // A MOVING cloud is baked to fixed frames (splats.h): a PLY a frame,
+  // `<out stem>-0001.ply` ..., over the scene's frames -- or, `frame` >= 0,
+  // that frame alone, at `out`.
+  Result<Json> export_scene(ProjectId, AssetId,
+                            const std::filesystem::path& out,
+                            const std::string& format,
+                            std::int64_t frame = -1);
   // The assistant's SUGGESTION APPLIED: the words it replaces are KEPT,
   // so they can be changed and enhanced again. `before` is captured as
   // capture_prompt captures the box (`from`: the prompt the box came
@@ -2815,6 +2930,12 @@ private:
   // A build's models on this Mac's disk: `ref` and the helpers' paths
   // (a listener's, merged into its params) -- for a job of its own or
   // one a fleet member sent.
+  // A model-free op's helper models (Detect Shots' people): "detector"
+  // -> detector_path, "reid" -> reid_dir.
+  Status resolve_people_(const Json& params, Json& helpers) const;
+  // The re-identifier Detect Shots looks for people with: PersonViT's
+  // ViT-B, else its ViT-S, with its detector here; else none.
+  const models::ModelEntry* people_model_() const;
   Status resolve_build_(const std::string& model, const Json& params,
                         engine::ModelRef& ref, Json& helpers) const;
   // A chat as this Mac's assistant runs it -- or `model`, another of
@@ -3223,6 +3344,10 @@ private:
   Result<AssetOpResult> track_beats_(const AssetOpRequest&,
                                      project::Project&,
                                      const project::Asset& src);
+  // A clip's shots (DESIGN §4ab), attached to it as bookmarks.
+  Result<AssetOpResult> detect_shots_(const AssetOpRequest&,
+                                      project::Project&,
+                                      const project::Asset& src);
   // The beats attached to `a` as found (its beats asset's head's
   // outputs), else none.
   static std::optional<media::Beats> beats_of_(const project::Project&,
@@ -3263,6 +3388,15 @@ private:
   // Those "with" names, in its order, whether here or not.
   std::vector<const models::ModelEntry*>
   refiners_of_(const models::ModelEntry&) const;
+  // What `two_pass_by` calls a refiner: "regenerate", "regenerate-ic".
+  static std::string refiner_by_(const models::ModelEntry& refiner);
+  // `ctx` told the clip's size -- whether it is past the model's trained
+  // one, and may be refined by itself -- and given the refiner `overrides`
+  // name, where that one runs here. Returns the refiner it then has.
+  const models::ModelEntry* refine_with_(const models::ModelEntry& m,
+                                         models::TuningContext& ctx,
+                                         const Json& overrides, int width,
+                                         int height, bool itself) const;
   // A refiner runs here: ready, on an engine with the latent upscaler --
   // and, one IN CONTEXT (its `in_context`), the reference refine too.
   bool refiner_runs_(const models::ModelEntry& refiner) const;
@@ -3437,6 +3571,97 @@ private:
   std::vector<AssetId> plan_media_(const project::Project&, AssetId) const;
   void file_plan_(project::Project&, AssetId);
   void plan_job_finished_(JobId, JobState);
+  // A plan from a clip (video-plans.cc): a reading's task ended; the run
+  // goes on -- the summary once the shots are known, the plan once all
+  // are in (true: written now).
+  struct VideoPlanRun {
+    std::string             id;
+    ProjectId               project;
+    AssetId                 clip;
+    std::string             clip_name;
+    std::string             name;
+    bool                    scratch = false;
+    bool                    summarize = true;
+    bool                    summary_asked = false;
+    double                  segment_seconds = 15;
+    int                     width = 0;
+    int                     height = 0;
+    std::string             language = "English";
+    // The plan's own words' language (Controller::_plan_language).
+    std::string             plan_language = "en";
+    // Each shot's lighting as the helper wrote it in that language (with
+    // the actions; empty: the summary's words).
+    std::vector<std::string> lighting;
+    std::optional<AssetId>  shots, transcript, summary;
+    std::optional<JobId>    shots_job, transcript_job, summary_job;
+    // The music's tempo (Detect Beats), a reading of its own.
+    std::optional<AssetId>  beats;
+    std::optional<JobId>    beats_job;
+    // The voice taken out of the music first (`separate`), its vocals the
+    // transcription's voice once they are made.
+    bool                    separate = false;
+    bool                    transcribe_asked = false;
+    std::optional<AssetId>  vocals;
+    std::optional<JobId>    separate_job;
+    // The plan written so far (drafts as the parts land), the command its
+    // first write was, and what the last draft was laid from.
+    std::optional<AssetId>  plan;
+    std::uint64_t           plan_seq = 0;
+    std::string             drafted;
+    // Each subject's picture, imported once.
+    std::vector<std::string> subject_pictures;
+    // Its PEOPLE once the shots are in: each one's picture cut from the
+    // clip into `dir`, named by a model that sees (`naming` asked, not
+    // yet answered); the shots' actions rewritten naming them.
+    bool                    people_asked = false;
+    bool                    rewrite_asked = false;
+    bool                    rewriting = false;
+    bool                    read_text = true;   // the words on screen
+    bool                    read_subtitles = true;
+    bool                    people = true;
+    int                     naming = 0;
+    std::filesystem::path   dir;
+    std::vector<assist::VideoSubject> subjects;
+    std::vector<std::filesystem::path> crops;   // by subject
+    // Each subject's other views cut (a profile, the full body), and
+    // imported once.
+    std::vector<std::vector<std::filesystem::path>> more_crops;
+    std::vector<std::vector<std::string>> more_pictures;
+    // The SAME people across shots, asked of a model that sees before the
+    // subjects are chosen (assist::same_people_reply): one id for another.
+    bool                    merge_asked = false;
+    bool                    merging = false;
+    std::map<std::int64_t, std::int64_t> same;
+    // Where it is set: the helper's environments (with the actions);
+    // none, the shots' settings grouped. Each one's frame imported once.
+    std::vector<assist::VideoEnvironment> environments;
+    std::map<std::string, std::string> environment_pictures;
+    std::vector<std::string> actions;
+    std::vector<std::string> notes;
+    std::string             failed;
+  };
+  // Goes on with a run off the thread that answered (a reply's, a job's).
+  void video_plan_later_(const std::string& run);
+  // Its people from the shots: subjects, their pictures cut, named.
+  void video_plan_people_(VideoPlanRun&, const Json& shots,
+                          project::Project&);
+  // Before them: which people the re-identifier told apart are one, asked
+  // of the model that sees (`merging` until it answers).
+  void video_plan_merge_(VideoPlanRun&, const Json& shots,
+                         project::Project&);
+  void video_plan_job_finished_(JobId, JobState);
+  bool video_plan_next_(const std::string& run);
+  // What a run still reads ({"shots": true, ...}), for the planner's
+  // note.
+  static Json video_plan_waiting_(const VideoPlanRun&);
+  // A draft left by a run that failed taken away.
+  void video_plan_drop_draft_(VideoPlanRun&);
+  // The plan laid from what the run has: a DRAFT as each part lands (the
+  // planner opened on it, filling in), the FINAL once all have -- the
+  // words on screen read then. One plan, rewritten in place; its writes
+  // one undo step where nothing came between them.
+  Result<AssetId> video_plan_write_(VideoPlanRun&, const Json& shots,
+                                    bool final);
   void plan_enhance_done_(JobId, const std::string& words);
   void enhance_node_failed_(JobId);
   // The prompt bound with `refs` (generate-nodes.cc).
@@ -3553,6 +3778,17 @@ private:
                                      const project::Asset& comp);
   // A GUIDE extracted (DESIGN §4e Guides): the picture's or clip's depth,
   // its people's poses -- what a ControlNet follows -- beside it.
+  // TO 3D (DESIGN §6c): a picture's object a mesh or a cloud of
+  // Gaussians -- cleaned up first by an image edit where asked.
+  Result<AssetOpResult> to_3d_(const AssetOpRequest&,
+                               const AssetOperation&, project::Project&,
+                               const project::Asset&);
+  // A 2-D CLAY MODEL (DESIGN §4e Guides): options "subject" people |
+  // scene | both (people: a normal model here, else scene), "light",
+  // "short_side", "depth_model" (a depth model by catalog id: its
+  // auto's).
+  Result<AssetOpResult> clay_(const AssetOpRequest&, const AssetOperation&,
+                              project::Project&, const project::Asset&);
   Result<AssetOpResult> guide_(const AssetOpRequest&,
                                const AssetOperation&, project::Project&,
                                const project::Asset& src);
@@ -3692,6 +3928,15 @@ private:
     bool helper = false;
   };
   Captioner captioner_() const;
+  // A Matroska or an AVI imported (DESIGN §5): AVFoundation reads
+  // neither, so its streams are copied first into a QuickTime file
+  // (engine::kOpRemuxMedia), waited for -- the file it made, in a folder
+  // of its own; its bytes read told as `told`'s first half.
+  Result<std::filesystem::path> remux_for_import_(
+      const std::filesystem::path& src, const ByteProgress& told);
+  // Who sees a plan-from-video run's pictures: the model that told its
+  // shots, else whoever captions pictures here.
+  Captioner video_plan_seer_(const VideoPlanRun&, project::Project&);
   // A model shown pictures sees them: one that captions or watches clips
   // (catalog capabilities), or a GGUF whose eyes are here.
   bool sees_(const models::ModelEntry& m) const;
@@ -3723,6 +3968,10 @@ private:
     media::ProgramRun run;
     AssetId           program;
     AssetId           asset;
+    // A scene's: what it holds and what was left out ({"objects",
+    // "primitives", "meshes", "triangles", "cameras", "lights",
+    // "left_out", "frames", "notes"}); null a picture's or a clip's.
+    Json              scene;
   };
   Result<ProceduralJob> procedural_define_(const ProceduralRequest&);
   Result<ProceduralJob> procedural_job_(
@@ -3733,6 +3982,14 @@ private:
       project::Project&, const project::Recipe&);
   Result<ProceduralOutcome> procedural_run_(
       const ProceduralJob&, std::vector<media::ProgramLog>* log = nullptr);
+  // A program drawn as a SCENE: its capture made the scene's IR and mesh
+  // file, committed as the drawing's version, the drawing a 3-D
+  // composition. `failed` cleans up as procedural_run_'s does.
+  Result<ProceduralOutcome> procedural_scene_(
+      const ProceduralJob&, const media::ProgramRender&,
+      const media::ProgramRun&, const std::vector<media::ProgramLog>&,
+      const std::function<Error(const Error&)>& failed,
+      const std::function<void()>& forget);
   std::string result_name_(project::AssetKind, std::string words) const;
   // A request's result named after its PROMPT (DESIGN §9c): a prompt
   // summed up before, by that summary now; one new and named by its
@@ -3952,6 +4209,23 @@ private:
   // A CoreML package a helper model unpacked into (catalog `package`).
   Result<std::filesystem::path> coreml_package_(
       const models::ModelEntry&, const models::InstallInfo&) const;
+  // A mesh's or a cloud's asset read (scenes.cc).
+  Result<media::MeshData> scene_mesh_(project::Project&, AssetId,
+                                      int node = -1);
+  Result<media::Splats> scene_splats_(project::Project&, AssetId);
+  // A mesh's or a cloud's decoded copy in the cache; `node` 0 or more:
+  // that node of a mesh file alone (SceneObject::source_node).
+  Result<std::filesystem::path> scene_cache_(project::Project&,
+                                             const project::Asset&,
+                                             const char* variant,
+                                             int node = -1);
+  // ...its version given: a scene of many objects naming one file reads
+  // its record once (a program's scene's record holds the whole scene).
+  Result<std::filesystem::path> scene_cache_(project::Project&,
+                                             const project::Asset&,
+                                             const project::AssetVersion&,
+                                             const char* variant,
+                                             int node);
   Result<AssetId> new_composition_(ProjectId, project::Project&,
                                    project::AssetClass,
                                    media::PixelSize size, Rational rate,
@@ -4081,6 +4355,14 @@ private:
   };
   std::map<JobId, std::vector<PlanHeld>> _plan_held;
   std::mutex                         _plan_mu;
+  std::map<std::string, VideoPlanRun> _video_plans;
+  std::mutex                         _video_plan_mu;
+  // A run's steps one at a time: each works on a copy of the run and
+  // stores it back, so a second step at once did the slow ones again (the
+  // people cut and named four times over) and a reply landing between the
+  // copy and the store was lost. Held by the step and by every reply that
+  // changes a run (recursive: a step may hear a reply on its own thread).
+  std::recursive_mutex               _video_plan_step_mu;
   mutable std::mutex                 _enhance_nodes_mu;
   // Tasks whose request was undone: cancelled, their results dropped.
   std::set<JobId>                    _withdrawn;
@@ -4108,6 +4390,27 @@ private:
   bool                               _micro_names = true;
   bool                               _micro_refine = true;
   bool                               _micro_enhance = false;
+  // Plan writing's parts (plan_writing), each on unless turned off.
+  bool                               _plan_people = true;
+  bool                               _plan_summary = true;
+  bool                               _plan_transcript = true;
+  bool                               _plan_tempo = true;
+  bool                               _plan_subtitles = true;
+  bool                               _plan_text = true;
+  // The voice taken out of the music before the transcription hears it.
+  bool                               _plan_separate = true;
+  // How often the shots are watched (s a frame; 0: Auto -- two frames of
+  // the shortest shot, at most four a second), and how large (""; the
+  // Video Summary's).
+  double                             _plan_every = 0;
+  // Or every so many of the clip's own FRAMES (2, 4, 8; 0: by seconds):
+  // its frames themselves, none resampled in time.
+  int                                _plan_every_frames = 0;
+  std::string                        _plan_size;
+  // The language the plan is written in: "en" (the default) or "zh"
+  // (Simplified Chinese) -- its subjects' and places' words, actions,
+  // camera and lighting; its dialogue and words on screen as said.
+  std::string                        _plan_language = "en";
   // A prompt the micro agent is naming (name_from_prompt_): its project,
   // the name it had, and each asset made from it since with the name
   // it had -- renamed when the name lands, unless renamed meanwhile.

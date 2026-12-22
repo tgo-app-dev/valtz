@@ -394,6 +394,14 @@ Core::choose_assistant(const std::string& request_json)
         return st.ok() ? ok() : err(st.error());
       }
     }
+    // {"plan_writing": {"people"?, "summary"?, ...}}: Write Plan from
+    // Video's parts (Controller::set_plan_writing).
+    if (j->contains("plan_writing")) {
+      auto st = _impl->ctl->set_plan_writing((*j)["plan_writing"]);
+      if (!st.ok() || j->size() == 1) {
+        return st.ok() ? ok() : err(st.error());
+      }
+    }
     // {"model"}: the helper chosen; {"keep_loaded"}: how long it stays;
     // {"drafter", "drafter_bits"}: what it drafts with; {"video_every"}:
     // a video summary's seconds a frame (0 Auto); {"video_size"}: its
@@ -516,6 +524,7 @@ Core::render_procedural(const std::string& request_json)
     req.width = jget(*j, "width", 1024);
     req.height = jget(*j, "height", 1024);
     req.seconds = jget(*j, "seconds", 0.0);
+    req.scene = jget(*j, "scene", false);
     req.fps = jget(*j, "fps", 0.0);
     if (j->contains("seed") && (*j)["seed"].is_number()) {
       req.seed = jget<std::uint64_t>(*j, "seed", 0);
@@ -1185,9 +1194,11 @@ Core::project_file(const std::string& project_id,
       st = c.set_project_locked(*id, jget(*j, "locked", true));
     } else if (op == "duplicate") {
       st = c.duplicate_project(*id, jget<std::string>(*j, "path", ""));
+    } else if (op == "autosave") {
+      st = c.set_project_autosave(*id, jget<std::string>(*j, "mode", "off"));
     } else if (op != "info") {
       return err(Code::InvalidArgument,
-                 "op is move, tags, lock, duplicate or info");
+                 "op is move, tags, lock, autosave, duplicate or info");
     }
     if (!st.ok()) {
       return err(st.error());
@@ -1574,10 +1585,45 @@ Core::asset_op(const std::string& request_json)
       auto r = c.tune_op(*pid, *j);
       return r.ok() ? ok(std::move(*r)) : err(r.error());
     }
+    // 3-D COMPOSITIONS (DESIGN §6c): "scene-new" {"name"?, "empty"?},
+    // "scene" {"asset", "edit": an op of Controller::scene_op},
+    // "scene-plan" {"asset"} -- what the viewport draws -- and
+    // "scene-export" {"asset", "path", "format": glb | ply}.
+    if (op == "scene-new") {
+      auto r = c.new_scene(*pid, jget<std::string>(*j, "name", ""),
+                           jget(*j, "empty", false),
+                           jget<std::string>(*j, "folder", ""));
+      return r.ok() ? ok({{"asset", r->str()}}) : err(r.error());
+    }
+    if (op == "scene" || op == "scene-plan" || op == "scene-export") {
+      auto a = asset("asset");
+      if (!a.ok()) {
+        return err(a.error());
+      }
+      Result<Json> r = op == "scene"
+          ? c.scene_op(*pid, *a, jget(*j, "edit", Json::object()))
+          : op == "scene-plan"
+          ? c.scene_plan(*pid, *a)
+          : c.export_scene(*pid, *a, jget<std::string>(*j, "path", ""),
+                           jget<std::string>(*j, "format", "glb"),
+                           jget<std::int64_t>(*j, "frame", -1));
+      return r.ok() ? ok(std::move(*r)) : err(r.error());
+    }
     // THE MULTI-SHOT PLANNER (DESIGN §4aa) -- {"action", "plan",
     // "segment", "ops", ...}: Controller::plan_op.
     if (op == "plan") {
       auto r = c.plan_op(*pid, *j);
+      return r.ok() ? ok(std::move(*r)) : err(r.error());
+    }
+    // WRITE PLAN FROM VIDEO (DESIGN §4ab) -- {"asset": the clip,
+    // "scratch"?, "name"?, "segment_seconds"?, ...}:
+    // Controller::plan_from_video; the plan follows as "video-plan.made".
+    if (op == "plan-from-video") {
+      auto a = asset("asset");
+      if (!a.ok()) {
+        return err(a.error());
+      }
+      auto r = c.plan_from_video(*pid, *a, *j);
       return r.ok() ? ok(std::move(*r)) : err(r.error());
     }
     // File › Insert Valtz Mark -- {"onto"?, "offset"?} -> {"asset": the
@@ -1961,6 +2007,7 @@ Core::generate_image(const std::string& request_json)
     req.seed = jget<std::int64_t>(*j, "seed", -1);
     req.preview = jget(*j, "preview", true);
     req.mode = jget<std::string>(*j, "mode", "auto");
+    req.transparent = jget(*j, "transparent", false);
     if (auto b = AssetId::parse(jget<std::string>(*j, "base", ""))) {
       req.base = *b;
     }
@@ -2754,7 +2801,9 @@ Core::tuning(const std::string& request_json) const
         jget<std::string>(*j, "model", ""),
         jget<std::string>(*j, "preference", "balanced"),
         jget(*j, "edit", false), jget(*j, "tuning", Json::object()),
-        jget(*j, "continues", false), jget(*j, "controls", false));
+        jget(*j, "continues", false), jget(*j, "controls", false),
+        jget(*j, "width", 0), jget(*j, "height", 0),
+        jget(*j, "regenerate", true));
     return r.ok() ? ok(*r) : err(r.error());
   });
 }

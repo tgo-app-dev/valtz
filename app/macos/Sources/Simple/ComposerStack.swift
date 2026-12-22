@@ -2768,28 +2768,30 @@ private struct DrawerSettings: View {
         }
         // Custom follows the model Start runs: its family's options.
         .onChange(of: model.runningModel) { _, _ in model.refreshTuning() }
+        .onChange(of: model.tuningPast) { _, _ in model.refreshTuning() }
     }
 
-    /// The Multi-shot Planner's rows (DESIGN §4aa): the plan's shape and
-    /// size, its length as its actions and segments make it (read only),
-    /// its frame rate -- the segments' models are those that make it --
-    /// and Edit, into the plan's page.
+    /// The Multi-shot Planner's rows (DESIGN §4aa): the plan READ --
+    /// "1376 × 768 @ 24 fps, 0:05.17" -- and Edit, into the plan's page,
+    /// where its size and rate are set (2026-12-18: the card's own Aspect
+    /// ratio, Size and Frame rate rows read as the card's, not the plan's).
     @ViewBuilder
     private var plannerRows: some View {
         let pl = model.planner
-        planSizeRows()
+        let dim = model.dimensions
+        let w = pl.doc?.width ?? dim.width
+        let h = pl.doc?.height ?? dim.height
         GridRow {
-            label("Length", row: SettingsRow.length)
-            Text(verbatim: pl.doc.map {
-                "\(pl.timecode($0.length)) · \($0.length) "
-                    + String(localized: "frames")
-            } ?? String(localized: "Set by the plan"))
+            label("Plan", row: SettingsRow.size)
+            Text(verbatim: "\(w) × \(h) @ \(pl.rateLabel) "
+                 + String(localized: "fps") + ", "
+                 + (pl.doc.map { pl.timecode($0.length) }
+                    ?? String(localized: "length set by the plan")))
                 .font(.callout.monospacedDigit())
                 .foregroundStyle(.secondary)
-                .help("The plan's length: its actions and segments set it")
+                .help("The plan's size, frame rate and length: set them in the plan (Edit)")
                 .gridCellColumns(2)
         }
-        planRateRow
         GridRow {
             HStack {
                 Spacer()
@@ -2961,6 +2963,21 @@ private struct DrawerSettings: View {
                              selection: clipChoice)
                 }
                 ClipLengthField(model: model)
+            }
+            .transition(.opacity)
+        }
+        // A picture on a transparent background (Qwen-Image 2.1's RGBA):
+        // an object alone, ready for To 3D (DESIGN §6c).
+        if model.offersTransparent {
+            GridRow {
+                label("Background", row: SettingsRow.background)
+                selector("Background",
+                         [(false, String(localized: "Opaque")),
+                          (true, String(localized: "Transparent"))],
+                         tips: [String(localized: "A picture as any other"),
+                                String(localized: "The subject alone, its background clear -- a PNG with transparency, an object ready for To 3D")],
+                         selection: optional($model.transparentBackground))
+                    .gridCellColumns(2)
             }
             .transition(.opacity)
         }

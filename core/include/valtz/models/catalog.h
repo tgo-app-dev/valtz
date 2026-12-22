@@ -51,6 +51,9 @@ enum class Capability : std::uint8_t {
   InterpolateVideo,  // a clip's frames between frames made (RIFE, §4u)
   EstimateDepth,   // a picture's or clip's depth (Depth Pro 2): a guide
   EstimatePose,    // its people's poses (Sapiens, RTMW): a guide
+  EstimateNormals, // its people's surface normals (Sapiens 2): clay
+  MakeMesh,        // a picture's object as a textured mesh (TRELLIS.2)
+  MakeGaussians,   // ... as a cloud of 3-D Gaussians (TripoSplat)
 };
 
 inline constexpr Capability kAllCapabilities[] = {
@@ -67,6 +70,8 @@ inline constexpr Capability kAllCapabilities[] = {
   Capability::MicroAgent,    Capability::MakeRefMod,
   Capability::InterpolateVideo,
   Capability::EstimateDepth, Capability::EstimatePose,
+  Capability::EstimateNormals,
+  Capability::MakeMesh,      Capability::MakeGaussians,
 };
 
 const char* to_str(Capability);

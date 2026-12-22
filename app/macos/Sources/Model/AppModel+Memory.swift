@@ -44,6 +44,7 @@ struct GenerationMemory: Codable, Equatable, Sendable {
     var proceduralWidth: Int?
     var proceduralHeight: Int?
     var proceduralSeconds: Double?
+    var proceduralScene: Bool?
     var backend: String?
 }
 
@@ -72,14 +73,45 @@ extension AppModel {
     /// The card's settings now kept in slot `n` of its target.
     func storeGenerationMemory(_ n: Int) {
         let t = activeModality
-        guard t != .agent else { return }
+        // A plan is not a card's settings: nothing kept (M is greyed).
+        guard t != .agent, !isPlanner else { return }
         keepGenerationMemory(captureGenerationMemory(), t, n)
     }
 
     /// Slot `n` of the card's target put back; before it is set, nothing.
+    /// On the Multi-shot Planner a slot is a MODEL's settings: asked
+    /// first, then the planner left for them (the plan kept, in Assets).
     func recallGenerationMemory(_ n: Int) {
         guard let m = generationMemorySlot(activeModality, n) else { return }
+        if isPlanner {
+            guard confirmLeavingPlan(n) else { return }
+            withAnimation(Self.motion) {
+                plannerOn = false
+                syncPlannerSide()
+            }
+        }
         applyGenerationMemory(m)
+    }
+
+    /// Leave the plan for memory `n`'s settings? A scripted run takes
+    /// VALTZ_SNAPSHOT_LEAVE_PLAN's answer -- "leave" (the default) or
+    /// "cancel".
+    private func confirmLeavingPlan(_ n: Int) -> Bool {
+        let title = String(localized: "Leave the Multi-shot Planner for memory \(n)?")
+        let info = String(localized: "Memory \(n) holds a model's settings: the card leaves the plan for them. The plan is kept in Assets -- open it again, or choose Multi-shot Planner in the model field.")
+        let env = ProcessInfo.processInfo.environment
+        if env["VALTZ_SNAPSHOT"] != nil {
+            let answer = env["VALTZ_SNAPSHOT_LEAVE_PLAN"] ?? "leave"
+            FileHandle.standardError.write(Data(
+                "snapshot: leave-plan memory=\(n) answer=\(answer)\n".utf8))
+            return answer != "cancel"
+        }
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = info
+        alert.addButton(withTitle: String(localized: "Leave the Plan"))
+        alert.addButton(withTitle: String(localized: "Cancel"))
+        return alert.runModal() == .alertFirstButtonReturn
     }
 
     func keepGenerationMemory(_ m: GenerationMemory, _ t: Modality,
@@ -114,6 +146,7 @@ extension AppModel {
             m.proceduralWidth = proceduralWidth
             m.proceduralHeight = proceduralHeight
             m.proceduralSeconds = proceduralSeconds
+            m.proceduralScene = proceduralScene
             m.backend = agentSettings?.backend
             return m
         }
@@ -169,6 +202,7 @@ extension AppModel {
                 setProceduralSize(w, h)
             }
             if let s = m.proceduralSeconds { proceduralSeconds = s }
+            if let s = m.proceduralScene { proceduralScene = s }
             if let b = m.backend, b != agentSettings?.backend {
                 setAgentSettings(["backend": b])
             }

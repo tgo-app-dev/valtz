@@ -50,8 +50,8 @@ TEST(workspace, records_keep_what_they_do_not_know)
 {
   const Json in = {
       {"id", AssetId::make()},
-      {"name", "mesh"},
-      {"kind", "mesh"},
+      {"name", "voxels"},
+      {"kind", "voxels"},
       {"origin", "source"},
       {"future", {{"a", 1}}},
       {"x", {{"com.example.3d", {{"vertices", 12}}}}},
@@ -66,7 +66,7 @@ TEST(workspace, records_keep_what_they_do_not_know)
   const Asset a = in.get<Asset>();
   CHECK(a.kind == AssetKind::Other);
   const Json out = Json(a);
-  CHECK(jget<std::string>(out, "kind", "") == "mesh");
+  CHECK(jget<std::string>(out, "kind", "") == "voxels");
   CHECK(out.contains("future") && out["future"]["a"] == 1);
   CHECK(out["x"]["com.example.3d"]["vertices"] == 12);
   CHECK(out["layers"][0]["x"]["com.example.3d"] == true);

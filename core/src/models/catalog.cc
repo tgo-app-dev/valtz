@@ -22,7 +22,7 @@ struct CapName {
   const char* label;
 };
 
-constexpr std::array<CapName, 24> kCapNames = {{
+constexpr std::array<CapName, 27> kCapNames = {{
   {Capability::TextToImage, "text-to-image", "Text to image"},
   {Capability::ImageEdit, "image-edit", "Image edit"},
   {Capability::TextToVideo, "text-to-video", "Text to video"},
@@ -49,6 +49,10 @@ constexpr std::array<CapName, 24> kCapNames = {{
    "Frame interpolation"},
   {Capability::EstimateDepth, "depth-estimate", "Depth estimation"},
   {Capability::EstimatePose, "pose-estimate", "Pose estimation"},
+  {Capability::EstimateNormals, "normal-estimate", "Surface normals"},
+  {Capability::MakeMesh, "image-to-mesh", "Picture to mesh"},
+  {Capability::MakeGaussians, "image-to-gaussians",
+   "Picture to 3-D Gaussians"},
 }};
 
 }
@@ -718,6 +722,9 @@ feature_capabilities(std::string_view f)
   if (f == "frame-interpolation") { return {C::InterpolateVideo}; }
   if (f == "depth-estimate") { return {C::EstimateDepth}; }
   if (f == "pose-estimate") { return {C::EstimatePose}; }
+  if (f == "normal-estimate") { return {C::EstimateNormals}; }
+  if (f == "image-to-mesh") { return {C::MakeMesh}; }
+  if (f == "image-to-gaussians") { return {C::MakeGaussians}; }
   return {};
 }
 
@@ -961,6 +968,12 @@ to_json(Json& j, const ModelEntry& e)
             .is_object()) {
       j["cleans_guide"] = true;
     }
+  }
+  // Its pictures may be made on a TRANSPARENT background (catalog
+  // prompting.transparent, Qwen-Image 2.1's own wrapper words): the
+  // generation card's Background row.
+  if (!jget<std::string>(e.prompting, "transparent", "").empty()) {
+    j["transparent"] = true;
   }
   // It KEEPS its clip's latents when asked (DESIGN §4e): the generation
   // card's Latents row, a continuation from them.

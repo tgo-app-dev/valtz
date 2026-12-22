@@ -661,6 +661,8 @@ private:
   // song split into its voice and the rest.
   Result<Json> t_transcribe(Session&, Step&, const Json&,
                             std::vector<std::filesystem::path>&);
+  Result<Json> t_make_3d(Session&, Step&, const Json&,
+                        std::vector<std::filesystem::path>&);
   Result<Json> t_extract_guide(Session&, Step&, const Json&,
                                std::vector<std::filesystem::path>&);
   Result<Json> t_separate_sound(Session&, Step&, const Json&,

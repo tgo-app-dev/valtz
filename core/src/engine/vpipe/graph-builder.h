@@ -381,6 +381,31 @@ struct BuiltGraph {
   std::string           residual_sink;
   // A sound's beats (DESIGN §4v): objects of them, {"beats", "tempo"}.
   std::string           beats_sink;
+  // A MOVING cloud (NoPo4D, DESIGN §6c): its whole record, as a list
+  // beat, kept by the engine as Valtz's moving cloud at `output`.
+  std::string           gaussians_sink;
+  double                moving_duration = 0;  // its time 0..1, s
+  // A scene's cameras (Depth Anything 3's, vpipe.cameras/1): the cloud
+  // written at `output` gets the first one's, the viewport opening
+  // through it.
+  std::string           cameras_sink;
+  double                far_keep = 1;   // the nearest share kept
+  // A PHOTO'S CLOUD (media/photo-cloud.h): depth-estimate's depth,
+  // confidence and cameras a view each, and the views' pixels -- the
+  // engine places them and writes the cloud at `output`.
+  struct Photo {
+    std::string depth_sink, confidence_sink, pixels_sink;
+    std::string sky_sink;   // a single-picture model's sky (port 5)
+    double      far_keep = 0.85;
+    double      drop_confidence = 0.4;  // the least confident share
+    // The photo's own lens (EXIF), its focal length in the view's
+    // pixels: its depths placed through it. 0: the model's camera.
+    double      f_px = 0;
+    int         view_width = 0, view_height = 0;
+  };
+  std::optional<Photo>  photo;
+  // A clip's shots (DESIGN §4ab): a beat a shot, and its progress.
+  std::string           shots_sink;
   // A LoRA trained (DESIGN §8c): a beat a step, a beat a checkpoint; and
   // the stage that takes its commands while it runs.
   std::string           metrics_sink;
@@ -456,9 +481,22 @@ Result<BuiltGraph> build_interpolate_video(const JobSpec& job);
 // people's poses -- YOLOX's boxes (yolo-detection, `detector_path`),
 // byte-track's ids on a clip, Sapiens or RTMW (`family`) -- drawn by
 // skeleton-to-video as DWPose draws them, on black or over the picture;
-// or its EDGES, no model: vpipe's edge-detect, Canny as cv2.Canny.
+// or its EDGES, no model: vpipe's edge-detect, Canny as cv2.Canny; or
+// (extract-clay) a 2-D CLAY MODEL by the plugin's valtz-clay: people's
+// normals by the job's model (normal-estimate), the rest's by a depth
+// model's (`depth_dir`; `subject` "scene": the job's model) --
+// `subject` people | scene | both, `light`.
 // A picture's a PNG; a clip's in the project's intermediate, no sound.
 Result<BuiltGraph> build_guide(const JobSpec& job);
+
+// TO 3D (DESIGN §6c): the picture CUT OUT (param "picture", an RGBA PNG
+// the engine made -- media::cut_out_subject) read by vpipe's load-image,
+// alpha kept, into generate-mesh -> save-mesh (a .glb: TRELLIS.2, its
+// companions' folders "ss_decoder_dir", "image_encoder_dir") or
+// triposplat-model-config + generate-gaussians -> save-gaussians (a 3DGS
+// .ply in OpenCV's frame, as viewers and media/splats.h read it). Files
+// in, a file out: nothing through Valtz.
+Result<BuiltGraph> build_to_3d(const JobSpec& job);
 
 // A continuation's GUIDE CLEANED (DESIGN §4e, guide-clean.h): its two
 // graphs, ops of the engine's own run inside the continuation's job.
@@ -621,6 +659,14 @@ Result<BuiltGraph> build_speech(const JobSpec&,
 // into the output: vpipe's prepare-*-4bit recipes.
 Result<BuiltGraph> build_quantize_model(const JobSpec&);
 Result<BuiltGraph> build_chat(const JobSpec&);
+// Why a chat's reply ended, where vpipe's record says none: text-chat
+// writes `finish` for a CONVERSATION alone (the agent's turns), and a
+// plain prompt's -- Enhance's -- came back without it, so a reply cut at
+// its budget read as one that "could not be read", never asked again
+// without thinking. "length" where it decoded its whole budget (the
+// answer's and the reasoning's room: within a token of it), else "stop".
+// `turn` as vpipe's result record has it; one with a `finish` keeps it.
+std::string chat_finish(const JobSpec&, const Json& turn);
 // REPRODUCIBILITY (Settings › General › Reproducibility, DESIGN §10a): a
 // job whose tuning says `autotune` false has every stage of `graph` that
 // builds a model with kernel tuners told so -- vpipe's `autotune` key
@@ -643,9 +689,13 @@ void lay_parts_apart(const JobSpec& job, Json& graph);
 Result<BuiltGraph> build_agent_turn(const JobSpec&);
 // A sound TRANSCRIBED (DESIGN §4h) from `wav` -- one channel at 16 kHz,
 // the engine's (media::mono_sound): its speech line by line, and its
-// sound events when the job names a tagger.
+// sound events when the job names a tagger. `voice`, when given: the
+// voice apart (a separator's vocals, the same rate), what the voice
+// detector and the speech model hear -- the music out of their way --
+// the tagger hearing the whole (DESIGN §4ab).
 Result<BuiltGraph> build_transcribe(const JobSpec&,
-                                    const std::filesystem::path& wav);
+                                    const std::filesystem::path& wav,
+                                    const std::filesystem::path& voice = {});
 // separate-audio (DESIGN §4j): `wav` -- two channels at the model's rate
 // (catalog engine.vpipe.separate `rate`), the engine's
 // (media::stereo_sound) -- through vpipe's audio-separate, the checkpoint
@@ -677,6 +727,14 @@ Result<BuiltGraph> build_train_lora(const JobSpec&);
 // reach g.summary_sink.
 Result<BuiltGraph> build_summarize_video(const JobSpec&,
                                          media::PixelSize size);
+// detect-shots (DESIGN §4ab): the clip -- input "source" -- read EVERY
+// frame (g.samples at `every`, the clip's own frame time) at `size`
+// (small: the shots' signatures and the optical flow need ~160 pixels)
+// into the plugin's valtz-shot-detect; its beats reach g.shots_sink.
+// Params: "cut_threshold", "min_shot_frames" (the stage's own defaults
+// where absent).
+Result<BuiltGraph> build_detect_shots(const JobSpec&, media::PixelSize size,
+                                      double every);
 Result<BuiltGraph> build_fetch_model(const JobSpec&);
 // export-media: the job's one input file read by vpipe's own Apple-native
 // readers and written by its writers -- a still through load-image (F16,
@@ -688,6 +746,9 @@ Result<BuiltGraph> build_fetch_model(const JobSpec&);
 // valtz-source; "trim": the movie read from its mark-in to its
 // mark-out, frame for frame, and its sound with it).
 Result<BuiltGraph> build_export(const JobSpec&);
+// remux-media: vpipe's media-remux alone, the input's streams copied into
+// `output_dir`/<its stem>.mov (g.output).
+Result<BuiltGraph> build_remux(const JobSpec&);
 
 }
 

@@ -248,7 +248,9 @@ extension AppDelegate {
         // "close", "name:<n>", "tags:a,b", "lock:on|off", "edit" (a
         // layer added, as a change refused while locked is) -- each
         // printing `snapshot: title-panel <step> open= name= path=
-        // tags= locked= dirty= windows=` (VALTZ_SNAPSHOT_LOCK_ANSWER
+        // tags= locked= autosave= icon= last= dirty= windows=` --
+        // `autosave:<off|generation|5m|1m>` its Auto Save, `wait:<s>`, `draw:<png>`
+        // the panel drawn (VALTZ_SNAPSHOT_LOCK_ANSWER
         // answers the lock's alert: unlock | duplicate | cancel).
         if let m = model, let spec = env["VALTZ_SNAPSHOT_TITLE_PANEL"] {
             for step in spec.split(separator: ";").map(String.init) {
@@ -265,6 +267,23 @@ extension AppDelegate {
                     m.setProjectTags(arg.split(separator: ",")
                         .map(String.init))
                 case "lock": m.setProjectLocked(arg != "off")
+                case "autosave": m.setProjectAutoSave(arg)
+                case "wait":
+                    try? await Task.sleep(for: .seconds(Double(arg) ?? 1))
+                case "draw":
+                    // The panel drawn (a popover: its own window).
+                    if let w = NSApp.windows.first(where: {
+                        $0.className.contains("Popover") && $0.isVisible
+                    }), let v = w.contentView {
+                        let rep = v.bitmapImageRepForCachingDisplay(
+                            in: v.bounds)
+                        if let rep {
+                            v.cacheDisplay(in: v.bounds, to: rep)
+                            try? rep.representation(using: .png,
+                                                    properties: [:])?
+                                .write(to: URL(fileURLWithPath: arg))
+                        }
+                    }
                 case "edit":
                     if let c = m.assets.first(where: \.isComposition) {
                         let r = m.core?.layerOp(project: m.projectId ?? "",
@@ -279,7 +298,7 @@ extension AppDelegate {
                 m.refreshProjectFile()
                 let f = m.projectFile
                 FileHandle.standardError.write(Data(
-                    "snapshot: title-panel \(step) open=\(m.titlePanelOpen) name=\(m.windowTitle) path=\(f?.path ?? "-") tags=\((f?.tags ?? []).joined(separator: ",")) locked=\(m.document.locked) dirty=\(m.document.dirty) windows=\(EditorWindows.shared.models.count) notice=\(m.notice?.text ?? "-")\n".utf8))
+                    "snapshot: title-panel \(step) open=\(m.titlePanelOpen) name=\(m.windowTitle) path=\(f?.path ?? "-") tags=\((f?.tags ?? []).joined(separator: ",")) locked=\(m.document.locked) autosave=\(m.document.autosave) icon=\(m.document.autosave != "off" && !m.titlePanelOpen) last=\(m.lastAutoSave.map { "\(Int($0.timeIntervalSinceNow))s" } ?? "-") dirty=\(m.document.dirty) windows=\(EditorWindows.shared.models.count) notice=\(m.notice?.text ?? "-")\n".utf8))
             }
         }
         // The title bar's groups at this window's width
@@ -292,7 +311,7 @@ extension AppDelegate {
         }
         if let m = model, env["VALTZ_SNAPSHOT_TITLE_BAR"] != nil {
             FileHandle.standardError.write(Data(
-                "snapshot: title-bar width=\(Int(m.titleBarWidth)) name=\(Int(m.titleFieldWidth)) more=\(m.titleMoreOpen) fit=\(m.titleBarFit.map { "\($0)" }.joined(separator: ",")) groups=\(m.titleGroupWidths.map { "\($0.key):\(Int($0.value))" }.sorted().joined(separator: ",")) \(TitleBarZoom.items(m.editorWindow))\n".utf8))
+                "snapshot: title-bar width=\(Int(m.titleBarWidth)) name=\(Int(m.titleFieldWidth)) more=\(m.titleMoreOpen) fit=\(m.titleBarFit.map { "\($0)" }.joined(separator: ",")) shown=\(m.titleFitShown.map { "\($0)" }.joined(separator: ",")) groups=\(m.titleGroupWidths.map { "\($0.key):\(Int($0.value))" }.sorted().joined(separator: ",")) \(TitleBarZoom.items(m.editorWindow))\n".utf8))
         }
         // Double-clicks on the TITLE BAR through the app's event
         // queue, as a hand's come ("x,y;..." points from the window's

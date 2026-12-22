@@ -58,12 +58,16 @@ public:
   // the last read root's place (the saved package's), else the own root's.
   std::filesystem::path saved_path_of(const BlobRef&) const;
 
-  // Hash `src` and store it (clone when possible, else copy).
-  Result<BlobRef> ingest_file(const std::filesystem::path& src);
+  // Hash `src` and store it (clone when possible, else copy) -- its
+  // bytes told as they go: copied (across drives) and hashed, so a copy
+  // counts the file twice.
+  Result<BlobRef> ingest_file(const std::filesystem::path& src,
+                              const ByteProgress& progress = {});
   // Take ownership of a file already written into tmp_dir() (a build
   // output): hash it and rename it into place.
   Result<BlobRef> adopt_file(const std::filesystem::path& tmp_file,
-                             std::string_view ext);
+                             std::string_view ext,
+                             const ByteProgress& progress = {});
   Result<BlobRef> put_bytes(std::string_view bytes, std::string_view ext);
   // The blob's file gone (nothing else may hold it).
   Status remove(const BlobRef&);

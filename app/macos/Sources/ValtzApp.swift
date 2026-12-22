@@ -424,6 +424,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             await snapshotLooks(m, env: env, path: path, delay: delay)
             await snapshotTimeline(m, env: env, path: path, delay: delay)
             await snapshotAtlas(m, env: env, path: path, delay: delay)
+            await snapshotScene3D(m, env: env, path: path, delay: delay)
             await snapshotTasks(m, env: env, path: path, delay: delay)
             await snapshotAgent(m, env: env, path: path, delay: delay)
         }

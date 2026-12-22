@@ -73,10 +73,12 @@ Controller::insert_valtz_mark(ProjectId pid, std::optional<AssetId> onto,
     bw = std::max(16, static_cast<int>(frame.width / 3) & ~1);
     bh = std::max(16, static_cast<int>(frame.height / 3) & ~1);
   }
+  // (":2" the mark with the concert grand's chords: a project's one from
+  // before stays where it is used, and is not inserted again.)
   const std::string variant =
-      sound   ? std::string("valtz-mark:sound")
+      sound   ? std::string("valtz-mark:sound:2")
       : still ? std::format("valtz-mark:still:{}x{}", bw, bh)
-              : std::format("valtz-mark:clip:{}x{}@{}/{}", bw, bh,
+              : std::format("valtz-mark:clip:{}x{}@{}/{}:2", bw, bh,
                             rate.num, rate.den);
 
   // Made before (at this size and rate): the same hidden asset.

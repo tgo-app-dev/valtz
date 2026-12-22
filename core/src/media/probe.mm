@@ -1,5 +1,7 @@
 #include "valtz/media/probe.h"
+#include "valtz/media/mesh3d.h"
 #include "valtz/media/refmod.h"
+#include "valtz/media/splats.h"
 #include "valtz/media/exif.h"
 
 #import <AVFoundation/AVFoundation.h>
@@ -580,6 +582,14 @@ media_type_for_path(const std::filesystem::path& path)
     if ([ext caseInsensitiveCompare:@"safetensors"] == NSOrderedSame) {
       return is_refmod(path) ? MediaType::RefMod : MediaType::Unknown;
     }
+    // 3-D (DESIGN §6c): a glTF mesh by its extension or its first bytes;
+    // a .ply only a 3DGS one (its f_dc properties), a .splat.
+    if (is_gltf_file(path)) {
+      return MediaType::Mesh;
+    }
+    if (is_splat_file(path)) {
+      return MediaType::Gaussians;
+    }
     UTType* t = [UTType typeWithFilenameExtension:ext];
     if (!t) {
       return MediaType::Unknown;
@@ -648,6 +658,54 @@ probe_file(const std::filesystem::path& path)
         }
       }
       mi.refmod = rm.to_json();
+      return mi;
+    }
+    case MediaType::Mesh: {
+      GltfInfo gi;
+      VALTZ_ASSIGN(const MeshData md, read_gltf(path, &gi));
+      MediaInfo mi;
+      mi.type = MediaType::Mesh;
+      mi.uti = "org.khronos.gltf";
+      mi.codec = "gltf";
+      mi.codec_name = std::format("glTF 2.0 mesh, {} triangles",
+                                  gi.triangles);
+      mi.model3d = {{"vertices", gi.vertices}, {"triangles", gi.triangles},
+                    {"parts", gi.parts}, {"cameras", gi.cameras},
+                    {"lights", gi.lights}, {"animations", gi.animations},
+                    {"bounds", {gi.bounds.lo.x, gi.bounds.lo.y,
+                                gi.bounds.lo.z, gi.bounds.hi.x,
+                                gi.bounds.hi.y, gi.bounds.hi.z}}};
+      return mi;
+    }
+    case MediaType::Gaussians: {
+      VALTZ_ASSIGN(const Splats sp, read_splats(path));
+      MediaInfo mi;
+      mi.type = MediaType::Gaussians;
+      mi.uti = "public.data";
+      mi.codec = path.extension() == ".splat" ? "splat" : "3dgs-ply";
+      mi.codec_name = sp.moving
+                          ? std::format("Moving 3D Gaussians, {}", sp.count)
+                          : std::format("3D Gaussians, {}", sp.count);
+      const Bounds b = sp.bounds();
+      mi.model3d = {{"gaussians", sp.count},
+                    {"sh_rest", sp.rest_per},
+                    {"bounds", {b.lo.x, b.lo.y, b.lo.z, b.hi.x, b.hi.y,
+                                b.hi.z}}};
+      // The camera it was made from: the viewport opens through it.
+      if (sp.camera.present) {
+        const SplatCamera& c = sp.camera;
+        mi.model3d["camera"] = {
+            {"eye", {c.eye.x, c.eye.y, c.eye.z}},
+            {"forward", {c.forward.x, c.forward.y, c.forward.z}},
+            {"up", {c.up.x, c.up.y, c.up.z}},
+            {"yfov", c.yfov},
+            {"focus", c.focus}};
+      }
+      if (sp.moving) {
+        // A moving cloud plays its clip's length (DESIGN §6c).
+        mi.model3d["moving"] = true;
+        mi.model3d["duration"] = sp.duration;
+      }
       return mi;
     }
     case MediaType::Unknown:

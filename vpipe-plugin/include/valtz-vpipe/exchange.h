@@ -95,6 +95,39 @@ inline constexpr char kTapType[] = "valtz-tap";
 inline constexpr char kDepthMapType[] = "valtz-depth-map";
 inline constexpr char kDepthMapSmooth[] = "smooth";
 
+// A dancer and their MIRROR read as one (DESIGN §4e Guides, the plugin's
+// mirror-pose.h): pose-estimate's records -- vpipe.pose/1, COCO-WholeBody
+// or COCO -- in, the same out, a reflection's readout taken out and the
+// figure kept (the one facing the camera most of the time) filled from
+// it. Its second ports pass the pictures through in step (wired where the
+// skeleton is drawn over them): a frame is decided `window` frames ahead,
+// the whole clip where they are not wired.
+inline constexpr char kMirrorPoseType[] = "valtz-mirror-pose";
+inline constexpr char kMirrorPoseWindow[] = "window";
+inline constexpr char kMirrorPoseScore[] = "min_keypoint_score";
+inline constexpr char kMirrorPoseFit[] = "good_fit";
+
+// Every pose guide's records TIDIED (DESIGN §4e Guides, the plugin's
+// pose-tidy.h), right after pose-estimate: each keypoint's score scaled
+// onto 0...1 by its model's `score_scale` (RTMW's raw SimCC peaks run
+// to ~10, Sapiens' heatmap peaks to ~1: one Confidence for both), and a
+// SPRAWLED hand -- its points spread wider than a hand can be, a hidden
+// hand guessed -- given scores of 0, so nothing draws it.
+inline constexpr char kPoseTidyType[] = "valtz-pose-tidy";
+inline constexpr char kPoseTidyScale[] = "score_scale";
+inline constexpr char kPoseTidySpread[] = "hand_spread";
+inline constexpr char kPoseTidyWeakSpread[] = "weak_hand_spread";
+inline constexpr char kPoseTidyWeakShare[] = "weak_hand_share";
+
+// A picture drawn as a 2-D CLAY MODEL (DESIGN §4e Guides, the plugin's
+// clay.h): grey matte clay under one light, from surface normals --
+// people's from a normal model (vpipe's normal-estimate, Sapiens 2)
+// where Vision finds a person, the rest's from a depth model's depth.
+// Its ports: the picture (u8 [3, H, W]), the normals, the depth.
+inline constexpr char kClayType[] = "valtz-clay";
+inline constexpr char kClayLight[] = "light";
+inline constexpr char kClayVideo[] = "video";
+
 // The tensor-parallel transport the plugin registers (vpipe's
 // generative-models/tensor-parallel.h): a split DiT's partial sums
 // between two Macs, over TCP a link each (DESIGN §11c).
@@ -165,7 +198,15 @@ inline constexpr char kSummaryEvery[] = "every";        // s between frames
 // distance that may cut (scene-cut.h).
 inline constexpr char kSummarySceneFrames[] = "scene_frames";
 inline constexpr char kSummaryMinFrames[] = "min_frames";
+// A scene's frames' PIXELS at most, summed (0: none): past it every frame
+// of a scene cut at given shots is shrunk alike to fit, as Qwen3-VL's
+// video processor sizes a clip (frame-fit.h) -- every frame kept.
+inline constexpr char kSummaryScenePixels[] = "scene_pixels";
 inline constexpr char kSummaryCutAt[] = "cut_threshold";
+// Or CUTS GIVEN (seconds of the clip, in order): a scene a shot, as the
+// shot stage found them (DESIGN §4ab) -- the first frame at or past each
+// begins the next, whatever the picture and `min_frames` say.
+inline constexpr char kSummaryCuts[] = "cuts";
 inline constexpr char kSummaryMaxTokens[] = "max_new_tokens";
 inline constexpr char kSummaryOverall[] = "overall";    // bool
 // Out: a data beat a scene, {kind: "scene", index, start, end (s), frames,
@@ -178,6 +219,48 @@ inline constexpr char kStart[] = "start";
 inline constexpr char kEnd[] = "end";
 inline constexpr char kAtCut[] = "at_cut";
 inline constexpr char kText[] = "text";
+
+// A clip's SHOTS (DESIGN §4ab): where each begins -- a cut, a dissolve,
+// a fade -- and how the camera moves in it, from every frame, small
+// (planar 8-bit RGB [3, h, w], each with its time: sideband `pts_us`).
+// No model: src/shot-detect.h, src/camera-motion.h.
+inline constexpr char kShotType[] = "valtz-shot-detect";
+// Config: a cut's step at least (0..1; shot-detect.h's `hard`), the
+// frames between two boundaries at least, and the optical flow's frame
+// width (pixels).
+inline constexpr char kShotCutAt[] = "cut_threshold";
+inline constexpr char kShotMinFrames[] = "min_shot_frames";
+inline constexpr char kShotFlowWidth[] = "flow_width";
+// The PICTURE's area of the frame (shares, 0..1; a letterbox's or a
+// pillarbox's bars left out): signatures and flow read it alone -- bars
+// a third of the frame made every step a third smaller, and subtitles in
+// them changed it. Person boxes stay the whole frame's.
+inline constexpr char kShotAreaX0[] = "area_x0";
+inline constexpr char kShotAreaY0[] = "area_y0";
+inline constexpr char kShotAreaX1[] = "area_x1";
+inline constexpr char kShotAreaY1[] = "area_y1";
+// In (port 1, optional): a person record a frame -- vpipe's person-reid
+// (or byte-track's, yolo-detection's): {frame_width, frame_height,
+// detections: [{x1, y1, x2, y2, score, class_name, person_id?,
+// track_id?}]} -- their boxes left out of the camera's fit, who is in
+// each shot told.
+// Out: a data beat a shot, {kind: "shot", index, start, end (s),
+// first_frame, frames, transition: "start" | "cut" | "dissolve" | "fade"
+// | "wipe" | "whip pan" (how it began), transition_frames, strength,
+// camera: {words: [...], pan, tilt, zoom, roll, shake, local, parallax,
+// measured}, phases: [{start, end, words}] (the camera's, two or more),
+// people: [{id, frames, share, at (s), box: [x1, y1, x2, y2] (shares of
+// the frame: their largest)}]}; and now and then {kind: "progress",
+// end}: how far into the clip it has read.
+inline constexpr char kShotKindShot[] = "shot";
+inline constexpr char kShotKindProgress[] = "progress";
+inline constexpr char kShotFirstFrame[] = "first_frame";
+inline constexpr char kShotTransition[] = "transition";
+inline constexpr char kShotTransitionFrames[] = "transition_frames";
+inline constexpr char kShotStrength[] = "strength";
+inline constexpr char kShotCamera[] = "camera";
+inline constexpr char kShotPhases[] = "phases";
+inline constexpr char kShotPeople[] = "people";
 
 // ---- valtz-source ----------------------------------------------------------
 

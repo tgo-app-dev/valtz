@@ -215,7 +215,8 @@ render_program(const ProgramRender& r,
   const fs::path spec_file = fs::path(r.out.string() + ".spec.json");
   // A clip's previews, a folder of their own beside the output.
   const fs::path previews =
-      preview && r.frames > 0 ? fs::path(r.out.string() + ".previews")
+      preview && r.frames > 0 && !r.scene
+          ? fs::path(r.out.string() + ".previews")
                               : fs::path();
   if (!previews.empty()) {
     fs::create_directories(previews, ec);
@@ -239,6 +240,7 @@ render_program(const ProgramRender& r,
         {"rate", r.sample_rate},
         {"sound", r.sound.string()},
         {"previews", previews.string()},
+        {"scene", r.scene},
     };
     Json& assets = spec["assets"];
     for (const auto& a : r.assets) {
@@ -351,6 +353,8 @@ render_program(const ProgramRender& r,
         if (progress) {
           progress(jget(j, "frame", 0), jget(j, "of", 0));
         }
+      } else if (event == "look") {
+        run.looks.emplace_back(jget<std::string>(j, "file", ""));
       } else if (event == "sound") {
         run.sound = jget<std::string>(j, "file", "");
       } else if (event == "preview") {
@@ -392,16 +396,16 @@ render_program(const ProgramRender& r,
     *log = run.log;
   }
   if (cancelled) {
-    fs::remove(r.out, ec);
+    fs::remove_all(r.out, ec);
     return make_error(Code::Cancelled, "stopped");
   }
   if (quiet) {
-    fs::remove(r.out, ec);
+    fs::remove_all(r.out, ec);
     return make_error(Code::Engine,
                       "the program renderer stopped answering");
   }
   if (!done || !failed.empty()) {
-    fs::remove(r.out, ec);
+    fs::remove_all(r.out, ec);
     if (failed.empty()) {
       failed = WIFSIGNALED(status)
                    ? std::format("the program renderer ended (signal {})",
@@ -411,8 +415,8 @@ render_program(const ProgramRender& r,
     }
     return make_error(Code::Engine, failed);
   }
-  VALTZ_LOG_INFO("procedural", "{} x {} {} in {:.2f} s ({} errors)",
-                 r.width, r.height,
+  VALTZ_LOG_INFO("procedural", "{} x {} {}{} in {:.2f} s ({} errors)",
+                 r.width, r.height, r.scene ? "scene, " : "",
                  r.frames > 0 ? std::format("{} frames", r.frames)
                               : std::string("still"),
                  run.seconds, run.errors);

@@ -569,6 +569,45 @@ TEST(media, exif_all_reads_a_files_metadata_whole)
 // The block carried to an edit's result: the camera's tags, upright, at
 // the result's size. Spliced into a JPEG as its APP1 segment, ImageIO
 // reads it back as such.
+// A photo's own lens in the pixels of the picture drawn from it: the
+// 35 mm equivalent over the frame's diagonal (Depth Pro's
+// fpx_from_f35), else the focal length over the sensor's resolution,
+// scaled to the drawn size; nothing past a lens's range.
+TEST(media, a_photos_lens_is_its_focal_length_in_pixels)
+{
+  // 24 mm equivalent on a 3:2 picture 2048 wide: the diagonal's ratio.
+  const Json f35 = {{"Exif", {{"FocalLenIn35mmFilm", 24}}}};
+  const double a = media::focal_px_of(f35, {2048, 1366});
+  CHECK(std::abs(a - 24 * std::hypot(2048.0, 1366.0) /
+                     std::hypot(36.0, 24.0)) < 1e-6);
+  CHECK(std::abs(a - 1365.6) < 0.1);
+  // The focal length and the sensor's pixels a centimetre (unit 3):
+  // 50 mm at 400 px / cm on a 6000-wide file, drawn 2048 wide.
+  const Json plane = {{"PixelWidth", 6000}, {"PixelHeight", 4000},
+                      {"Exif", {{"FocalLength", 50},
+                                {"FocalPlaneXResolution", 400},
+                                {"FocalPlaneResolutionUnit", 3}}}};
+  CHECK(std::abs(media::focal_px_of(plane, {2048, 1366}) -
+                 50 * 40.0 * 2048 / 6000) < 1e-6);
+  // The 35 mm figure wins when both are there.
+  Json both = plane;
+  both["Exif"]["FocalLenIn35mmFilm"] = 24;
+  CHECK(std::abs(media::focal_px_of(both, {2048, 1366}) - a) < 1e-6);
+  // Inches by default (no unit).
+  Json inch = plane;
+  inch["Exif"].erase("FocalPlaneResolutionUnit");
+  inch["Exif"]["FocalPlaneXResolution"] = 1016;   // 400 a cm
+  CHECK(std::abs(media::focal_px_of(inch, {2048, 1366}) -
+                 50 * 40.0 * 2048 / 6000) < 1e-6);
+  // None recorded, or no lens's: 0.
+  CHECK(media::focal_px_of(Json::object(), {2048, 1366}) == 0);
+  CHECK(media::focal_px_of({{"Exif", {{"FocalLenIn35mmFilm", 2}}}},
+                           {2048, 1366}) == 0);   // past 150 degrees
+  CHECK(media::focal_px_of({{"Exif", {{"FocalLenIn35mmFilm", 800}}}},
+                           {2048, 1366}) == 0);   // under 10 degrees
+  CHECK(media::focal_px_of(f35, {0, 0}) == 0);
+}
+
 TEST(media, exif_block_is_upright_at_the_result_size)
 {
   auto p = test::temp_dir("media") / "camera.jpg";
@@ -1986,19 +2025,26 @@ TEST(media, a_sound_is_panned_widened_and_placed)
   CHECK(high_over < 0.15);
 }
 
-// File › Insert Valtz Mark's sonic logo (media/valtz-mark.h): A7(no3)
-// struck at 0 -- A3 E4 G4 -- D/A at 350 ms -- A3 D4 F#4 -- the first
-// damped, the whole faded to nothing, peaking at -3 dBFS.
+// File › Insert Valtz Mark's sonic logo (media/valtz-mark.h): a WAV
+// of a concert grand: A7(no3) at 0 -- A3 E4 G4 -- D/A at 2 s -- A3 D4 F#4
+// -- the first damped, the whole faded to nothing, peaking at -3 dBFS.
 TEST(media, the_sonic_logo_strikes_its_two_chords)
 {
   constexpr int R = 48000;
-  const std::vector<float> s = media::sonic_logo(R);
+  const fs::path wav = test::temp_dir("sonic-logo") / "logo.wav";
+  REQUIRE_OK(media::write_sonic_logo(wav));
+  std::ifstream in(wav, std::ios::binary);
+  const std::string b((std::istreambuf_iterator<char>(in)), {});
+  const std::size_t at = b.find("data");
+  REQUIRE(b.starts_with("RIFF") && at != std::string::npos);
+  std::vector<float> s((b.size() - at - 8) / sizeof(float));
+  std::memcpy(s.data(), b.data() + at + 8, s.size() * sizeof(float));
   REQUIRE(s.size() == 2 * static_cast<std::size_t>(media::kMarkSeconds * R));
   float peak = 0;
   for (float v : s) {
     peak = std::max(peak, std::abs(v));
   }
-  CHECK(std::abs(peak - 0.708f) < 0.01f);
+  CHECK(std::abs(peak - 0.708f) < 0.02f);
   // A note's level over a span (the two channels summed), by Goertzel.
   const auto level = [&](double hz, double from, double to) {
     const double w = 2 * std::cos(2 * M_PI * hz / R);
@@ -2017,14 +2063,14 @@ TEST(media, the_sonic_logo_strikes_its_two_chords)
                fs4 = 369.99, g4 = 392.0;
   // The first chord: A, E, G -- no third, nothing of the second.
   for (double f : {a3, e4, g4}) {
-    CHECK(level(f, 0.03, 0.33) > 8 * level(cs4, 0.03, 0.33));
-    CHECK(level(f, 0.03, 0.33) > 4 * level(fs4, 0.03, 0.33));
+    CHECK(level(f, 0.1, 0.9) > 8 * level(cs4, 0.1, 0.9));
+    CHECK(level(f, 0.1, 0.9) > 4 * level(fs4, 0.1, 0.9));
   }
-  // The second: A, D, F# -- E and G damped.
+  // The second, softer: A, D, F# -- E and G damped.
   for (double f : {a3, d4, fs4}) {
-    CHECK(level(f, 0.5, 0.85) > 4 * level(g4, 0.5, 0.85));
+    CHECK(level(f, 2.4, 3.2) > 4 * level(g4, 2.4, 3.2));
   }
-  CHECK(level(e4, 0.5, 0.85) < 0.25 * level(e4, 0.03, 0.33));
+  CHECK(level(e4, 2.4, 3.2) < 0.25 * level(e4, 1.1, 1.9));
   // Nothing at its end; silent before nothing.
   float tail = 0;
   for (std::size_t i = s.size() - 2 * 480; i < s.size(); ++i) {

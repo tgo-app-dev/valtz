@@ -453,7 +453,9 @@ final class AtlasNodeTuning: TuningHost {
         let raw = (r.payload["node"] as? [String: Any])?["tuning"]
             as? [String: Any] ?? [:]
         tuningInfo = core.tuning(model: modelId, preference: base.rawValue,
-                                 edit: edit, overrides: raw)
+                                 edit: edit, size: tuningSize,
+                                     regenerate: regenerates,
+                                     overrides: raw)
         if raw.isEmpty, let info = tuningInfo { keep(info) }
     }
 
@@ -465,14 +467,13 @@ final class AtlasNodeTuning: TuningHost {
     }
 
     var tuningTitle: String { app?.modelName(modelId) ?? modelId }
-    /// A clip past its model's trained size, the refiner here: the
-    /// refine's options (the "High resolution pass") show, as the card's.
-    var tuningRegenerates: Bool {
-        guard let app, let n = app.atlasGenerateNode(node),
-              n.target == "video" else { return false }
-        return n.extra?.regenerate != false
-            && app.regenerateDraft(model: modelId, width: n.width,
-                                   height: n.height) != nil
+    var tuningSize: PixelSize? {
+        guard let n = app?.atlasGenerateNode(node), n.target == "video",
+              n.width > 0, n.height > 0 else { return nil }
+        return PixelSize(width: n.width, height: n.height)
+    }
+    private var regenerates: Bool {
+        app?.atlasGenerateNode(node)?.extra?.regenerate != false
     }
     var tuningCore: CoreService? { app?.core }
     func tuningWarn(_ text: String) { app?.flash(text, level: .warning) }
@@ -487,7 +488,9 @@ final class AtlasNodeTuning: TuningHost {
         if let b, b != .custom { base = b }
         guard let next = core.tuning(model: modelId,
                                      preference: base.rawValue,
-                                     edit: edit, overrides: t.json)
+                                     edit: edit, size: tuningSize,
+                                     regenerate: regenerates,
+                                     overrides: t.json)
         else { return }
         tuningInfo = next
         keep(next, preference: b == nil ? nil : base)
@@ -499,7 +502,9 @@ final class AtlasNodeTuning: TuningHost {
         if stepsFollow { json["steps"] = nil }
         guard let next = core.tuning(model: modelId,
                                      preference: base.rawValue,
-                                     edit: edit, overrides: json)
+                                     edit: edit, size: tuningSize,
+                                     regenerate: regenerates,
+                                     overrides: json)
         else { return }
         tuningInfo = next
         keep(next)
@@ -510,6 +515,8 @@ final class AtlasNodeTuning: TuningHost {
         let before = tuningInfo?.tuning
         guard let preset = core.tuning(model: modelId,
                                        preference: p.rawValue, edit: edit,
+                                       size: tuningSize,
+                                       regenerate: regenerates,
                                        overrides: [:]) else { return }
         var t = preset.tuning
         for var l in before?.loras ?? []
@@ -519,7 +526,9 @@ final class AtlasNodeTuning: TuningHost {
         }
         base = p
         let info = core.tuning(model: modelId, preference: p.rawValue,
-                               edit: edit, overrides: t.json) ?? preset
+                               edit: edit, size: tuningSize,
+                               regenerate: regenerates,
+                               overrides: t.json) ?? preset
         tuningInfo = info
         keep(info, preference: p)
     }
@@ -1689,7 +1698,7 @@ struct AtlasGenerateExpanded: View {
 
     /// Drafted and regenerated past 768P: offered, as the card offers it.
     private var highResOffered: Bool {
-        gen.target == "video" && !continuesThroughEnd
+        gen.target == "video" && !continuesThroughEnd && !gen.custom
             && model.regenerateDraft(model: nodeModel, width: gen.width,
                                      height: gen.height) != nil
     }
@@ -1786,7 +1795,9 @@ struct AtlasGenerateExpanded: View {
             let n = String(catalogEntry?.continuesThrough ?? 22)
             return String(localized: "Made at the size of the clip it continues, \(String(f.w)) × \(String(f.h)): its last \(n) frames are redone at it, then it goes on.")
         }
-        guard gen.target == "video", gen.width > 0, gen.height > 0,
+        // Custom: its Two Passes say it, the draft's size beside them.
+        guard gen.target == "video", !gen.custom,
+              gen.width > 0, gen.height > 0,
               let m = model.catalog.first(where: { $0.id == nodeModel }),
               let r = m.regenerate else { return nil }
         let b = "\(String(gen.width)) × \(String(gen.height))"
