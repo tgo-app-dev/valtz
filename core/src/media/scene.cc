@@ -230,6 +230,46 @@ primitive_shapes()
   return s;
 }
 
+const std::vector<std::string>&
+light_types()
+{
+  static const std::vector<std::string> s = {"point", "sun", "spot",
+                                             "area"};
+  return s;
+}
+
+const std::vector<std::string>&
+area_shapes()
+{
+  static const std::vector<std::string> s = {"square", "rectangle", "disk",
+                                             "ellipse"};
+  return s;
+}
+
+// The sensor across the frame's longer side: its height the sensor's
+// over the aspect on a wide frame, the sensor itself on a tall one.
+static double
+sensor_height(double sensor_mm, double aspect)
+{
+  return aspect > 1 ? sensor_mm / aspect : sensor_mm;
+}
+
+double
+focal_length(const Camera& c, double aspect)
+{
+  const double half = std::tan(c.yfov * M_PI / 360);
+  return half > 0 ? sensor_height(c.sensor_width, aspect) / (2 * half) : 0;
+}
+
+double
+yfov_of_focal(double focal_mm, double sensor_mm, double aspect)
+{
+  return 2 *
+         std::atan(sensor_height(sensor_mm, aspect) /
+                   (2 * std::max(1e-3, focal_mm))) *
+         180 / M_PI;
+}
+
 Transform
 SceneObject::at(double frame) const
 {
@@ -385,13 +425,16 @@ to_json(const Scene& s)
       const auto& c = o.camera;
       j["camera"] = {{"ortho", c.ortho}, {"yfov", c.yfov},
                      {"ortho_height", c.ortho_height}, {"znear", c.znear},
-                     {"zfar", c.zfar}};
+                     {"zfar", c.zfar}, {"sensor_width", c.sensor_width},
+                     {"f_stop", c.f_stop}};
     }
     if (o.kind == SceneObjectKind::Light) {
       const auto& l = o.light;
       j["light"] = {{"type", l.type}, {"color", arr(l.color)},
                     {"power", l.power}, {"spot_angle", l.spot_angle},
-                    {"spot_blend", l.spot_blend}};
+                    {"spot_blend", l.spot_blend}, {"radius", l.radius},
+                    {"angle", l.angle}, {"shape", l.shape},
+                    {"size", l.size}, {"size_y", l.size_y}};
     }
     if (!o.material.empty()) { j["material"] = o.material; }
     put_rest(j, o.rest);
@@ -457,20 +500,32 @@ scene_from_json(const Json& j)
     o.primitive.rings = std::clamp(jget(p, "rings", 16), 2, 256);
     const Json c = jget(oj, "camera", Json::object());
     o.camera.ortho = jget(c, "ortho", false);
-    o.camera.yfov = std::clamp(jget(c, "yfov", 39.6), 1.0, 170.0);
+    o.camera.sensor_width = std::clamp(jget(c, "sensor_width", 36.0),
+                                       1.0, 100.0);
+    o.camera.f_stop = std::clamp(jget(c, "f_stop", 2.8), 0.5, 128.0);
+    o.camera.yfov = std::clamp(jget(c, "yfov", Camera{}.yfov), 1.0, 170.0);
     o.camera.ortho_height = std::max(1e-6, jget(c, "ortho_height", 6.0));
     o.camera.znear = std::max(1e-6, jget(c, "znear", 0.1));
     o.camera.zfar = std::max(o.camera.znear * 2, jget(c, "zfar", 1000.0));
     const Json l = jget(oj, "light", Json::object());
     o.light.type = jget<std::string>(l, "type", "point");
-    if (o.light.type != "point" && o.light.type != "sun" &&
-        o.light.type != "spot") {
+    if (std::find(light_types().begin(), light_types().end(),
+                  o.light.type) == light_types().end()) {
       o.light.type = "point";
     }
     o.light.color = arr_of<3>(jget(l, "color", Json()), {1, 1, 1});
     o.light.power = std::max(0.0, jget(l, "power", 1000.0));
     o.light.spot_angle = std::clamp(jget(l, "spot_angle", 45.0), 1.0, 180.0);
     o.light.spot_blend = std::clamp(jget(l, "spot_blend", 0.15), 0.0, 1.0);
+    o.light.radius = std::clamp(jget(l, "radius", 0.1), 0.0, 1e4);
+    o.light.angle = std::clamp(jget(l, "angle", 0.526), 0.0, 180.0);
+    o.light.shape = jget<std::string>(l, "shape", "square");
+    if (std::find(area_shapes().begin(), area_shapes().end(),
+                  o.light.shape) == area_shapes().end()) {
+      o.light.shape = "square";
+    }
+    o.light.size = std::clamp(jget(l, "size", 1.0), 1e-4, 1e4);
+    o.light.size_y = std::clamp(jget(l, "size_y", 1.0), 1e-4, 1e4);
     o.material = jget<std::string>(oj, "material", "");
     o.rest = rest_of(oj, {"id", "name", "kind", "parent", "visible",
                           "keyed", "keys",

@@ -110,6 +110,9 @@ inline constexpr std::string_view kOpUpscaleVideo = "upscale-video";
 // no job of its own -- an upscale-video whose model is RelayVSR -- but a
 // newer vpipe's stage (relayvsr-upscale, §15 0zzzq): supports() says.
 inline constexpr std::string_view kOpUpscaleRelay = "upscale-relayvsr";
+// ...by SEEDVR2 (`kind` "seedvr2", vpipe d6072790's seedvr2-upscale):
+// clips and pictures, the same way.
+inline constexpr std::string_view kOpUpscaleSeedVR2 = "upscale-seedvr2";
 // ...by KANDINSKY IMAGESR 2.0 (the `upscale` block's `kind` "kandinsky",
 // DESIGN §4f): an upscale-image whose model is it, on a vpipe with its
 // stage (kandinsky-image-sr, §15 0zzzzu): supports() says.
@@ -437,6 +440,9 @@ inline constexpr std::string_view kPhaseSong = "song";
 // decode follows (SOUND).
 inline constexpr std::string_view kPhaseSpeech = "speech";
 inline constexpr std::string_view kPhaseDenoise = "denoise";
+// An upscaler's input READ toward its next chunk (SeedVR2's frames
+// encoded), counted; its label which frames of the clip's.
+inline constexpr std::string_view kPhaseRead = "read";
 // The picture, or the clip's frames, out of the latent.
 inline constexpr std::string_view kPhaseDecode = "decode";
 // A clip's soundtrack out of its latent.

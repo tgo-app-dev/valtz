@@ -23,7 +23,7 @@ extension AppDelegate {
         let closing = m.closingTasks.map {
             "\($0.reason):\($0.left.count)/\($0.total)"
         } ?? "-"
-        let name = (m.projectName ?? "-")
+        let name = (m.projectName.isEmpty ? "-" : m.projectName)
             .replacingOccurrences(of: " ", with: "_")
         return "closing=\(closing) project=\(name)"
     }
@@ -425,7 +425,7 @@ extension AppDelegate {
 
     /// A sound's values: "v0.50,p+2,eq:0,0,0,0,0,+6,0,0,0,0,rv:m0.25/
     /// d1.50/dp0.50".
-    static func soundSummary(_ s: LayerSound) -> String {
+    @MainActor static func soundSummary(_ s: LayerSound) -> String {
         String(format: "v%.2f,p%@,eq:", s.volume,
                AudioPanel.pitchText(s.pitch))
             + s.eq.map { AudioPanel.decibels($0) }.joined(separator: ",")
@@ -1009,7 +1009,9 @@ extension AppDelegate {
         }
         let watch = Watch()
         return await withCheckedContinuation { cont in
-            @MainActor func finish(_ s: String) {
+            // A closure, not a local func: the observer's and the timer's
+            // Sendable closures call it (Watch is shared by contract).
+            let finish: @MainActor @Sendable (String) -> Void = { s in
                 guard !watch.done else { return }
                 watch.done = true
                 if let t = watch.token {
@@ -1029,16 +1031,15 @@ extension AppDelegate {
                                 : "-") + i.title
                             .replacingOccurrences(of: " ", with: "_")
                     }.joined(separator: ",")
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-                        MainActor.assumeIsolated {
-                            guard let menu = watch.menu else { return }
-                            menu.cancelTrackingWithoutAnimation()
-                            if let pick, let i = menu.items.firstIndex(
-                                where: { $0.title == pick }) {
-                                menu.performActionForItem(at: i)
-                            }
-                            finish(items)
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(300))
+                        guard let menu = watch.menu else { return }
+                        menu.cancelTrackingWithoutAnimation()
+                        if let pick, let i = menu.items.firstIndex(
+                            where: { $0.title == pick }) {
+                            menu.performActionForItem(at: i)
                         }
+                        finish(items)
                     }
                 }
             }

@@ -303,6 +303,21 @@ struct InspectorView: View {
                 SelectionFrameSection(model: model, frame: f)
             }
 
+            // The 3-D composition's frame; its selected object: its
+            // transform, its parent, a camera's lens, a light's type and
+            // size.
+            if model.scene3D.asset == a.id, model.sceneEditable {
+                SceneFrameSection(model: model)
+                    .disabled(readOnly)
+            }
+            if model.scene3D.asset == a.id, model.sceneEditable,
+               model.scene3D.selection.count == 1,
+               let id = model.scene3D.selection.first,
+               let o = model.scene3D.plan.object(id) {
+                SceneObjectSection(model: model, object: o)
+                    .disabled(readOnly)
+            }
+
             if a.isComposition {
                 composition(a)
             } else if let info = a.info {
@@ -1471,7 +1486,7 @@ enum InfoFieldFrames {
 
 /// A number of pixels typed: taken at Return or as the field is left;
 /// the value as it is otherwise ("213", "213.5").
-private struct PixelField: View {
+struct PixelField: View {
     let axis: String
     /// nil: the selected differ -- shown empty, "Mixed" in grey.
     let value: Double?
@@ -1480,6 +1495,9 @@ private struct PixelField: View {
     var accessibility: LocalizedStringKey?
     /// Its AppKit field's identifier (the snapshot hooks find it by it).
     var ident = ""
+    /// Decimals shown (pixels one; metres three).
+    var decimals = 1
+    var most: Double = .infinity
     let set: (Double) -> Void
     @State private var text = ""
     /// What the box was last given (the value, or what was typed and
@@ -1514,13 +1532,13 @@ private struct PixelField: View {
                     if !ident.isEmpty { InfoFieldFrames.frames[ident] = f }
                 }
         }
-        .onAppear { show(Self.label(value)) }
+        .onAppear { show(label(value)) }
         // Not typed into since it was given its words: the value's now,
         // focused or not. (Kept while focused, a value taken at Return
         // was shown as the one before it -- and leaving the box took that
         // one back.)
         .onChange(of: value) { _, v in
-            if !focused || text == shown { show(Self.label(v)) }
+            if !focused || text == shown { show(label(v)) }
         }
     }
 
@@ -1537,21 +1555,29 @@ private struct PixelField: View {
             .replacingOccurrences(of: ",", with: ".")
             .replacingOccurrences(of: "\u{2212}", with: "-")
         guard let v = Double(typed), v.isFinite else {
-            show(Self.label(value))
+            show(label(value))
             return
         }
-        let to = max(least, v)
+        let to = min(most, max(least, v))
         // Shown as taken until the value comes back (onChange).
-        show(Self.label(to))
-        if value.map({ abs(to - $0) > 1e-3 }) ?? true {
+        show(label(to))
+        if value.map({ abs(to - $0) > pow(10, -Double(decimals)) / 2 })
+            ?? true {
             set(to)
         }
     }
 
-    static func label(_ v: Double?) -> String {
-        guard let v else { return "" }
-        let t = (v * 10).rounded() / 10
-        return t == t.rounded() ? String(Int(t)) : String(format: "%.1f", t)
+    private func label(_ v: Double?) -> String { Self.label(v, decimals) }
+
+    /// At most `decimals` places, its trailing zeros dropped ("2", "0.25").
+    static func label(_ v: Double?, _ decimals: Int = 1) -> String {
+        guard let v, v.isFinite else { return "" }
+        var s = String(format: "%.\(max(0, decimals))f", v)
+        if s.contains(".") {
+            while s.hasSuffix("0") { s.removeLast() }
+            if s.hasSuffix(".") { s.removeLast() }
+        }
+        return s == "-0" ? "0" : s
     }
 }
 

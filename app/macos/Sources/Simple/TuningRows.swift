@@ -92,6 +92,7 @@ enum TuneRow: Identifiable {
 /// one-of's, a mode's), some on their way, or not.
 enum PartsStatus { case ready, coming, missing }
 
+@MainActor
 enum TuneRows {
     /// The Steps group's order: HyperFlow H3 Flash under HyperFlow.
     static let stepsOrder = ["steps", "hyperflow", "hyperflow_flash",

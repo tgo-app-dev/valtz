@@ -1292,3 +1292,47 @@ TEST(scene, a_shaded_nodes_streams_are_kept)
   REQUIRE_OK(pb);
   CHECK(!pb->shaded());
 }
+
+TEST(scene, a_cameras_lens_and_a_lights_size_are_kept)
+{
+  // The start's lens is 50 mm on a 3:2 frame of 36 mm, a full-frame
+  // camera: 36 x 24, 27 degrees high; the sensor across the frame's
+  // longer side -- its height on a tall frame.
+  Camera c;
+  CHECK(std::abs(focal_length(c, 1.5) - 50) < 0.05);
+  CHECK(std::abs(yfov_of_focal(50, 36, 1.5) -
+                 2 * std::atan(12.0 / 50) * 180 / M_PI) < 1e-9);
+  CHECK(std::abs(yfov_of_focal(50, 36, 2.0 / 3) - 39.598) < 0.01);
+  CHECK(std::abs(yfov_of_focal(50, 36, 16.0 / 9) -
+                 2 * std::atan(10.125 / 50) * 180 / M_PI) < 1e-9);
+  auto cam = object("cam1", SceneObjectKind::Camera);
+  cam.camera.sensor_width = 24;
+  cam.camera.f_stop = 1.4;
+  auto light = object("l1", SceneObjectKind::Light);
+  light.light.type = "area";
+  light.light.shape = "ellipse";
+  light.light.size = 2;
+  light.light.size_y = 0.5;
+  auto sun = object("l2", SceneObjectKind::Light);
+  sun.light.type = "sun";
+  sun.light.angle = 2;
+  Scene s;
+  s.objects = {cam, light, sun};
+  Json j = to_json(s);
+  const Scene r = scene_from_json(j);
+  CHECK(r.find("cam1")->camera.sensor_width == 24);
+  CHECK(r.find("cam1")->camera.f_stop == 1.4);
+  CHECK(r.find("l1")->light.type == "area");
+  CHECK(r.find("l1")->light.shape == "ellipse");
+  CHECK(r.find("l1")->light.size == 2);
+  CHECK(r.find("l1")->light.size_y == 0.5);
+  CHECK(r.find("l2")->light.angle == 2);
+  j["objects"][0]["camera"]["yfov"] = 30.0;
+  CHECK(scene_from_json(j).find("cam1")->camera.yfov == 30);
+  // What is not known read as the start's.
+  j["objects"][1]["light"]["type"] = "laser";
+  j["objects"][1]["light"]["shape"] = "star";
+  const Scene odd = scene_from_json(j);
+  CHECK(odd.find("l1")->light.type == "point");
+  CHECK(odd.find("l1")->light.shape == "square");
+}

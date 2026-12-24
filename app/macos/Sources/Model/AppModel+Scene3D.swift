@@ -93,6 +93,38 @@ extension AppModel {
         }
     }
 
+    /// Information's Frame: the scene's camera's picture, in pixels.
+    func setSceneFrame(width: Double, height: Double) {
+        guard sceneEditable else { return }
+        let w = Int(width.rounded()), h = Int(height.rounded())
+        let f = scene3D.plan.frameSize
+        guard w != Int(f.x) || h != Int(f.y) else { return }
+        scene3D.edit(self, ["op": "frame", "width": w, "height": h])
+    }
+
+    /// Information's Parent: put under another object ("" the root),
+    /// kept where it is in the world.
+    func setSceneParent(_ id: String, to parent: String) {
+        guard sceneEditable,
+              let o = scene3D.plan.object(id), o.parent != parent else {
+            return
+        }
+        scene3D.edit(self, ["op": "set", "id": id, "parent": parent])
+    }
+
+    /// Information's light type: its power kept, but between a sun
+    /// (W/m²) and the rest (W) a start's -- 1000 W of sun would blind the
+    /// scene.
+    func setSceneLightType(_ id: String, to type: String) {
+        guard sceneEditable, let o = scene3D.plan.object(id),
+              o.kind == "light", o.lightType != type else { return }
+        var f: [String: Any] = ["type": type]
+        if (type == "sun") != (o.lightType == "sun") {
+            f["power"] = type == "sun" ? 4.0 : 1000.0
+        }
+        scene3D.edit(self, ["op": "set", "id": id, "light": f])
+    }
+
     func removeSceneSelection() {
         guard sceneEditable, !scene3D.selection.isEmpty else { return }
         scene3D.edit(self, ["op": "remove",
@@ -114,9 +146,16 @@ extension AppModel {
     func grabSceneView() {
         guard scene3D.active, let grab = scene3D.grab else { return }
         let d = scene3D.drawableSize
-        let size = d.width >= 16 && d.height >= 16
+        var size = d.width >= 16 && d.height >= 16
             ? CGSize(width: d.width.rounded(), height: d.height.rounded())
             : CGSize(width: 1920, height: 1080)
+        if scene3D.throughCamera {
+            // Through its camera: the scene's frame, at its own pixels.
+            let f = scene3D.plan.frameSize
+            let k = min(1, 8192 / max(f.x, f.y))
+            size = CGSize(width: (f.x * k).rounded(),
+                          height: (f.y * k).rounded())
+        }
         guard let img = grab(size) else {
             flash(String(localized: "The view could not be drawn."),
                   level: .error)

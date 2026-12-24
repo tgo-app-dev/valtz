@@ -1207,6 +1207,9 @@ Controller::memory_held()
            {"mtp_drafter", "dflash_drafter", "dflash_drafter_was"}) {
         own.push_back(jget<std::string>(vp, k, ""));
       }
+      for (const auto& a : jget(vp, "dflash_drafter_also", Json::array())) {
+        if (a.is_string()) { own.push_back(a.get<std::string>()); }
+      }
       own.insert(own.end(), e->requires_models.begin(),
                  e->requires_models.end());
     }
@@ -3852,6 +3855,7 @@ Controller::upscale_settings() const
       item(jget<std::string>(up, "encoder", ""), "needs", false);
       item(jget<std::string>(rg, "fast_decoder", ""), "fast-decoder", true);
       item(jget<std::string>(up, "x2", ""), "x2", true);
+      item(jget<std::string>(up, "int8", ""), "int8", true);
       // the engine's support, where an engine runs to ask
       if (_engine && _engine->available()) {
         const bool ok = upscaler_runs_(e) && (!refines || refiner_runs_(e));
@@ -7593,9 +7597,56 @@ container_name_(const fs::path& f)
 
 }  // namespace
 
+namespace {
+
+// A file told apart from the same path changed since: its size and time.
+std::string
+remux_key_(const fs::path& f)
+{
+  std::error_code ec;
+  const auto size = fs::file_size(f, ec);
+  const auto t = fs::last_write_time(f, ec).time_since_epoch().count();
+  return std::format("{}|{}|{}", f.string(), size, t);
+}
+
+}  // namespace
+
+Result<Json>
+Controller::import_audio_tracks(const fs::path& f)
+{
+  fs::path read = f;
+  if (needs_remux(f)) {
+    const std::string key = remux_key_(f);
+    std::error_code ec;
+    {
+      std::lock_guard lk(_remux_mu);
+      auto it = _remux_kept.find(key);
+      if (it != _remux_kept.end() && fs::is_regular_file(it->second, ec)) {
+        read = it->second;
+      }
+    }
+    if (read == f) {
+      VALTZ_ASSIGN(fs::path made, remux_for_import_(f, {}));
+      std::lock_guard lk(_remux_mu);
+      _remux_kept[key] = made;
+      read = made;
+    }
+  }
+  VALTZ_ASSIGN(auto tracks, media::audio_tracks(read));
+  Json list = Json::array();
+  for (const auto& t : tracks) {
+    list.push_back({{"index", t.index}, {"codec", t.codec},
+                    {"channels", t.channels}, {"rate", t.rate},
+                    {"seconds", t.seconds}, {"language", t.language},
+                    {"title", t.title}});
+  }
+  return Json{{"tracks", std::move(list)}};
+}
+
 Result<JobId>
 Controller::import_files(ProjectId pid, std::vector<fs::path> files,
-                         project::ImportOptions opts)
+                         project::ImportOptions opts,
+                         std::map<std::string, int> audio_tracks)
 {
   project::Project* p = project(pid);
   if (!p) {
@@ -7620,7 +7671,8 @@ Controller::import_files(ProjectId pid, std::vector<fs::path> files,
 
   JobId jid = rec.id;
   std::lock_guard lk(_bg_mu);
-  _bg.emplace_back([this, p, pid, jid, files = std::move(files), opts] {
+  _bg.emplace_back([this, p, pid, jid, files = std::move(files), opts,
+                    audio_tracks = std::move(audio_tracks)] {
     // An import ADDS: nothing an agent at work has looked at changes, so
     // its hold lets it through -- a picture attached to a chat's words
     // while the agent with Valtz's tools works (DESIGN §9b).
@@ -7635,15 +7687,20 @@ Controller::import_files(ProjectId pid, std::vector<fs::path> files,
       if (_shutting_down.load()) {
         break;
       }
-      // A big file's bytes told every two seconds -- its name, how far --
-      // so a long import is seen moving (the app's notice).
+      // A big file's bytes told every second -- its name, how far -- so
+      // a long import is seen moving (the app's notice).
       project::ImportOptions told = opts;
-      auto last = std::chrono::steady_clock::now();
+      // A file of half a gigabyte or more told at once, at its start: the
+      // first second of it is seen moving too.
+      std::error_code size_ec;
+      const bool big = fs::file_size(files[i], size_ec) >= (512ull << 20);
+      auto last = std::chrono::steady_clock::now() -
+                  (big ? std::chrono::seconds(1) : std::chrono::seconds(0));
       const std::string name = files[i].filename().string();
       const std::size_t count = files.size();
       told.progress = [&, i](std::uint64_t done, std::uint64_t total) {
         const auto now = std::chrono::steady_clock::now();
-        if (now - last < std::chrono::seconds(2) || total == 0) {
+        if (now - last < std::chrono::seconds(1) || total == 0) {
           return;
         }
         last = now;
@@ -7664,7 +7721,19 @@ Controller::import_files(ProjectId pid, std::vector<fs::path> files,
         const std::uint64_t whole = std::max<std::uint64_t>(
             1, static_cast<std::uint64_t>(
                    fs::file_size(files[i], remux_ec)));
-        auto m = remux_for_import_(files[i], told.progress);
+        // Copied already, to read its audio tracks: that copy.
+        Result<fs::path> m = make_error(Code::NotFound, "");
+        {
+          std::lock_guard lk(_remux_mu);
+          auto it = _remux_kept.find(remux_key_(files[i]));
+          if (it != _remux_kept.end()) {
+            m = it->second;
+            _remux_kept.erase(it);
+          }
+        }
+        if (!m.ok() || !fs::is_regular_file(*m, remux_ec)) {
+          m = remux_for_import_(files[i], told.progress);
+        }
         if (!m.ok()) {
           VALTZ_LOG_WARN("import", "{}: {}", files[i].string(),
                          m.error().message);
@@ -7684,6 +7753,36 @@ Controller::import_files(ProjectId pid, std::vector<fs::path> files,
             first(whole + d * whole / t, 2 * whole);
           }
         };
+      }
+      // One of several audio tracks chosen: a copy of it with that one
+      // alone, imported in its name.
+      if (auto at = audio_tracks.find(files[i].string());
+          at != audio_tracks.end() && at->second >= 0) {
+        const fs::path from = made.empty() ? files[i] : made;
+        auto tracks = media::audio_tracks(from);
+        if (tracks.ok() && tracks->size() > 1 &&
+            at->second < static_cast<int>(tracks->size())) {
+          const fs::path dir = fs::temp_directory_path() /
+                               "valtz-import-track" / JobId::make().str();
+          fs::create_directories(dir, remux_ec);
+          const fs::path kept = dir / (files[i].stem().string() + ".mov");
+          if (auto st = media::remux_with_software(from, kept, {}, {},
+                                                   at->second);
+              st.ok()) {
+            if (!made.empty()) {
+              fs::remove_all(made.parent_path(), remux_ec);
+            }
+            made = kept;
+            told.origin = files[i];
+            told.placement = project::Placement::Copy;
+            if (told.name.empty()) {
+              told.name = files[i].filename().string();
+            }
+          } else {
+            VALTZ_LOG_WARN("import", "{}: its audio track kept: {}",
+                           files[i].string(), st.error().message);
+          }
+        }
       }
       auto r = p->import_file(made.empty() ? files[i] : made, told);
       if (!made.empty()) {
@@ -7818,6 +7917,15 @@ Controller::dflash_drafter_of(const models::ModelEntry& m) const
   const auto* d = _catalog.find(jget<std::string>(vp, "dflash_drafter", ""));
   if (d && _store->info(*d).state == models::InstallState::Installed) {
     return d;
+  }
+  // Another drafter it can draft with too (catalog dflash_drafter_also:
+  // AtomicChat's Muse with the release's): where its own is not here.
+  for (const auto& id : jget(vp, "dflash_drafter_also", Json::array())) {
+    const auto* a = id.is_string() ? _catalog.find(id.get<std::string>())
+                                   : nullptr;
+    if (a && _store->info(*a).state == models::InstallState::Installed) {
+      return a;
+    }
   }
   if (const auto* was = _catalog.find(
           jget<std::string>(vp, "dflash_drafter_was", ""));
@@ -8130,6 +8238,7 @@ Controller::assistants() const
     if (const auto* d = dflash_drafter_of(*e)) {
       // What it holds beside the model at 8 and 4 bits (catalog
       // engine.vpipe.held_gb): the Drafter pop-up's sizes.
+      row["mtp_is_dflash"] = jget(vp, "mtp_is_dflash", false);
       row["dflash"] = {{"id", d->id},
                        {"name", d->name},
                        {"state", models::to_str(_store->info(*d).state)},
@@ -9061,6 +9170,13 @@ Controller::helper_params_(const models::ModelEntry& m) const
   if (const int r = jget(vp, "reasoning_tokens", 0); r > 0) {
     p["reasoning_tokens"] = r;
   }
+  // How its tower reads a clip's frames (catalog engine.vpipe.
+  // video_frames: Muse Glimmer's each alone, a token a 28-pixel cell, 256
+  // at most), for a summary's frames to be counted as it reads them.
+  if (const Json vf = jget(vp, "video_frames", Json());
+      vf.is_object()) {
+    p["video_frames"] = vf;
+  }
   // The dtype it computes in (catalog engine.vpipe.compute_dtype):
   // Ternary-Bonsai's f16, which holds its f16 scales exactly -- 0.0007
   // from the reference's fp32 against bf16's 0.011 (vpipe f34a6ce8).
@@ -9127,6 +9243,15 @@ Controller::helper_params_(const models::ModelEntry& m) const
         d && _store->info(*d).state == models::InstallState::Installed) {
       p["draft_model"] = _store->info(*d).path().string();
       p["draft_bits"] = _assistant_drafter_bits;
+    }
+  } else if (jget(vp, "mtp_is_dflash", false) && assistant_mtp(m)) {
+    // No MTP head: its "MTP" is its DFlash 2 drafter as released (catalog
+    // mtp_is_dflash, Muse Glimmer's) -- named, so one beside another
+    // model (the release's for AtomicChat's) drafts too; held as read.
+    if (const auto* d = dflash_drafter_of(m);
+        d && _store->info(*d).state == models::InstallState::Installed) {
+      p["draft_model"] = _store->info(*d).path().string();
+      p["draft_bits"] = 0;
     }
   }
   // Its EYES where its checkpoint carries none (catalog `eyes`: a GGUF's
@@ -13762,6 +13887,9 @@ Controller::upscaler_runs_(const models::ModelEntry& e) const
   if (kind == "relayvsr") {
     return _engine->supports(engine::kOpUpscaleRelay);
   }
+  if (kind == "seedvr2") {
+    return _engine->supports(engine::kOpUpscaleSeedVR2);
+  }
   if (kind == "esrgan") {
     return _engine->supports(engine::kOpUpscaleEsrgan);
   }
@@ -15125,6 +15253,17 @@ Controller::upscale_(const AssetOpRequest& req, project::Project& p,
     const auto* x2 = _catalog.find(jget<std::string>(up, "x2", ""));
     if (x2 && coming_(*x2)) {
       run = x2;
+    }
+  }
+  // SeedVR2's WEIGHTS (Settings › Upscaling): int8 runs ComfyUI's int8
+  // ConvRot file of the same transformer (catalog `upscale.int8`) where
+  // it is here (or coming) -- half the bytes, its arithmetic the fp16
+  // one's settings; else the fp16 file.
+  if (jget<std::string>(up, "kind", "") == "seedvr2" &&
+      jget<std::string>(tuning, "weights", "fp16") == "int8") {
+    const auto* i8 = _catalog.find(jget<std::string>(up, "int8", ""));
+    if (i8 && coming_(*i8)) {
+      run = i8;
     }
   }
   project::Recipe r;

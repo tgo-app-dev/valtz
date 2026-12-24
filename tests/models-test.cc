@@ -4004,6 +4004,63 @@ TEST(models, inkling_2_mini_is_a_helper_by_name)
   CHECK(listed);
 }
 
+// Muse Glimmer 1.5 30B: AtomicChat's uncensored GGUF Q4_K_M, a helper by
+// name only, fetched with the BF16 projector and the Q8_0 DFlash 2
+// drafter beside it (vpipe 229a5a3c's variant of three), installed when
+// all three are; it sees and watches clips -- each frame alone, a token a
+// 28-pixel cell, 256 at most -- drafts, always reasons, from 32 GB.
+TEST(models, muse_glimmer_is_a_helper_by_name_that_watches_clips)
+{
+  auto c = Catalog::builtin();
+  REQUIRE_OK(c);
+  const ModelEntry* m = c->find("muse-glimmer-1.5-30b-uncensored-q4km");
+  REQUIRE(m);
+  CHECK(m->role == "assistant" && m->by_name);
+  CHECK(m->has(Capability::PromptEnhance) && m->has(Capability::Caption) &&
+        m->has(Capability::VideoSummary));
+  CHECK(m->fetch_variant.rfind("GGUF Q4_K_M uncensored + mmproj", 0) == 0);
+  const Json vp = jget(m->engine, "vpipe", Json::object());
+  CHECK(jget(vp, "mtp", false) == true);
+  CHECK(jget(jget(vp, "thinking", Json()), "always", false));
+  CHECK(reasoning_room(*m, "off") == 4096);
+  const Json vf = jget(vp, "video_frames", Json());
+  CHECK(jget(vf, "cell", 0) == 28 && !jget(vf, "pairs", true) &&
+        jget(vf, "most", 0) == 256);
+  CHECK(!fits_as_assistant(*m, box(24)));
+  CHECK(fits_as_assistant(*m, box(32)) || fits_as_assistant(*m, box(64)));
+  auto root = test::temp_dir("models-muse");
+  const auto dir = root / m->hf_path;
+  std::filesystem::create_directories(dir);
+  ModelStore store({root});
+  std::ofstream(dir / "Muse-Glimmer-1.5-30B-Uncensored-Q4_K_M.gguf")
+      << "GGUF";
+  store.rescan();
+  CHECK(store.info(*m).state != InstallState::Installed);
+  std::ofstream(dir / "mmproj-Muse-Glimmer-1.5-30B-Uncensored-BF16.gguf")
+      << "GGUF";
+  store.rescan();
+  CHECK(store.info(*m).state == InstallState::Installed);
+  CHECK(store.info(*m).path() ==
+        dir / "Muse-Glimmer-1.5-30B-Uncensored-Q4_K_M.gguf");
+  // Its drafter is an entry of its own: not needed to run.
+  const ModelEntry* d = c->find("muse-glimmer-1.5-30b-uncensored-dflash2");
+  REQUIRE(d);
+  CHECK(store.info(*d).state != InstallState::Installed);
+  std::ofstream(dir / "dflash-Muse-Glimmer-1.5-30B-Q8_0.gguf") << "GGUF";
+  store.rescan();
+  CHECK(store.info(*d).state == InstallState::Installed);
+  CHECK(store.info(*m).state == InstallState::Installed);
+  CHECK(!pick_assistant(*c, store, box(64)) ||
+        pick_assistant(*c, store, box(64))->id != m->id);
+  bool listed = false;
+  for (const auto& f : c->families()) {
+    for (const auto& x : f.members) {
+      listed = listed || (f.id == "helpers" && x.model == m->id);
+    }
+  }
+  CHECK(listed);
+}
+
 // The llama.cpp GGUFs vpipe a12871d4 reads, offered as the agent's models
 // by name: DeepSeek V4.1 Flash's IQ2_XXS (AtomicChat) -- its n-gram table a
 // record of its own (ISTA-DASLab's), needed beside it and downloaded with

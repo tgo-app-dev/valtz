@@ -672,11 +672,8 @@ extension AppModel {
             assetId: stageAssetId, baseURL: stageBaseURL,
             baseOriginal: stageBaseOriginal, beforeBase: stageBeforeBase,
             currentSlot: currentSlot, currentAside: currentAside) : nil
-        // What the picture to edit was given in the Adjust panel goes with
-        // it; B, when the result lands, is the picture as the model got it.
-        let baseAdjust = baseAttachment
-            .flatMap { baseAdjustments[Self.fileKey($0.url)] }
-            .flatMap { $0.isIdentity ? nil : $0 }
+        // B, when the result lands, is the picture as the model got it:
+        // its look is its edited copy's (shown on the stage), its crop here.
         let baseCrop = baseAttachment
             .flatMap { baseCrops[Self.fileKey($0.url)] }
             .flatMap { $0.isIdentity ? nil : $0 }

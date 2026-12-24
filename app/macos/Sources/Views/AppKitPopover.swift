@@ -196,7 +196,7 @@ private struct AppKitPopover<Content: View>: NSViewRepresentable {
         let anchor = anchor
         let edge = edge
         let fitted = fitted
-        let show = { [weak v] in
+        let show: @MainActor () -> Void = { [weak v, c] in
             guard let v, presented.wrappedValue, c.popover == nil,
                   v.window != nil, v.bounds.width > 0,
                   v.bounds.height > 0 else { return }

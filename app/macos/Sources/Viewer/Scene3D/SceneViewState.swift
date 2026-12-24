@@ -49,7 +49,12 @@ final class SceneViewState {
     /// Looking through the scene's camera.
     var throughCamera = false
     var shading = SceneRenderer.Shading.clay
+    /// The viewport's OVERLAYS: the grid and axes, cameras, lights and the
+    /// selection's outline -- what is not in the scene's picture.
+    var overlays = true
     var selection: Set<String> = []
+    /// The timeline's objects folded shut (their children out of sight).
+    var folded: Set<String> = []
     var tool = Tool.select
     /// A place being dragged, by object: drawn, not yet the core's.
     var overrides: [String: ScenePlan.Transform] = [:]
@@ -75,6 +80,7 @@ final class SceneViewState {
         var shading: SceneRenderer.Shading
         var selection: Set<String>
         var through: Bool
+        var overlays: Bool
         var tool: Tool
         var overrides: [String: ScenePlan.Transform]
     }
@@ -82,7 +88,8 @@ final class SceneViewState {
     var signature: Signature {
         Signature(revision: revision, camera: camera, frame: frame,
                   shading: shading, selection: selection,
-                  through: throughCamera, tool: tool, overrides: overrides)
+                  through: throughCamera, overlays: overlays, tool: tool,
+                  overrides: overrides)
     }
 
     /// The scene's camera to look through (the plan's), if any.
@@ -109,12 +116,17 @@ final class SceneViewState {
             let view = simd_double4x4(columns: (
                 SIMD4(rt[0], 0), SIMD4(rt[1], 0), SIMD4(rt[2], 0),
                 SIMD4(it, 1)))
-            let lens = SceneLens(view: view, eye: t, fov: c.cameraFov,
-                                 ortho: c.cameraOrtho,
-                                 orthoHeight: c.cameraOrthoHeight,
+            // Its FRAME fitted in the view: where the view is narrower,
+            // the frame's width fills it -- the lens seen wider in height.
+            let widen = max(1, plan.frameAspect / max(1e-6, aspect))
+            let fov = 2 * atan(tan(c.cameraFov * .pi / 360) * widen)
+                * 180 / .pi
+            let oh = c.cameraOrthoHeight * widen
+            let lens = SceneLens(view: view, eye: t, fov: fov,
+                                 ortho: c.cameraOrtho, orthoHeight: oh,
                                  near: c.cameraNear, far: c.cameraFar)
             return (view, lens.projection(aspect: aspect), t, c.cameraOrtho,
-                    c.cameraOrthoHeight, c.cameraFov)
+                    oh, fov)
         }
         return (camera.view(), camera.projection(aspect: aspect), camera.eye,
                 camera.ortho, camera.orthoHeight(), camera.fov)
@@ -130,6 +142,16 @@ final class SceneViewState {
             selection: helpers ? selection : [], overrides: overrides,
             helpers: helpers,
             throughCamera: throughCamera ? plan.camera : "")
+    }
+
+    /// Where the camera's frame lies in a view of `size` (through it).
+    func cameraFrame(in size: CGSize) -> CGRect {
+        let a = plan.frameAspect
+        let va = size.width / max(1, size.height)
+        let w = va > a ? size.height * a : size.width
+        let h = va > a ? size.height : size.width / a
+        return CGRect(x: (size.width - w) / 2, y: (size.height - h) / 2,
+                      width: w, height: h)
     }
 
     // MARK: The core

@@ -986,6 +986,8 @@ struct TuningPanel: View {
         case "read_at": String(localized: "Read at")
         case "window": String(localized: "Keyframe window")
         case "model_scale": String(localized: "Model scale")
+        case "weights": String(localized: "Weights")
+        case "temporal_overlap": String(localized: "Chunk overlap")
         case "creativity": String(localized: "Creativity")
         case "controlnet_scale": String(localized: "ControlNet strength")
         default: key
@@ -1084,6 +1086,8 @@ struct TuningPanel: View {
         case "read_at": String(localized: "What it reads: it makes exactly four times that")
         case "window": String(localized: "A keyframe every this many frames, less one")
         case "model_scale": String(localized: "At 2x or less: the 2x model, or the 4x fitted down")
+        case "weights": String(localized: "Its transformer's file: fp16, or ComfyUI's int8")
+        case "temporal_overlap": String(localized: "Latent frames a clip's chunks share, cross-faded")
         case "creativity": String(localized: "0 faithful to the picture ... 8 invents the most detail")
         case "controlnet_scale": String(localized: "How closely a clip follows its control clip")
         default: ""
@@ -1146,6 +1150,8 @@ struct TuningPanel: View {
         case "generate_at": String(localized: "MiniMax-H3-Image works best from 4 to 20 megapixels. As released, a size under 4 megapixels is made on a 4-megapixel canvas of the same shape and resized back, so a 1024 × 1024 picture takes as long as a 2048 × 2048 one. The Size Asked makes it at its own size: several times faster, outside the range the model was trained at.")
         case "read_at": String(localized: "RelayVSR makes exactly four times the frames it reads. Its Own Size, the default, reads the clip as it is wherever four times that reaches the size shown, then fits the four-times frames down to it by lanczos: all of the clip's detail read, at more memory and time. A Quarter of the Size reads the clip at a quarter of the size it is shown at, so a layer scaled 2x is read at half its clip's size: the least memory and time. Its memory grows with the frames it reads: about 12 GB at 480 × 270 read, 22 GB at 960 × 540, 32 GB at 1280 × 720.")
         case "creativity": String(localized: "Kandinsky ImageSR 2.0's presets, as its release calibrates them: each level a time step the model was trained at, how far its one step may move from the picture. Low keeps it faithful -- sharper edges, cleaner texture, little else changed; high invents more detail and can change what is there, faces and lettering among it. 4, the release's default, sits between. The levels differ by its factor (2x, 4x): 4 is a stronger step at 4x.")
+        case "weights": String(localized: "Which file of SeedVR2's transformer runs. fp16 is the release's arithmetic. int8 is ComfyUI's int8 ConvRot repack of the same transformer: half the bytes to read and hold, its codes widened as each product runs (or run as stored on an M5's Per Token tiers) -- a little further from the reference. Needs that file, in Settings › Capabilities › Upscalers.")
+        case "temporal_overlap": String(localized: "SeedVR2 restores a clip a chunk of frames at a time -- as many as this Mac holds. Where a clip takes more than one chunk, this many latent frames (four frames each) are shared by neighbouring chunks and cross-faded, so the joins do not show as a step. 0, as ComfyUI's template, joins them end to end. More overlap is more work.")
         case "model_scale": String(localized: "Where a layer is scaled up 2x or less, which RelayVSR makes it. The 2x model -- RelayVSR retrained by the LightX2V team for exactly twice the size, in ComfyUI's int8 files -- reads the frames as they are and makes twice them: about a third of the time and half the memory of the 4x model. The 4x model makes four times the frames and fits them down by lanczos; some find its detail finer at 2x, fur and foliage especially. Past 2x the 4x model runs either way. Needs RelayVSR 2x, in Settings › Capabilities › Upscalers.")
         case "controlnet_scale": String(localized: "With a clip in the prompt's row marked Control Clip, MiniMax H3 FL2VA follows its edges, depth or pose through alibaba-pai's ControlNet Union 2.0: each control block's output is scaled by this before it is added to the main stack. 1, as released, follows the control most closely; lower lets the words and the model's own motion take over; 0 turns it off. Only a clip with a control clip reads it.")
         case "window": String(localized: "RelayVSR's large model writes a keyframe every this many frames less one (16: every 15th, as released), and its small decoder makes every frame against the two keyframes around it. Larger is faster, leaning more on the small decoder; smaller runs the large model more often. A frame comes out at most this many frames after it went in.")
@@ -1232,6 +1238,8 @@ struct TuningPanel: View {
         case ("read_at", "source"): String(localized: "Its Own Size")
         case ("model_scale", "x4"): String(localized: "4x, Fitted Down")
         case ("model_scale", "x2"): String(localized: "The 2x Model")
+        case ("weights", "fp16"): String(localized: "fp16")
+        case ("weights", "int8"): String(localized: "int8")
         case ("lm_weights", "auto"): String(localized: "Auto")
         case ("lm_weights", "bits4"): String(localized: "4-bit")
         case ("lm_weights", "bits8"): String(localized: "8-bit")
@@ -1346,6 +1354,10 @@ struct TuningPanel: View {
             String(localized: "Four times made, fitted down: finer detail, more time")
         case ("model_scale", "x2"):
             String(localized: "Made at twice: faster, less memory")
+        case ("weights", "fp16"):
+            String(localized: "The release's arithmetic")
+        case ("weights", "int8"):
+            String(localized: "ComfyUI's int8 ConvRot: half the bytes, lossy")
         default: ""
         }
     }

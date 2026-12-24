@@ -23,6 +23,7 @@ struct SimpleView: View {
     @State private var area: CGRect = .null
     /// A tile dragged over Gen's mark (its empty stage).
     @State private var genMarkTargeted = false
+    @State private var sceneDropTargeted = false
 
     /// The most the composer stands in a short window: the stage keeps
     /// 58% of the editor's height on Gen -- its picture, the scrubber
@@ -82,6 +83,23 @@ struct SimpleView: View {
                             // whole room (DESIGN §6c).
                             SceneStage(model: model,
                                        topClear: model.genMode ? 44 : 0)
+                                // A mesh or a cloud dropped in: an object
+                                // of the scene (StageDrop).
+                                .onDrop(of: DroppedMedia.dropTypes,
+                                        delegate: StageDrop(
+                                            model: model,
+                                            targeted: $sceneDropTargeted))
+                                .overlay {
+                                    if sceneDropTargeted {
+                                        RoundedRectangle(
+                                            cornerRadius:
+                                                model.stageCornerRadius,
+                                            style: .continuous)
+                                            .strokeBorder(Color.accentColor,
+                                                          lineWidth: 3)
+                                            .allowsHitTesting(false)
+                                    }
+                                }
                         } else if model.genMode && model.genMarkupCopy == nil
                                     && !model.genReferencePreview {
                             GenStage(model: model)
@@ -630,7 +648,7 @@ struct StageDrop: DropDelegate {
         if !DroppedMedia.rows(pb).isEmpty { return true }
         return p.made > 0 || p.files.contains {
             AppModel.isProjectFile($0)
-                || PromptTextView.kind(of: $0) != "file"
+                || AppModel.stageDropKind($0) != "file"
         }
     }
 

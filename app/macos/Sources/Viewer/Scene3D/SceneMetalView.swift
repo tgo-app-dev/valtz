@@ -106,7 +106,8 @@ final class SceneMTKView: MTKView, MTKViewDelegate {
         let size = drawableSize
         s.drawableSize = size
         let st = s.frameState(
-            aspect: Double(size.width / max(1, size.height)), helpers: true)
+            aspect: Double(size.width / max(1, size.height)),
+            helpers: s.overlays)
         let bg = SceneRenderer.background(st)
         clearColor = MTLClearColor(red: bg.x, green: bg.y, blue: bg.z,
                                    alpha: 1)

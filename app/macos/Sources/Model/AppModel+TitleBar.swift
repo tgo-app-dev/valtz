@@ -163,6 +163,7 @@ extension AppModel {
         case "scene.unkey": String(localized: "Remove Key")
         case "scene.camera": String(localized: "Set Active Camera")
         case "scene.length": String(localized: "Scene Length")
+        case "scene.frame": String(localized: "Scene Frame")
         case "scene.background": String(localized: "Scene Background")
         case "layer.group": String(localized: "Group Layers")
         case "layer.ungroup": String(localized: "Ungroup Layers")

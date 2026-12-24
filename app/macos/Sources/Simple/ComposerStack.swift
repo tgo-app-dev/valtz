@@ -77,7 +77,7 @@ struct ComposerStack: View {
     @State private var captureGhost: CGRect?
     @State private var ghostFlying = false
     /// The prompt card's coordinates: the card and the row's thumbnails.
-    static let cardSpace = "promptCard"
+    nonisolated static let cardSpace = "promptCard"
     /// The card last opened: it stays in front while it closes.
     @State private var lastPanel: ComposerPanel = .generate
     /// The card closing: kept built while its drawer shuts.

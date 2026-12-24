@@ -27,7 +27,18 @@ extension AppDelegate {
                     .map(String.init)
                 let arg = kv.count > 1 ? kv[1] : ""
                 switch kv[0] {
-                case "prompt": m.setPrompt(arg)
+                // "prompt:<text>" the box's words; "prompt:video|image|
+                // audio|agent" that target's box with the keyboard in
+                // it, as View › Video Prompt ... does (⌘1 to ⌘4: a
+                // background run's menu items take no key) -- the
+                // line's `target=`, `fr=`. One case: a second "prompt"
+                // below was never reached.
+                case "prompt":
+                    if let t = Modality(rawValue: arg) {
+                        m.focusPrompt(t)
+                    } else {
+                        m.setPrompt(arg)
+                    }
                 case "start": m.start()
                 // The project closed while tasks run -- asked
                 // (VALTZ_SNAPSHOT_STOP_TASKS), stopped, waited
@@ -375,11 +386,16 @@ extension AppDelegate {
                         m.genShelf == .tray ? tray : lib)
                     case "compare": m.toggleGenCompare()
                     // "gen:mode:<a|b|sideBySide|stacked|wipe|
-                    // wipeHorizontal|difference>": the compare's bar.
+                    // wipeHorizontal|difference>": the compare's bar;
+                    // "gen:mode:parallel|serial": Start's menu's Mode
+                    // (one case: a second "mode" below was never
+                    // reached).
                     case "mode":
                         if parts.count > 1,
                            let md = CompareMode(rawValue: parts[1]) {
                             m.setGenCompareMode(md)
+                        } else {
+                            m.setBatchMode(parts.count > 1 ? parts[1] : "")
                         }
                     // "gen:grab", "gen:interp", "gen:sr:<model|auto>:
                     // <scale>", "gen:srpanel": the stage's one item's
@@ -683,8 +699,6 @@ extension AppDelegate {
                     case "count": m.setBatchCount(n)
                     case "seeds": m.setBatchSeeds(parts.count > 1
                                                   ? parts[1] : "")
-                    case "mode": m.setBatchMode(parts.count > 1
-                                                ? parts[1] : "")
                     case "batch":
                         m.setBatchCount(n)
                         m.startBatch(on: .init(kind: .here))
@@ -723,13 +737,6 @@ extension AppDelegate {
                     try? await Task.sleep(for: .milliseconds(400))
                     FileHandle.standardError.write(Data(
                         "snapshot: gen \(arg) tray=\(m.trayItems.map { "\($0.kind.prefix(1))\($0.isScratch ? "" : "+")" }.joined(separator: ",")) library=\(m.libraryItems.count) stage=\(m.genStage.count)/\(m.genStageAssets.count) picked=\(m.genSelection.count) running=\(m.runningBatchAssets.count) shelf=\(m.genShelf.rawValue) compare=\(m.genCompare) markup=\(m.genMarkupCopy != nil) playing=\(m.genPlayback.playing) clipsMuted=\(m.genPlayback.clipsMuted) heard=\(m.genPlayback.heard.map { h in m.genStageAssets.filter { m.genPlayback.players[$0.id] != nil }.firstIndex { $0.id == h }.map { String($0 + 1) } ?? "?" } ?? "-") silent=\(m.genPlayback.silent) muted=\(m.genStageAssets.compactMap { a in m.genPlayback.players[a.id].map { $0.isMuted ? "m" : "S" } }.joined()) menu=\(m.genPlayback.soundMenuOpen) at=\(String(format: "%.2f", m.genPlayback.time))/\(String(format: "%.2f", m.genPlayback.duration)) zoom=\(m.genZoomable ? (m.genZoom.map { String(format: "%.2f", $0) } ?? "fit") + "@" + String(format: "%.2f", m.genFitZoom) + "+" + String(format: "%.0f,%.0f", m.genPan.width, m.genPan.height) : "-") batch=\(m.batchCount)/\(m.batchSeeds)/\(m.batchMode) previews=\(m.batchPreviews.count) clips=\(m.taskClips.values.map { "\($0.frames.count)f@\($0.step)" }.joined(separator: ",")) prompts=\(m.trayPrompts.map { "\($0.original != nil ? "e" : "p")\($0.made)" }.joined(separator: ",")) box=\(m.prompt.prefix(40).replacingOccurrences(of: " ", with: "_")) tasks=\(m.tasks.map { "\($0.badge):\($0.state)" }.joined(separator: ",")) notice=\((m.banner ?? "").prefix(60).replacingOccurrences(of: " ", with: "_")) stopped=\(m.batchStopped.count) offersCompare=\(m.genOffersCompare) tools=\(m.genToolAsset != nil) trim=\(m.genTrimShown.map { t in "\(t.markIn.map(String.init) ?? "-")-\(t.markOut.map(String.init) ?? "-")/\(t.length)@\(t.rate.num)/\(t.rate.den):\(m.genTrimAudioRate)" } ?? "-") crop=\(m.genCropShown.map { c in let o = c.output; return "\(Int(c.rect.minX)),\(Int(c.rect.minY)),\(Int(c.rect.width))x\(Int(c.rect.height)):\(c.ratio.rawValue):\(c.shownOrientation.rawValue):\(Int(o.width))x\(Int(o.height))" } ?? "-") stageKinds=\(m.genStageAssets.map { $0.isComposition ? "T" : String($0.kind.prefix(1)) }.joined()) played=\(m.genPlayback.players.count) row=\(m.promptAttachments.map { "\($0.kind.prefix(1))\($0.continues ? ">" : "")\($0.through ? "T" : $0.fromLatents ? "L" : "")" }.joined(separator: ",")) model=\(m.modelChoice) making=\(m.genStageAssets.filter { !$0.isMade }.map { m.genStagePlaceholderSource[$0.id] != nil ? "tool" : "gen" }.joined(separator: ",")) mode=\(m.genMode) targets=\(m.modalities.map(\.rawValue).joined(separator: ","))\n".utf8))
-                // "prompt:video|image|audio|agent": View › Video
-                // Prompt, ... (⌘1 to ⌘4: a background run's menu
-                // items take no key) -- the line's `target=`, `fr=`.
-                case "prompt":
-                    if let t = Modality(rawValue: arg) {
-                        m.focusPrompt(t)
-                    }
                 case "viewonly":
                     switch arg {
                     case "eye": m.showViewOnly()
@@ -739,6 +746,19 @@ extension AppDelegate {
                 // Valtz hidden (Hide Valtz, ⌘H) and shown again,
                 // the keyboard left where it is: a task landing
                 // while its window is out of sight.
+                // "audiotrack:<n>|cancel|state": the import's audio-track
+                // card answered (n from 0), or only read -- printing
+                // `snapshot: audio-track asked=<file> tracks= answered=`.
+                case "audiotrack":
+                    let asked = m.audioTrackAsk
+                    let tracks = asked?.tracks.map {
+                        AudioTrackChooser.name($0) + "/"
+                            + AudioTrackChooser.detail($0)
+                    }.joined(separator: "|") ?? "-"
+                    if asked != nil, arg != "state" {
+                        m.answerAudioTrack(arg == "cancel" ? nil : Int(arg))
+                    }
+                    print("snapshot: audio-track asked=\(asked?.file.lastPathComponent ?? "-") tracks=\(tracks) answered=\(arg == "state" ? "-" : arg)")
                 case "hide": NSApp.hide(nil)
                 case "unhide": NSApp.unhideWithoutActivation()
                 // "memory:<s>": RAM's popover opened while the task

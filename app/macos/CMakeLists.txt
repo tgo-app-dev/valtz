@@ -100,6 +100,7 @@ set(VALTZ_APP_SOURCES
   Sources/Model/AppModel+Memory.swift
   Sources/Model/AppModel+Projects.swift
   Sources/Model/AppModel+Scene3D.swift
+  Sources/Model/AppModel+SceneTimeline.swift
   Sources/Model/AppModel+References.swift
   Sources/Model/AppModel+Stage.swift
   Sources/Model/AppModel+StagedMedia.swift
@@ -132,6 +133,8 @@ set(VALTZ_APP_SOURCES
   Sources/Views/InspectorView.swift
   Sources/Views/CanvasSize.swift
   Sources/Views/CompositionInfo.swift
+  Sources/Views/SceneObjectInfo.swift
+  Sources/Views/AudioTrackChooser.swift
   Sources/Views/TilePlayer.swift
   Sources/Views/GenShelf.swift
   Sources/Views/AtlasTitleBar.swift

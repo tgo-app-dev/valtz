@@ -19,6 +19,22 @@ struct ScenePlan: Equatable {
         var interp: KeyInterp
     }
 
+    struct Lens: Equatable {
+        var focal = 50.0        // mm
+        var sensorWidth = 36.0  // mm
+        var fStop = 2.8
+    }
+
+    struct LightSize: Equatable {
+        var radius = 0.1        // m: a point's, a spot's
+        var angle = 0.526       // degrees: a sun's
+        var spotAngle = 45.0    // degrees, the cone's whole angle
+        var spotBlend = 0.15
+        var shape = "square"    // an area's: square rectangle disk ellipse
+        var size = 1.0          // m
+        var sizeY = 1.0
+    }
+
     struct Object: Equatable, Identifiable {
         var id: String
         var name: String
@@ -41,6 +57,10 @@ struct ScenePlan: Equatable {
         var lightType: String
         var lightColor: SIMD3<Double>
         var lightPower: Double
+        /// What Information shows and sets (DESIGN §6c): a camera's lens,
+        /// a light's size -- as the core's IR has them.
+        var lens = Lens()
+        var lightSize = LightSize()
         var baseColor: SIMD4<Double>?
         var metallic: Double
         var roughness: Double
@@ -67,6 +87,8 @@ struct ScenePlan: Equatable {
                 && a.lightType == b.lightType
                 && a.lightColor == b.lightColor
                 && a.lightPower == b.lightPower
+                && a.lens == b.lens && a.lightSize == b.lightSize
+                && a.cameraOrthoHeight == b.cameraOrthoHeight
                 && a.baseColor == b.baseColor && a.missing == b.missing
                 && a.backdrop == b.backdrop
                 && a.shading.map { $0?.material }
@@ -134,6 +156,9 @@ struct ScenePlan: Equatable {
     var animated = false
     var background = SIMD3<Double>(0.05, 0.05, 0.05)
     var camera = ""
+    /// Its FRAME (DESIGN §6c), in pixels: what the scene's camera sees.
+    var frameSize = SIMD2<Double>(1920, 1280)
+    var frameAspect: Double { frameSize.x / max(1, frameSize.y) }
     var objects: [Object] = []
     /// The programs its shaded objects are drawn with, by material.
     var programs: [String: ShadedProgram] = [:]
@@ -224,6 +249,10 @@ struct ScenePlan: Equatable {
                                  b[2].doubleValue)
         }
         p.camera = j["camera"] as? String ?? ""
+        if let f = j["frame"] as? [NSNumber], f.count == 2,
+           f[0].doubleValue > 0, f[1].doubleValue > 0 {
+            p.frameSize = SIMD2(f[0].doubleValue, f[1].doubleValue)
+        }
         if let v = j["view_from"] as? [String: Any],
            let e = v["eye"] as? [Double], e.count == 3,
            let f = v["forward"] as? [Double], f.count == 3 {
@@ -236,6 +265,9 @@ struct ScenePlan: Equatable {
         func v3(_ a: Any?, _ d: SIMD3<Double>) -> SIMD3<Double> {
             guard let a = a as? [NSNumber], a.count == 3 else { return d }
             return SIMD3(a[0].doubleValue, a[1].doubleValue, a[2].doubleValue)
+        }
+        func num(_ a: Any?, _ d: Double) -> Double {
+            (a as? NSNumber)?.doubleValue ?? d
         }
         for o in j["objects"] as? [[String: Any]] ?? [] {
             var keys: [Key] = []
@@ -290,6 +322,18 @@ struct ScenePlan: Equatable {
                 lightColor: v3(light?["color"], .one),
                 lightPower: (light?["power"] as? NSNumber)?.doubleValue
                     ?? 1000,
+                lens: Lens(
+                    focal: num(cam?["focal_length"], 50),
+                    sensorWidth: num(cam?["sensor_width"], 36),
+                    fStop: num(cam?["f_stop"], 2.8)),
+                lightSize: LightSize(
+                    radius: num(light?["radius"], 0.1),
+                    angle: num(light?["angle"], 0.526),
+                    spotAngle: num(light?["spot_angle"], 45),
+                    spotBlend: num(light?["spot_blend"], 0.15),
+                    shape: light?["shape"] as? String ?? "square",
+                    size: num(light?["size"], 1),
+                    sizeY: num(light?["size_y"], 1)),
                 baseColor: base,
                 metallic: (mat?["metallic"] as? NSNumber)?.doubleValue ?? 0,
                 roughness: (mat?["roughness"] as? NSNumber)?.doubleValue

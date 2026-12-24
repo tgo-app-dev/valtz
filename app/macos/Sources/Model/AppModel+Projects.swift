@@ -281,7 +281,7 @@ extension AppModel {
         guard let core, let projectId else { return }
         let r = core.assetOp(project: projectId, "new-composition", [
             "still": still, "width": width, "height": height,
-            "as_project": true, "name": projectName ?? "",
+            "as_project": true, "name": projectName,
         ])
         guard r.ok, let id = r["asset"] as? String else {
             flash(r.message, level: .error)
@@ -510,28 +510,124 @@ extension AppModel {
         // An import ADDS: let through while an agent works, as the core's
         // hold lets it -- a picture attached to a chat's words beside the
         // agent with Valtz's tools (DESIGN §9b).
+        // A movie that may hold several audio tracks: read first, and
+        // asked which one to keep where it does (importAskingTrack).
+        let asks = fresh.filter(Self.mayHoldAudioTracks)
+        for u in asks { importAskingTrack(u, placement: placement) }
+        let now = fresh.filter { !Self.mayHoldAudioTracks($0) }
+        guard !now.isEmpty else { return nil }
         var req: [String: Any] = ["project": projectId,
-                                  "paths": fresh.map { $0.path }]
+                                  "paths": now.map { $0.path }]
         if let placement { req["placement"] = placement }
         let r = core.importFiles(req)
-        if !r.ok { note("error", r.message) }
-        return r["job"] as? String
+        if !r.ok {
+            note("error", r.message)
+            flash(r.message, level: .error)
+        }
+        let job = r["job"] as? String
+        if let job { for u in now { importJobs[u.path] = job } }
+        return job
+    }
+
+    /// A movie -- a QuickTime or MPEG-4 file, a Matroska, a WebM, an
+    /// AVI -- whose audio tracks are read before it is imported.
+    nonisolated static func mayHoldAudioTracks(_ url: URL) -> Bool {
+        if remuxKind(url) == "video" { return true }
+        return ["mov", "mp4", "m4v"].contains(url.pathExtension.lowercased())
+    }
+
+    /// `url` imported once its audio tracks are read -- a Matroska's
+    /// streams copied first, which takes a while for a long one: said --
+    /// the person asked which to keep where there are several (Cancel:
+    /// not imported, said).
+    func importAskingTrack(_ url: URL, placement: String?) {
+        guard let core, let projectId else { return }
+        importsAsking.insert(url.path)
+        let slow = Self.remuxKind(url) != nil
+        if slow {
+            flash(String(localized: "Reading the audio tracks of \(url.lastPathComponent)…"))
+        }
+        Task { @MainActor [weak self] in
+            let path = url.path
+            let r = await Task.detached {
+                core.assetOp(project: projectId, "audio-tracks",
+                             ["path": path])
+            }.value
+            guard let self else { return }
+            let tracks = DTO.decode([AudioTrackDTO].self, r["tracks"]) ?? []
+            if slow, self.notice?.text.hasSuffix(url.lastPathComponent + "…")
+                == true {
+                self.dismissNotice()
+            }
+            var choice: Int? = -1
+            if tracks.count > 1 {
+                choice = await self.askAudioTrack(url, tracks)
+            }
+            defer { self.importsAsking.remove(path) }
+            guard let choice else {
+                self.flash(String(localized: "Not imported: \(url.lastPathComponent)"))
+                return
+            }
+            // Unreadable here: the import says why, as for any file.
+            var req: [String: Any] = ["project": projectId, "paths": [path]]
+            if let placement { req["placement"] = placement }
+            if choice >= 0 { req["audio_tracks"] = [path: choice] }
+            let j = core.importFiles(req)
+            if !j.ok {
+                self.flash(j.message, level: .error)
+            } else if let job = j["job"] as? String {
+                self.importJobs[path] = job
+            }
+        }
+    }
+
+    /// The floating card's question: which audio track (nil: Cancel).
+    func askAudioTrack(_ url: URL, _ tracks: [AudioTrackDTO]) async -> Int? {
+        // One question at a time: the next waits for the one before.
+        while audioTrackAsk != nil {
+            try? await Task.sleep(for: .milliseconds(200))
+        }
+        return await withCheckedContinuation { c in
+            audioTrackAnswer = c
+            withAnimation(Self.motion) {
+                audioTrackAsk = AudioTrackAsk(file: url, tracks: tracks)
+            }
+        }
+    }
+
+    func answerAudioTrack(_ index: Int?) {
+        let c = audioTrackAnswer
+        audioTrackAnswer = nil
+        withAnimation(Self.motion) { audioTrackAsk = nil }
+        c?.resume(returning: index)
     }
 
     /// The assets files become as their import lands, in their order:
     /// polled, as a drop on the stage waits for its file, until each has
     /// one, the import failed, or a minute went by (nil for those).
     func importedAssets(_ files: [URL], job: String?) async -> [String?] {
-        for _ in 0..<600 {
+        var quiet = 0
+        while true {
             let ids = files.map { asset(forFile: $0)?.id }
             if !ids.contains(nil) { return ids }
-            if let job, let s = jobs[job]?.state,
-               s == "failed" || s == "cancelled" {
-                return ids
+            // Each file still to come: asked about, or its import (this
+            // one's, or its own after its tracks were chosen) under way.
+            // A long import is waited for whole -- a minute's cap left a
+            // long clip out of Gen's tray.
+            let waiting = files.indices.filter { ids[$0] == nil }.contains {
+                let p = files[$0].path
+                if importsAsking.contains(p) { return true }
+                guard let j = importJobs[p] ?? job,
+                      let s = jobs[j]?.state else { return false }
+                return s != "failed" && s != "cancelled"
+                    && s != "finished"
             }
+            quiet = waiting ? 0 : quiet + 1
+            // Nothing under way for a second and a half: what came, came
+            // (a finished job's asset reaches the list a moment later).
+            if quiet > 15 { return ids }
             try? await Task.sleep(for: .milliseconds(100))
         }
-        return files.map { asset(forFile: $0)?.id }
     }
 
     /// What a drop made a file of (DroppedMedia: a promised file, bytes,

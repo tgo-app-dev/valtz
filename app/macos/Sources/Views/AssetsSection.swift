@@ -62,7 +62,8 @@ extension AppModel {
     /// too.
     var listedAssets: [AssetDTO] {
         assets.filter {
-            ($0.head > 0 || $0.isComposition || task(of: $0.id) != nil)
+            ($0.head > 0 || $0.isComposition || $0.kind == "scene"
+             || task(of: $0.id) != nil)
                 && $0.op != "project" && !$0.isProject
                 && !$0.isHidden
         }
@@ -948,6 +949,17 @@ extension AppModel {
         guard !refusedForAgent(), !refusedForColorTarget() else {
             return false
         }
+        // A 3-D composition on the stage: a mesh or a cloud goes IN it,
+        // an object at the middle, selected (DESIGN §6c); nothing else
+        // does.
+        if sceneOnStage, sceneEditable {
+            guard a.kind == "mesh" || a.kind == "gaussians" else {
+                flash(String(localized: "Only meshes and 3-D Gaussians go in a 3-D composition."), level: .warning)
+                return false
+            }
+            addAssetToScene(id)
+            return true
+        }
         guard a.kind == "image" || a.kind == "video" || a.kind == "audio"
         else {
             flash(String(localized: "Text does not go on the stage: put it in the prompt."), level: .warning)
@@ -1025,8 +1037,10 @@ extension AppModel {
         guard !refusedForAgent(), !refusedForColorTarget() else {
             return false
         }
+        let kinds = sceneOnStage && sceneEditable
+            ? ["scene3d"] : ["image", "video", "audio"]
         guard let url = urls.first(where: {
-            ["image", "video", "audio"].contains(PromptTextView.kind(of: $0))
+            kinds.contains(Self.stageDropKind($0))
         }) else { return false }
         if let a = asset(forFile: url) { return dropAssetOnStage(a.id) }
         importFiles([url])
@@ -1041,6 +1055,13 @@ extension AppModel {
             }
         }
         return true
+    }
+
+    /// A file's kind for the stage: a picture, a clip, a sound -- or a
+    /// 3-D file (a mesh's, a cloud's) as a 3-D composition takes it.
+    static func stageDropKind(_ url: URL) -> String {
+        ["glb", "gltf", "ply", "splat"].contains(url.pathExtension.lowercased())
+            ? "scene3d" : PromptTextView.kind(of: url)
     }
 
     /// The stage dragged into the prompt: what it shows CAPTURED -- every
@@ -1077,7 +1098,8 @@ extension AppModel {
               let s = stageStack ?? assets.first(where: {
                   $0.id == stageAssetId }) else { return nil }
         flushPanels()
-        let name = s.op == "project" ? (projectName ?? s.name) : s.name
+        let name = s.op == "project" && !projectName.isEmpty
+            ? projectName : s.name
         var extra: [String: Any] = [
             "asset": s.id,
             "name": String(localized: "\(name), captured"),
@@ -2076,8 +2098,7 @@ private struct AssetRow: View {
     /// The list's row: a small picture, the name and what it is, its
     /// badges and buttons after.
     private var rowLayout: some View {
-        let a = asset
-        return HStack(spacing: 8) {
+        HStack(spacing: 8) {
             thumbnail(side: 36)
             VStack(alignment: .leading, spacing: 1) {
                 HStack(spacing: 4) {

@@ -143,6 +143,16 @@
         }
       }
     },
+    "%@ channels" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "%@ 声道"
+          }
+        }
+      }
+    },
     "%@ Copy" : {
       "localizations" : {
         "zh-Hans" : {
@@ -179,6 +189,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "正在播放 %@ 的声音"
+          }
+        }
+      }
+    },
+    "%@ is not downloaded: it decodes without a drafter until it is." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "%@ 尚未下载：下载前不使用草稿模型解码。"
           }
         }
       }
@@ -2888,12 +2908,32 @@
         }
       }
     },
+    "3-D" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "3D"
+          }
+        }
+      }
+    },
     "3-D Gaussians" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "3D 高斯"
+          }
+        }
+      }
+    },
+    "3-D Object" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "3D 对象"
           }
         }
       }
@@ -3196,6 +3236,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "3D 场景：将 three.js 程序的场景作为 3D 合成，由视口绘制，而不是图片"
+          }
+        }
+      }
+    },
+    "A cone of light along the way it faces: its size the cone's whole angle, its blend how softly the edge falls off." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "沿朝向射出的一束锥形光：大小为锥体的整个角度，混合决定边缘衰减得多柔和。"
           }
         }
       }
@@ -4246,12 +4296,72 @@
         }
       }
     },
+    "Area" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "面光"
+          }
+        }
+      }
+    },
+    "Aspect Ratio" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "宽高比"
+          }
+        }
+      }
+    },
+    "Build Prompt: this segment's prompt from what falls in it, at the times its model counts" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "生成提示词：按此片段中的内容和其模型计算的时间写出它的提示词"
+          }
+        }
+      }
+    },
+    "Choose an Audio Track" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "选择音轨"
+          }
+        }
+      }
+    },
     "Choose which one is heard" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "选择要听哪一个"
+          }
+        }
+      }
+    },
+    "Chunk overlap" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "片段块重叠"
+          }
+        }
+      }
+    },
+    "ComfyUI's int8 ConvRot: half the bytes, lossy" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "ComfyUI 的 int8 ConvRot：字节减半，有损"
           }
         }
       }
@@ -4321,6 +4431,22 @@
         }
       }
     },
+    "Decoding frames %@–%@ of %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Decoding frames %1$@–%2$@ of %3$@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "正在解码第 %1$@–%2$@ 帧（共 %3$@ 帧）"
+          }
+        }
+      }
+    },
     "Depth Anything 3 for one picture: its depth — in metres by Metric — placed through the photo's own lens (its EXIF, else a standard one), each pixel in the photo's own colour, the sky left out. Seconds on an M5." : {
       "localizations" : {
         "zh-Hans" : {
@@ -4371,6 +4497,26 @@
         }
       }
     },
+    "DFlash 2 · as released (about %@ more)" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "DFlash 2 · 原版（多占约 %@）"
+          }
+        }
+      }
+    },
+    "Disk" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "圆盘"
+          }
+        }
+      }
+    },
     "Download NoPo4D — a clip made moving — or Depth Anything 3 Giant — the scene it walks round — in Settings › Capabilities › To 3D." : {
       "localizations" : {
         "zh-Hans" : {
@@ -4381,12 +4527,72 @@
         }
       }
     },
+    "Enhance Prompt: the segment's prompt rewritten for its model" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "优化提示词：为其模型改写此片段的提示词"
+          }
+        }
+      }
+    },
     "Extract Clay" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "提取黏土模型"
+          }
+        }
+      }
+    },
+    "F-Stop" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "光圈"
+          }
+        }
+      }
+    },
+    "Final" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "正片"
+          }
+        }
+      }
+    },
+    "Final: the segment as planned, at the plan's size" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "正片：按计划以方案的尺寸生成此片段"
+          }
+        }
+      }
+    },
+    "Focal Length" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "焦距"
+          }
+        }
+      }
+    },
+    "fp16" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "fp16"
           }
         }
       }
@@ -4517,6 +4723,26 @@
         }
       }
     },
+    "It looks orthographically: the focal length is kept for when it does not." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "它为正交视图：焦距保留，供切回透视时使用。"
+          }
+        }
+      }
+    },
+    "Its shape, its longer side kept" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "它的形状，长边保持不变"
+          }
+        }
+      }
+    },
     "Its three.js scene taken as a 3-D composition of Valtz's own -- meshes, cameras, lights and their motion -- the viewport drawing it natively." : {
       "localizations" : {
         "zh-Hans" : {
@@ -4527,12 +4753,82 @@
         }
       }
     },
+    "Its transformer's file: fp16, or ComfyUI's int8" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "其 Transformer 的文件：fp16 或 ComfyUI 的 int8"
+          }
+        }
+      }
+    },
+    "Latent frames a clip's chunks share, cross-faded" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "片段相邻块共享并交叉淡化的潜空间帧"
+          }
+        }
+      }
+    },
     "Least Sure Dropped" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "舍弃最不确定"
+          }
+        }
+      }
+    },
+    "Light from a surface facing the way it faces. The viewport and a glTF light it as a point of its power." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "从一个面沿其朝向发光。视口和 glTF 以同功率的点光源照明。"
+          }
+        }
+      }
+    },
+    "Light from far away, the same everywhere, along the way it faces: its power in watts a square metre, its angle across the sky softening shadows." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "来自远方、处处相同的光，沿其朝向照射：功率以瓦每平方米计，它在天空中的角度使阴影变柔和。"
+          }
+        }
+      }
+    },
+    "Light in every direction from a point; its radius softens shadows." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "从一点向四面八方发光；半径使阴影变柔和。"
+          }
+        }
+      }
+    },
+    "Make a previz take of this segment; its arrow: where it runs" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "生成此片段的预演成片；箭头：在哪里运行"
+          }
+        }
+      }
+    },
+    "Make Previz" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "生成预演"
           }
         }
       }
@@ -4559,6 +4855,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "正在为 %@ 制作黏土模型：完成后放入素材。"
+          }
+        }
+      }
+    },
+    "Measured on the scene's frame, the sensor across its longer side: on a 3:2 frame 36 mm is a 36 x 24 full-frame camera. A new sensor or frame keeps the focal length, as a camera's." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "按场景的画幅测量，传感器对应画幅的长边：3:2 画幅上 36 mm 即 36 x 24 全画幅相机。更换传感器或画幅时焦距保持不变，与真实相机一样。"
           }
         }
       }
@@ -4593,6 +4899,16 @@
         }
       }
     },
+    "mono" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "单声道"
+          }
+        }
+      }
+    },
     "Moving" : {
       "localizations" : {
         "zh-Hans" : {
@@ -4613,6 +4929,16 @@
         }
       }
     },
+    "Next key, or the end" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "下一个关键帧，或结尾"
+          }
+        }
+      }
+    },
     "No clip or sound heard" : {
       "localizations" : {
         "zh-Hans" : {
@@ -4629,6 +4955,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "这里没有模型：请在“设置 › 功能 › 表面法线”中下载 Sapiens 2 Normal（人物），或在“深度估计”中下载 Depth Pro 2（场景）。"
+          }
+        }
+      }
+    },
+    "None made" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "尚未生成"
           }
         }
       }
@@ -23505,16 +23841,6 @@
         }
       }
     },
-    "Make Preview" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "needs_review",
-            "value" : "生成预览"
-          }
-        }
-      }
-    },
     "Make Song" : {
       "localizations" : {
         "zh-Hans" : {
@@ -23581,26 +23907,6 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "为图层所显示的内容生成一个拼合副本（按其绘制效果的单张图片或单段视频），并放在原处显示；之后即可渲染放大版本"
-          }
-        }
-      }
-    },
-    "Make a preview take of this segment; its arrow: where it runs" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "needs_review",
-            "value" : "生成此片段的一个预览版本；箭头：选择在哪里运行"
-          }
-        }
-      }
-    },
-    "Make a quick preview of the segment: 384 pixels on the short side, with a model, Favor, Custom values and seed of its own" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "needs_review",
-            "value" : "快速预览此片段：短边 384 像素，使用其自己的模型、偏好、自定义参数和种子"
           }
         }
       }
@@ -23723,16 +24029,6 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "以所示设置建立合成，作为项目"
-          }
-        }
-      }
-    },
-    "Make the segment as planned, at the plan's size" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "needs_review",
-            "value" : "按计划以计划的尺寸生成此片段"
           }
         }
       }
@@ -25365,6 +25661,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "不适用于续接的视频"
+          }
+        }
+      }
+    },
+    "Not imported: %@" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "未导入：%@"
           }
         }
       }
@@ -27957,6 +28263,16 @@
         }
       }
     },
+    "Only meshes and 3-D Gaussians go in a 3-D composition." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "3D 合成中只能放入网格和 3D 高斯。"
+          }
+        }
+      }
+    },
     "Only models on this Mac are offered. One downloaded later is offered too, until it is withheld." : {
       "localizations" : {
         "zh-Hans" : {
@@ -28308,6 +28624,16 @@
         }
       }
     },
+    "Optional: its int8 file" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "可选：其 int8 文件"
+          }
+        }
+      }
+    },
     "Options" : {
       "localizations" : {
         "zh-Hans" : {
@@ -28529,6 +28855,26 @@
         }
       }
     },
+    "Overlays hidden: the scene alone, as it is drawn. Click to show the grid and axes, cameras, lights and the selection's outline" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "叠加层已隐藏：只显示场景本身的绘制结果。点按以显示网格和坐标轴、相机、光源及选中对象的轮廓"
+          }
+        }
+      }
+    },
+    "Overlays shown -- the grid and axes, cameras, lights, the selection's outline: click to hide them" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "叠加层已显示——网格和坐标轴、相机、光源、选中对象的轮廓：点按以隐藏"
+          }
+        }
+      }
+    },
     "Own" : {
       "localizations" : {
         "zh-Hans" : {
@@ -28545,6 +28891,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "原始大小"
+          }
+        }
+      }
+    },
+    "Parent" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "父级"
           }
         }
       }
@@ -28645,6 +29001,38 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "规划"
+          }
+        }
+      }
+    },
+    "plan.enhancedPrompt" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Enhanced Prompt"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "调优提示词"
+          }
+        }
+      }
+    },
+    "plan.rawPrompt" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Raw Prompt"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "原始提示词"
           }
         }
       }
@@ -29781,6 +30169,16 @@
         }
       }
     },
+    "Point" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "点光"
+          }
+        }
+      }
+    },
     "Pointing Device" : {
       "localizations" : {
         "zh-Hans" : {
@@ -29878,6 +30276,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "位置"
+          }
+        }
+      }
+    },
+    "Power" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "功率"
           }
         }
       }
@@ -30048,6 +30456,16 @@
         }
       }
     },
+    "Previous key, or the start" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "上一个关键帧，或开头"
+          }
+        }
+      }
+    },
     "Previous Match" : {
       "localizations" : {
         "zh-Hans" : {
@@ -30114,6 +30532,36 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "上一页"
+          }
+        }
+      }
+    },
+    "Previz" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "预演"
+          }
+        }
+      }
+    },
+    "Previz: a quick look at the segment, 384 pixels on the short side, with a model, Favor, Custom values and seed of its own" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "预演：快速查看此片段，短边 384 像素，使用其自己的模型、偏好、自定义值和种子"
+          }
+        }
+      }
+    },
+    "Primitive" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "基本体"
           }
         }
       }
@@ -30890,6 +31338,42 @@
         }
       }
     },
+    "Reading frames %@–%@ of %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Reading frames %1$@–%2$@ of %3$@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "正在读取第 %1$@–%2$@ 帧（共 %3$@ 帧）"
+          }
+        }
+      }
+    },
+    "Reading the audio tracks of %@…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "正在读取 %@ 的音轨…"
+          }
+        }
+      }
+    },
+    "Reading the frames" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "正在读取帧"
+          }
+        }
+      }
+    },
     "Regenerate 2K" : {
       "localizations" : {
         "zh-Hans" : {
@@ -30906,6 +31390,52 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "上下文 2K 重新生成"
+          }
+        }
+      }
+    },
+    "Relative to its parent: metres, degrees (X, then Y, then Z)." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "相对于父级：单位为米和度（先 X，再 Y，后 Z）。"
+          }
+        }
+      }
+    },
+    "Relative to its parent: metres, degrees (X, then Y, then Z). It is keyed: a change keys the frame shown." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "相对于父级：单位为米和度（先 X，再 Y，后 Z）。它已设关键帧：更改会在当前帧设关键帧。"
+          }
+        }
+      }
+    },
+    "Restores a clip or a picture in one step at any scale: each frame is first resized to the size shown, as ComfyUI's workflow does, then a diffusion transformer moves it to a clean frame over a video VAE. A clip is restored a chunk of frames at a time -- as many as this Mac holds -- its chunks optionally cross-faded. The VAE is most of a clip's time and memory. Its colour fix keeps each frame's colours to its source's. With its int8 file downloaded, its Weights can run that instead." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "以任意倍数一步修复片段或图片：每帧先按 ComfyUI 工作流的方式缩放到显示的尺寸，再由扩散 Transformer 借助视频 VAE 将其变为清晰的帧。片段按块修复——每块的帧数取决于这台 Mac 能容纳多少——块与块之间可交叉淡化。片段的大部分时间和内存花在 VAE 上。其色彩校正让每帧保持源帧的色彩。下载其 int8 文件后，可在“权重”中改用它。"
+          }
+        }
+      }
+    },
+    "Restoring frames %@–%@ of %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Restoring frames %1$@–%2$@ of %3$@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "正在修复第 %1$@–%2$@ 帧（共 %3$@ 帧）"
           }
         }
       }
@@ -33562,6 +34092,16 @@
         }
       }
     },
+    "Scene Frame" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "场景画幅"
+          }
+        }
+      }
+    },
     "Scene Length" : {
       "localizations" : {
         "zh-Hans" : {
@@ -33578,6 +34118,54 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "场景切换"
+          }
+        }
+      }
+    },
+    "scene.light" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Light"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "光源"
+          }
+        }
+      }
+    },
+    "scene.scale" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Scale"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "缩放"
+          }
+        }
+      }
+    },
+    "scene.spot" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Spot"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "聚光"
           }
         }
       }
@@ -33974,6 +34562,16 @@
         }
       }
     },
+    "SeedVR2 restores a clip a chunk of frames at a time -- as many as this Mac holds. Where a clip takes more than one chunk, this many latent frames (four frames each) are shared by neighbouring chunks and cross-faded, so the joins do not show as a step. 0, as ComfyUI's template, joins them end to end. More overlap is more work." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "SeedVR2 按块修复片段——每块的帧数取决于这台 Mac 能容纳多少。片段需要多个块时，相邻块共享这么多潜空间帧（每帧对应四帧画面）并交叉淡化，使衔接处不出现跳变。0 与 ComfyUI 模板一致，首尾直接相接。重叠越多，计算越多。"
+          }
+        }
+      }
+    },
     "Segment" : {
       "localizations" : {
         "zh-Hans" : {
@@ -34204,6 +34802,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "发送：它会在下一轮读到你的话（Return）"
+          }
+        }
+      }
+    },
+    "Sensor Width" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "传感器宽度"
           }
         }
       }
@@ -34668,6 +35276,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "阴影"
+          }
+        }
+      }
+    },
+    "Shape" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "形状"
           }
         }
       }
@@ -35579,6 +36197,26 @@
         }
       }
     },
+    "Size X" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "尺寸 X"
+          }
+        }
+      }
+    },
+    "Size Y" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "尺寸 Y"
+          }
+        }
+      }
+    },
     "Size, in the generation card: the memory grows with the pixels of each frame" : {
       "localizations" : {
         "zh-Hans" : {
@@ -36360,6 +36998,16 @@
         }
       }
     },
+    "Spot Size" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "聚光大小"
+          }
+        }
+      }
+    },
     "Square" : {
       "localizations" : {
         "zh-Hans" : {
@@ -36960,6 +37608,16 @@
         }
       }
     },
+    "stereo" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "立体声"
+          }
+        }
+      }
+    },
     "Still" : {
       "localizations" : {
         "zh-Hans" : {
@@ -37413,6 +38071,16 @@
         }
       }
     },
+    "Sun" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "日光"
+          }
+        }
+      }
+    },
     "Super Resolution" : {
       "localizations" : {
         "zh-Hans" : {
@@ -37585,6 +38253,36 @@
         }
       }
     },
+    "The light's colour" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "光源的颜色"
+          }
+        }
+      }
+    },
+    "The object it moves with: its place is kept where it is in the world, then read relative to the parent" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "它随之移动的对象：在世界中的位置保持不变，再按相对于父级读取"
+          }
+        }
+      }
+    },
+    "The release's arithmetic" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "发布版本的算术"
+          }
+        }
+      }
+    },
     "The scene needs a depth model: download Depth Pro 2 in Settings › Capabilities › Depth Estimation." : {
       "localizations" : {
         "zh-Hans" : {
@@ -37601,6 +38299,26 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "这个引擎不能绘制黏土模型：请更新 Valtz。"
+          }
+        }
+      }
+    },
+    "Track %@" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "音轨 %@"
+          }
+        }
+      }
+    },
+    "Transform" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "变换"
           }
         }
       }
@@ -44207,6 +44925,16 @@
         }
       }
     },
+    "What the scene's camera sees, in pixels: drawn through it, and Grab View's picture through it. Its cameras' lenses are measured on it." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "场景相机所见的范围，以像素计：透过相机观看时绘制它，透过相机“抓取视图”的图片也按它。相机的镜头按它测量。"
+          }
+        }
+      }
+    },
     "What Valtz keeps on the internal SSD, and on any external drive its folders are on: models, projects and the cache, each sized." : {
       "localizations" : {
         "zh-Hans" : {
@@ -44888,6 +45616,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "此图层在时间线上的起点：输入时间"
+          }
+        }
+      }
+    },
+    "Which file of SeedVR2's transformer runs. fp16 is the release's arithmetic. int8 is ComfyUI's int8 ConvRot repack of the same transformer: half the bytes to read and hold, its codes widened as each product runs (or run as stored on an M5's Per Token tiers) -- a little further from the reference. Needs that file, in Settings › Capabilities › Upscalers." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "运行 SeedVR2 Transformer 的哪个文件。fp16 是发布版本的算术。int8 是 ComfyUI 对同一 Transformer 的 int8 ConvRot 重新打包：读取和占用的字节减半，在每次矩阵乘时展宽其编码（在 M5 的逐 token 档位上按存储格式直接运行）——与参考略有偏差。需要该文件，见“设置 › 功能 › 放大器”。"
           }
         }
       }
@@ -55099,6 +55837,22 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "“%@”，从其保留的潜变量"
+          }
+        }
+      }
+    },
+    "“%@” has %@ audio tracks. The one chosen is imported with its picture; the others are left out." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "“%1$@” has %2$@ audio tracks. The one chosen is imported with its picture; the others are left out."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "“%1$@”有 %2$@ 条音轨。所选的一条会与画面一同导入，其余的不导入。"
           }
         }
       }

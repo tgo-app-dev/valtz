@@ -108,6 +108,7 @@ struct UpscalingView: View {
         case "fast-decoder":
             what = String(localized: "Optional: its Fast Decoder")
         case "x2": what = String(localized: "Optional: its 2x model")
+        case "int8": what = String(localized: "Optional: its int8 file")
         default: what = String(localized: "Needed beside it")
         }
         let how: String
@@ -187,6 +188,8 @@ struct UpscalingView: View {
                             Text("Regenerates a clip at the size it is shown, as MiniMax H3 makes clips past 768 on their short side: the clip read at 768 at most, its latent enlarged, then three steps of MiniMax H3 FL2VA under NVIDIA's merged LoRA, against the words that made it (else its summary). Detail is made anew, not restored, and a 2K clip of five seconds takes hours on most Macs, so it runs only when chosen above. These also set the refine of a clip made past 768P, unless its Favor is Custom: Custom has them for the clip.")
                         } else if u.family == "relayvsr" {
                             Text("Makes every frame at exactly four times the size it reads: a one-step 5B model writes a keyframe every few frames, and a small decoder makes each frame against the keyframes around it. Its 8.4 GB of weights stay loaded through the clip, beside a working set that grows with the frames it reads. It restores a picture too, as a clip of one frame, when chosen for pictures above. With RelayVSR 2x downloaded, its Model Scale can run the 2x model where a layer is scaled 2x or less.")
+                        } else if u.family == "seedvr2" {
+                            Text("Restores a clip or a picture in one step at any scale: each frame is first resized to the size shown, as ComfyUI's workflow does, then a diffusion transformer moves it to a clean frame over a video VAE. A clip is restored a chunk of frames at a time -- as many as this Mac holds -- its chunks optionally cross-faded. The VAE is most of a clip's time and memory. Its colour fix keeps each frame's colours to its source's. With its int8 file downloaded, its Weights can run that instead.")
                         } else if u.family == "kandinsky-sr" {
                             Text("Restores a picture in one step, in tiles of 1024 pixels, at exactly twice or four times the size it reads: twice where a layer is scaled 2x or less, else four times, then fitted to the size shown. It reads no prompt and draws no noise, so the same picture and settings give the same result. Its Creativity says how far it may move from the picture: low keeps it faithful, high invents more detail and can change what is there.")
                         } else if u.family == "esrgan" {

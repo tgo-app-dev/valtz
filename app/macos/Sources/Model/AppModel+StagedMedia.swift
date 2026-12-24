@@ -1461,7 +1461,8 @@ extension AppModel {
         guard !refusedForColorTarget() else { return }
         guard stageTakesCompare, a.kind == "image",
               let img = compareImage(a) else { return }
-        let name = a.op == "project" ? (projectName ?? a.name) : a.name
+        let name = a.op == "project" && !projectName.isEmpty
+            ? projectName : a.name
         compare(img, label: name, id: a.id, in: slot)
     }
 

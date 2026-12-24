@@ -1502,7 +1502,6 @@ final class GenPlayback {
     var isEmpty: Bool { players.isEmpty }
 
     func sync(_ items: [(String, URL, Bool)]) {
-        let ids = Set(items.map(\.0))
         clips = Set(items.filter(\.2).map(\.0))
         // Gone -- or drawn anew (a timeline continued: its movie made
         // again, another file): played afresh.
@@ -1686,8 +1685,8 @@ final class GenPlayback {
         started = (at.seconds, from)
         ticker?.invalidate()
         ticker = Timer.scheduledTimer(withTimeInterval: 1.0 / 30,
-                                      repeats: true) { _ in
-            Task { @MainActor [weak self] in self?.tick() }
+                                      repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.tick() }
         }
     }
 

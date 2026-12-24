@@ -640,7 +640,8 @@ write_sound(const fs::path& src, const fs::path& out,
 
 Status
 remux_with_software(const fs::path& in, const fs::path& out,
-                    std::string_view software, const MadeFrom& made)
+                    std::string_view software, const MadeFrom& made,
+                    int audio_track)
 {
   @autoreleasepool {
     AVURLAsset* a = [AVURLAsset URLAssetWithURL:file_url(in) options:nil];
@@ -663,9 +664,14 @@ remux_with_software(const fs::path& in, const fs::path& out,
     // Every picture and sound as it is stored (nil settings: no decode).
     std::vector<std::pair<AVAssetReaderTrackOutput*, AVAssetWriterInput*>>
         pairs;
+    int audio = -1;
     for (AVAssetTrack* t in a.tracks) {
       if (![t.mediaType isEqualToString:AVMediaTypeVideo] &&
           ![t.mediaType isEqualToString:AVMediaTypeAudio]) {
+        continue;
+      }
+      if ([t.mediaType isEqualToString:AVMediaTypeAudio] &&
+          ++audio != audio_track && audio_track >= 0) {
         continue;
       }
       load_keys(t, @[ @"formatDescriptions", @"preferredTransform" ]);
@@ -730,6 +736,67 @@ remux_with_software(const fs::path& in, const fs::path& out,
     }
   }
   return ok_status();
+}
+
+Result<std::vector<AudioTrackInfo>>
+audio_tracks(const fs::path& path)
+{
+  std::vector<AudioTrackInfo> out;
+  @autoreleasepool {
+    AVURLAsset* a = [AVURLAsset URLAssetWithURL:file_url(path) options:nil];
+    load_keys(a, @[ @"tracks" ]);
+    if (a.tracks.count == 0) {
+      return make_error(Code::Corrupt, std::format(
+          "{} cannot be read as a movie", path.filename().string()));
+    }
+    int i = 0;
+    for (AVAssetTrack* t in a.tracks) {
+      if (![t.mediaType isEqualToString:AVMediaTypeAudio]) { continue; }
+      load_keys(t, @[ @"formatDescriptions", @"timeRange", @"languageCode",
+                      @"extendedLanguageTag", @"commonMetadata" ]);
+      AudioTrackInfo info;
+      info.index = i++;
+      auto fmt = (__bridge CMAudioFormatDescriptionRef)t.formatDescriptions
+                     .firstObject;
+      if (const auto* d =
+              fmt ? CMAudioFormatDescriptionGetStreamBasicDescription(fmt)
+                  : nullptr) {
+        info.channels = static_cast<int>(d->mChannelsPerFrame);
+        info.rate = d->mSampleRate;
+        const FourCharCode c = d->mFormatID;
+        switch (c) {
+          case kAudioFormatMPEG4AAC: info.codec = "AAC"; break;
+          case kAudioFormatLinearPCM: info.codec = "PCM"; break;
+          case kAudioFormatAC3: info.codec = "AC-3"; break;
+          case kAudioFormatEnhancedAC3: info.codec = "E-AC-3"; break;
+          case kAudioFormatOpus: info.codec = "Opus"; break;
+          case kAudioFormatFLAC: info.codec = "FLAC"; break;
+          case kAudioFormatMPEGLayer3: info.codec = "MP3"; break;
+          case kAudioFormatAppleLossless: info.codec = "ALAC"; break;
+          default: {
+            char s[5] = {static_cast<char>(c >> 24),
+                         static_cast<char>(c >> 16),
+                         static_cast<char>(c >> 8), static_cast<char>(c), 0};
+            info.codec = s;
+          }
+        }
+      }
+      info.seconds = CMTimeGetSeconds(t.timeRange.duration);
+      if (!std::isfinite(info.seconds)) { info.seconds = 0; }
+      NSString* lang = t.extendedLanguageTag ?: t.languageCode;
+      if (lang && ![lang isEqualToString:@"und"]) {
+        info.language = lang.UTF8String;
+      }
+      for (AVMetadataItem* m in t.commonMetadata) {
+        if ([m.commonKey isEqualToString:AVMetadataCommonKeyTitle] &&
+            m.stringValue) {
+          info.title = m.stringValue.UTF8String;
+        }
+      }
+      out.push_back(std::move(info));
+    }
+  }
+  return out;
 }
 
 }

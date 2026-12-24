@@ -414,7 +414,7 @@ struct UpscalerSettings: Identifiable, Equatable, Sendable {
 struct UpscalerPart: Identifiable, Equatable, Sendable {
     let id: String          // the catalog id; "" for the engine's line
     let name: String
-    /// "model" (itself), "needs", "fast-decoder" or "x2" (optional), or
+    /// "model" (itself), "needs", "fast-decoder", "x2" or "int8" (optional), or
     /// "engine"
     let role: String
     let optional: Bool
@@ -581,6 +581,9 @@ struct HelperList: Decodable, Sendable {
         var drafter: Drafter?
         /// A DFlash 2 block drafter it can decode with instead.
         var dflash: Drafter?
+        /// No MTP head: its default drafter is that DFlash 2 drafter as
+        /// released (Muse Glimmer's).
+        var mtpIsDflash: Bool?
         var sampling: Sampling
         /// Its context: its own, what this Mac's memory holds of it
         /// (Auto), and what it is given; installed only.

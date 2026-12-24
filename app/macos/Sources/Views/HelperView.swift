@@ -479,7 +479,12 @@ struct HelperView: View {
                                        bits: p.count > 1 ? Int(p[1]) ?? 8
                                                          : 8)
             })) {
-            Text("MTP head").tag("mtp")
+            if h.mtpIsDflash == true {
+                Text("DFlash 2 · as released (about \(held(d, 0)) more)")
+                    .tag("mtp")
+            } else {
+                Text("MTP head").tag("mtp")
+            }
             Text("DFlash 2 · 8-bit (about \(held(d, 8)) more)")
                 .tag("dflash:8")
             Text("DFlash 2 · 4-bit (about \(held(d, 4)) more)")
@@ -487,14 +492,19 @@ struct HelperView: View {
         }
         .settingsMark(String(localized: "Drafter"),
                       String(localized: "Multi-token prediction"))
-        if dflash && d.state != "installed" {
+        if (dflash || h.mtpIsDflash == true) && d.state != "installed" {
             LabeledContent {
                 Button("Open Capabilities") {
                     model.openCapabilities(family: "helpers")
                 }
             } label: {
-                Text("\(d.name) is not downloaded: the MTP head drafts until it is.")
-                    .foregroundStyle(.secondary)
+                if h.mtpIsDflash == true {
+                    Text("\(d.name) is not downloaded: it decodes without a drafter until it is.")
+                        .foregroundStyle(.secondary)
+                } else {
+                    Text("\(d.name) is not downloaded: the MTP head drafts until it is.")
+                        .foregroundStyle(.secondary)
+                }
             }
         } else if dflash {
             Text("It drafts a block of words at a time, which the model checks in one pass. It holds more memory beside the model; on a Mac without much to spare, the MTP head is as fast.")
@@ -506,7 +516,7 @@ struct HelperView: View {
     /// has it -- the 27B's 2.2 GB at 8, Flash-Next's 0.6 -- "1.3 GB".
     private func held(_ d: HelperList.Drafter, _ bits: Int) -> String {
         let gb = d.heldGb?[String(bits)]
-            ?? (d.diskGb ?? 0) * (bits == 8 ? 0.58 : 0.34)
+            ?? (d.diskGb ?? 0) * (bits == 0 ? 1.0 : bits == 8 ? 0.58 : 0.34)
         return gb.formatted(.number.precision(.fractionLength(0...2)))
             + " GB"
     }

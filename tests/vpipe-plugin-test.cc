@@ -1995,6 +1995,61 @@ TEST(vpipe_plugin, tap_counts_waits_and_cuts)
 
 // An upscale's progress (DESIGN §4f) is its frames written, once they
 // begin: each group's own denoise shows only before the first is out.
+// SeedVR2 restores a clip a CHUNK at a time: its writer's count moves
+// only as a chunk's frames come out, minutes apart on a big frame. While
+// a chunk's step goes -- its frames read, its blocks restoring it, its
+// frames decoded -- that step is followed, its frames "of" the clip's;
+// between them, the writer's count.
+TEST(engine_progress, a_seedvr2_chunks_steps_are_followed)
+{
+  vp::JobProgress u(/*after=*/0, /*download=*/false, /*exporting=*/false,
+                    /*restoring=*/true);
+  u.set_clip_frames(774);
+  auto step = [](std::uint64_t id, const char* desc, std::uint64_t done,
+                 std::uint64_t total, const char* frames) {
+    Json r = report(id, desc, done, total);
+    r["detail"] = frames;
+    return r;
+  };
+  const Json out = report(1, "seedvr2 upscale", 253, 0);
+  const Json writer = report(2, "save video", 253, 774);
+  // Reading the second chunk's frames.
+  vp::JobPhase p = u.read(reports({out, writer,
+                                   step(3, "seedvr2 read", 100, 256,
+                                        "frames 254-509")}), 0);
+  CHECK(p.phase == kPhaseRead);
+  CHECK(p.done == 100 && p.total == 256);
+  CHECK(p.frame_from == 254 && p.frame_to == 509 && p.frames_of == 774);
+  // Restoring it, block by block: no longer the writer's 253.
+  p = u.read(reports({out, writer, step(3, "seedvr2 read", 256, 256,
+                                        "frames 254-509"),
+                      step(4, "seedvr2 restore", 12, 32,
+                           "frames 254-509")}), 1);
+  CHECK(p.phase == kPhaseRestore);
+  CHECK(p.done == 12 && p.total == 32 && p.frame_to == 509);
+  CHECK(jget<std::int64_t>(p.data(), "frames_of", 0) == 774);
+  // Decoding its frames.
+  p = u.read(reports({out, writer,
+                      step(5, "seedvr2 decode", 64, 256,
+                           "frames 254-509")}), 2);
+  CHECK(p.phase == kPhaseDecode && p.done == 64 && p.frame_from == 254);
+  // The last chunk, cut at the clip's end; then nothing going: the
+  // writer's count, no frames said.
+  p = u.read(reports({out, writer,
+                      step(6, "seedvr2 restore", 3, 32, "frames 766-900")}),
+             3);
+  CHECK(p.frame_to == 774);
+  p = u.read(reports({out, report(2, "save video", 509, 774)}), 4);
+  CHECK(p.phase == kPhaseRestore && p.done == 509 && p.total == 774);
+  CHECK(p.frames_of == 0);
+  CHECK(!p.data().contains("frames_of"));
+  // A picture's (no clip frames known): the step followed, no frames.
+  vp::JobProgress pic(0, false);
+  p = pic.read(reports({step(1, "seedvr2 restore", 5, 32, "frames 1-1")}),
+               0);
+  CHECK(p.phase == kPhaseRestore && p.done == 5 && p.frames_of == 0);
+}
+
 TEST(engine_progress, an_upscale_is_its_frames_restored)
 {
   vp::JobProgress u(/*after=*/0, /*download=*/false, /*exporting=*/false,

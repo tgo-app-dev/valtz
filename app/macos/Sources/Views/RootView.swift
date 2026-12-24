@@ -93,6 +93,14 @@ struct RootView: View {
                     .transition(.opacity)
             }
         }
+        // A movie of several audio tracks being imported: which to keep.
+        .overlay {
+            if let a = model.audioTrackAsk {
+                AudioTrackChooser(model: model, ask: a)
+                    .id(a.id)
+                    .transition(.opacity.combined(with: .scale(scale: 0.96)))
+            }
+        }
         .fleetAskAlert(model)
         // The intro's downloads as a chip, in the tour's window while it
         // runs (DESIGN §10e).
@@ -851,6 +859,7 @@ struct ClosingTasksOverlay: View {
     }
 }
 
+@MainActor
 final class WindowCloseGuard: NSObject, NSWindowDelegate,
                               NSMenuItemValidation {
     weak var window: NSWindow?

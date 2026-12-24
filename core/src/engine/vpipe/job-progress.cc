@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <format>
 #include <string>
 #include <string_view>
@@ -30,6 +31,12 @@ phase_of(std::string_view desc)
     {"restore", kPhaseRestore},
     // RelayVSR's frames made, uncounted, before its writer counts them.
     {"relayvsr upscale", kPhaseDenoise},
+    // SeedVR2's frames out (uncounted), and a chunk's steps -- its frames
+    // read, its blocks restoring it, its frames decoded -- each counted.
+    {"seedvr2 upscale", kPhaseDenoise},
+    {"seedvr2 read", kPhaseRead},
+    {"seedvr2 restore", kPhaseRestore},
+    {"seedvr2 decode", kPhaseDecode},
     // Kandinsky ImageSR's tiles, each counted by its DiT's blocks.
     {"kandinsky image sr", kPhaseRestore},
     // ESRGAN's windows.
@@ -103,6 +110,7 @@ struct Item {
   std::uint64_t seq = 0;
   JobPhase      phase;
   bool          whole = false;  // a whole download's (all its files)
+  bool          chunk = false;  // a chunk's step (SeedVR2's)
 
   // Still at work: short of its total, or uncounted.
   bool
@@ -195,6 +203,11 @@ JobPhase::data() const
   }
   if (refine_steps > 0) {
     d["refine_steps"] = refine_steps;
+  }
+  if (frames_of > 0) {
+    d["frame_from"] = frame_from;
+    d["frame_to"] = frame_to;
+    d["frames_of"] = frames_of;
   }
   return d;
 }
@@ -441,6 +454,22 @@ JobProgress::read(const Json& doc, double now)
         if (p.phase == kPhaseWork) {
           p.label = desc;
         }
+        // A chunk's step: its frames ("frames 254-509") of the clip's.
+        if (desc == "seedvr2 read" || desc == "seedvr2 restore" ||
+            desc == "seedvr2 decode") {
+          i.chunk = true;
+          // vpipe's detail: "frames 254-509" ("frames 254-": to the end
+          // of a clip read as one chunk).
+          long long a = 0, b = 0;
+          if (_clip_frames > 0 &&
+              std::sscanf(p.detail.c_str(), "frames %lld-%lld", &a, &b) >= 1 &&
+              a > 0) {
+            p.frame_from = a;
+            p.frame_to = b >= a ? std::min<std::int64_t>(b, _clip_frames)
+                                : _clip_frames;
+            p.frames_of = _clip_frames;
+          }
+        }
         // UltraFrame's draft enlarged by a PIXEL upscaler: RelayVSR's one
         // report, Kandinsky's and ESRGAN's one a frame.
         if (_regen && _drafted &&
@@ -506,6 +535,20 @@ JobProgress::read(const Json& doc, double now)
       }
       p.elapsed = jget<std::uint64_t>(it, "elapsed_ms", 0) / 1000.0;
       live.push_back(std::move(i));
+    }
+  }
+  // A chunk's step going is where the work is: the writer's count stands
+  // still meanwhile (its frames come out as the chunk ends).
+  {
+    const Item* step = nullptr;
+    for (const auto& i : live) {
+      if (i.chunk && i.going() && (step == nullptr || i.seq > step->seq)) {
+        step = &i;
+      }
+    }
+    if (step != nullptr) {
+      const std::uint64_t keep = step->id;
+      std::erase_if(live, [&](const Item& i) { return i.id != keep; });
     }
   }
   // An upscale's frames written are the whole of it, once they begin.

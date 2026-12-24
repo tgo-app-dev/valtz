@@ -30,6 +30,9 @@ struct TimelineRow: Equatable, Identifiable {
     enum Kind: Equatable {
         case clip, sound, picture, markup, composition, still, blank
         case folder
+        /// A 3-D composition's object (DESIGN §6c): its row the object's
+        /// own keys over the scene's frames, its children set in under it.
+        case object
     }
     /// A layer's id; a folder's "folder:<id>".
     var id: String
@@ -103,9 +106,20 @@ struct TimelineRow: Equatable, Identifiable {
     var composite = false
     var placed = false
 
+    /// A 3-D object's: how deep in its parents it lies, whether it has
+    /// children (a fold before its name), the symbol that says what it is.
+    var level: Int?
+    var opens = false
+    var glyph: String?
+
     var isFolder: Bool { kind == .folder }
-    /// Set in under a folder's header.
-    var depth: Int { folder != nil && !isFolder ? 1 : 0 }
+    /// Set in under a folder's header (a 3-D object: under its parents).
+    var depth: Int { level ?? (folder != nil && !isFolder ? 1 : 0) }
+    /// Folded or opened by a click before its name: a folder's header, a
+    /// 3-D object with children.
+    var foldable: Bool { isFolder || opens }
+    /// What its fold names: a folder's id, an object's own.
+    var foldID: String { folder ?? id }
     /// The layer's id; nil for a folder's header.
     var layer: String? { isFolder ? nil : id }
 
@@ -171,6 +185,9 @@ struct TimelineModel: Equatable {
     /// Nothing on the stage has layers -- a flat picture viewed, nothing
     /// at all: said in the card.
     var empty = false
+    /// A 3-D composition's objects (DESIGN §6c), not layers: a press on a
+    /// header selects, folds, shows or hides; on the track, scrubs.
+    var scene = false
     /// A still's page shown (from 0), as its headers' menus name it; the
     /// two layers selected can be merged.
     var page = 0
@@ -343,6 +360,8 @@ extension AppModel {
     }
 
     var timelineModel: TimelineModel {
+        // A 3-D composition on the stage: its objects.
+        if sceneTimelineShown { return sceneTimelineModel }
         guard let a = timelineAsset else {
             var m = TimelineModel()
             m.empty = true
@@ -1002,7 +1021,8 @@ struct TimelineCard: View {
     }
 
     private func actions(_ m: TimelineModel) -> TimelineActions {
-        TimelineActions(
+        if m.scene { return model.sceneTimelineActions }
+        return TimelineActions(
             seek: { model.timelineSeek($0) },
             select: { id in
                 // The target tool on: the stage stays on its layer.
@@ -1143,7 +1163,57 @@ struct TimelineCard: View {
     /// timeline's length, "00:00:01:12 / 00:00:05:00", in the
     /// composition's own frames (a still's "Page 2 of 4"). Both on the
     /// right: beside the six tools a narrow window had no room for it.
+    @ViewBuilder
     private func transport(_ m: TimelineModel) -> some View {
+        if m.scene { sceneTransport(m) } else { layerTransport(m) }
+    }
+
+    /// A 3-D composition's: the scene played, stepped and taken from key
+    /// to key, as the viewport's own transport.
+    private func sceneTransport(_ m: TimelineModel) -> some View {
+        let s = model.scene3D
+        let r = s.speed
+        return ZStack {
+            HStack {
+                Spacer(minLength: 8)
+                position(m)
+                    .font(.callout.monospacedDigit())
+                    .lineLimit(1)
+                    .fixedSize()
+            }
+            .padding(.trailing, 18)
+            HStack(spacing: 4) {
+                TransportButton(symbol: "backward.end.fill",
+                                help: "Previous key, or the start",
+                                on: false) {
+                    model.sceneTimelineEvent(next: false)
+                }
+                TransportButton(symbol: "backward.fill", help: "Fast rewind",
+                                on: r < -1) { s.wind(forward: false) }
+                TransportButton(symbol: "backward.frame.fill",
+                                help: "Back one frame", on: false) {
+                    s.step(-1)
+                }
+                TransportButton(symbol: "pause.fill", help: "Pause",
+                                on: r == 0) { s.play(at: 0) }
+                TransportButton(symbol: "forward.frame.fill",
+                                help: "On one frame", on: false) {
+                    s.step(1)
+                }
+                TransportButton(symbol: "play.fill", help: "Play",
+                                on: r == 1) { s.play(at: 1) }
+                TransportButton(symbol: "forward.fill", help: "Fast forward",
+                                on: r > 1) { s.wind(forward: true) }
+                TransportButton(symbol: "forward.end.fill",
+                                help: "Next key, or the end", on: false) {
+                    model.sceneTimelineEvent(next: true)
+                }
+            }
+        }
+        .controlSize(.small)
+    }
+
+    private func layerTransport(_ m: TimelineModel) -> some View {
         let r = model.videoRate
         let timed = !m.paged
         return ZStack {
@@ -1500,14 +1570,16 @@ private struct CaptureGlyph: View {
     }
 
     /// The glyph as a template image, drawn once.
-    @MainActor static let image: NSImage = {
+    @MainActor static let image: NSImage = render()
+
+    @MainActor private static func render() -> NSImage {
         let r = ImageRenderer(content: CaptureGlyph()
             .foregroundStyle(Color.black))
         r.scale = 2
         let img = r.nsImage ?? NSImage(size: NSSize(width: 18, height: 16))
         img.isTemplate = true
         return img
-    }()
+    }
 }
 
 /// The timeline's top edge as a handle: the up-and-down cursor over it, a
@@ -2827,12 +2899,17 @@ final class TimelineNSView: NSView {
                 Self.draw(eye, centredIn: Self.eyeRect(top: top))
             }
             var x = Self.iconX + CGFloat(r.depth) * Self.indent
-            if r.isFolder {
+            if r.foldable {
                 if let fold = Self.image(r.folded ? "chevron.right"
                                                   : "chevron.down",
                                          ink(.secondaryLabelColor, 0.55)) {
-                    Self.draw(fold, centredIn: Self.foldRect(top: top))
+                    Self.draw(fold, centredIn: Self.foldRect(
+                        top: top, depth: r.isFolder ? 0 : r.depth))
                 }
+                x += 12
+            } else if r.level != nil {
+                // An object without children: its name where its
+                // siblings' with children are.
                 x += 12
             }
             // A mask: its own sign -- the transport's, Photoshop's: a
@@ -2848,12 +2925,13 @@ final class TimelineNSView: NSView {
                 glyph.windingRule = .evenOdd
                 tint.setFill()
                 glyph.fill()
-            } else if let img = Self.symbol(r.kind, tint) {
+            } else if let img = r.glyph.flatMap({ Self.image($0, tint) })
+                        ?? Self.symbol(r.kind, tint) {
                 Self.draw(img, centredIn: sign)
             }
             // A layer's lock, at the header's end: shut while it is
             // locked, faintly open while it is not.
-            if !r.isFolder,
+            if !r.isFolder, r.kind != .object,
                let lock = Self.image(r.locked ? "lock.fill" : "lock.open",
                                      r.locked ? ink(.labelColor, 0.85)
                                          : ink(.tertiaryLabelColor, 0.3)) {
@@ -2963,8 +3041,9 @@ final class TimelineNSView: NSView {
     }
 
     /// A folder's fold: where a click folds it shut or opens it.
-    private static func foldRect(top: CGFloat) -> CGRect {
-        CGRect(x: iconX, y: top, width: 12, height: rowHeight)
+    private static func foldRect(top: CGFloat, depth: Int = 0) -> CGRect {
+        CGRect(x: iconX + CGFloat(depth) * indent, y: top, width: 12,
+               height: rowHeight)
     }
 
     private static func image(_ name: String, _ tint: NSColor) -> NSImage? {
@@ -2992,6 +3071,7 @@ final class TimelineNSView: NSView {
         case .still: "photo.stack"
         case .blank: "square.dashed"
         case .folder: "folder"
+        case .object: "cube"
         }
         return image(name, tint)
     }
@@ -3222,10 +3302,27 @@ final class TimelineNSView: NSView {
             // (⌘ or ⇧: in or out of the selection), and a drag moves it --
             // a folder with its layers -- up or down the stack.
             // Read-only: selected and folded, nothing more.
+            let foldHit = r.foldable && Self.foldRect(
+                top: rowTop(i), depth: r.isFolder ? 0 : r.depth).contains(p)
+            // A 3-D composition's objects: folded, shown or hidden,
+            // selected (⌘ or ⇧: in or out of the selection).
+            if model.scene {
+                if foldHit {
+                    actions.toggleFolded(r.foldID)
+                } else if !model.readOnly,
+                          Self.eyeRect(top: rowTop(i)).contains(p) {
+                    actions.toggleVisible(r.id)
+                } else if e.modifierFlags.contains(.command)
+                            || e.modifierFlags.contains(.shift) {
+                    actions.extendSelection(r.id)
+                } else {
+                    actions.select(r.id)
+                }
+                return
+            }
             if model.readOnly {
-                if r.isFolder, let f = r.folder,
-                   Self.foldRect(top: rowTop(i)).contains(p) {
-                    actions.toggleFolded(f)
+                if foldHit {
+                    actions.toggleFolded(r.foldID)
                 } else if let id = r.layer {
                     actions.select(id)
                 }
@@ -3239,9 +3336,8 @@ final class TimelineNSView: NSView {
                 }
                 return
             }
-            if r.isFolder, let f = r.folder,
-               Self.foldRect(top: rowTop(i)).contains(p) {
-                actions.toggleFolded(f)
+            if foldHit {
+                actions.toggleFolded(r.foldID)
                 return
             }
             if !r.isFolder, lockRect(top: rowTop(i)).contains(p) {
@@ -4554,6 +4650,8 @@ extension TimelineRow.Kind {
                                    alpha: 1)
         case .still: NSColor(srgbRed: 0.45, green: 0.47, blue: 0.65,
                              alpha: 1)
+        case .object: NSColor(srgbRed: 0.47, green: 0.58, blue: 0.48,
+                              alpha: 1)
         case .blank, .folder: .clear
         }
     }

@@ -443,6 +443,12 @@ extension AppModel {
             if let j = jobs[job], j.purpose == "compress", !j.model.isEmpty {
                 compressNotes[j.model] = .init(level: "error", text: msg)
             }
+            // An import some files of which could not be read: which, and
+            // why, in either mode (Gen's tray said nothing).
+            if jobs[job]?.purpose == "import" {
+                flash(Self.importFailureText(msg, ev.payload),
+                      level: .error)
+            }
             // Refused for memory: its numbers and what to change stay over
             // the prompt, rather than a line that goes in six seconds.
             let task = taskContexts[job] != nil
@@ -1251,6 +1257,24 @@ extension AppModel {
     func dismissNotice() {
         bannerTask?.cancel()
         withAnimation(Self.motion) { notice = restingNotice }
+    }
+
+    /// "1 of 2 files could not be imported: clip.mkv (unsupported
+    /// media), …" -- the files by name, each its reason, three at most.
+    static func importFailureText(_ msg: String,
+                                  _ payload: [String: Any]) -> String {
+        let failed = payload["failed"] as? [[String: Any]] ?? []
+        guard !failed.isEmpty else { return msg }
+        let named = failed.prefix(3).map { f -> String in
+            let name = URL(fileURLWithPath: f["file"] as? String ?? "")
+                .lastPathComponent
+            let why = (f["message"] as? String ?? "")
+                .replacingOccurrences(of: ": " + name, with: "")
+            return why.isEmpty ? name : "\(name) (\(why))"
+        }
+        let more = failed.count > 3 ? ", …" : ""
+        let head = msg.hasSuffix(".") ? String(msg.dropLast()) : msg
+        return "\(head): " + named.joined(separator: ", ") + more
     }
 
     func note(_ level: String, _ text: String) {

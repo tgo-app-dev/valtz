@@ -317,6 +317,8 @@ public:
     _trains_loras = has_stage_("train-lora");
     // RelayVSR (DESIGN §4f, §15 0zzzq): vpipe's relayvsr-upscale.
     _relays = has_stage_("relayvsr-upscale");
+    // SeedVR2 (vpipe d6072790): seedvr2-upscale.
+    _seedvr2 = has_stage_("seedvr2-upscale", R"({"hf_dir": "probe"})");
     // Kandinsky ImageSR 2.0 (DESIGN §4f, §15 0zzzzu): kandinsky-image-sr.
     _kandinsky_sr = has_stage_("kandinsky-image-sr");
     _scene_gaussians = _gaussians &&
@@ -1174,6 +1176,7 @@ public:
            op == kOpDetectShots ||
            (op == kOpTrainLora && _trains_loras) ||
            (op == kOpUpscaleRelay && _relays) ||
+           (op == kOpUpscaleSeedVR2 && _seedvr2) ||
            (op == kOpUpscaleKandinsky && _kandinsky_sr) ||
            (op == kOpSceneGaussians && _scene_gaussians) ||
            (op == kOpMovingGaussians && _moving_gaussians) ||
@@ -3057,6 +3060,11 @@ private:
     // A draft enlarged frame by frame: counted as its frames go by a tap,
     // asked at each poll once the graph runs.
     progress.set_frames(g.frames_tap.empty() ? 0 : g.frames_out);
+    // A clip's chunks counted step by step (SeedVR2): their frames "of"
+    // the clip's.
+    if (spec.op == kOpUpscaleVideo) {
+      progress.set_clip_frames(g.frames);
+    }
     std::optional<vp::TapWatch> frames_done;
     std::uint64_t progress_seen = 0;
     std::optional<vp::JobPhase> phase;
@@ -4541,8 +4549,16 @@ private:
                    const std::function<bool()>& stopped)
   {
     // Each wait on a source asks it: a Stop -- an export's failed stage
-    // -- ends the feeding even while a source is not answering.
-    const auto keep_going = [&] { return !stopped(); };
+    // -- ends the feeding even while a source is not answering. And the
+    // job's counts are read meanwhile: a stage that holds its input for
+    // minutes (SeedVR2 restoring a chunk) counts its own steps, which
+    // went unread while the feeder waited.
+    const auto keep_going = [&] {
+      if (fed) {
+        fed();
+      }
+      return !stopped();
+    };
     for (const auto& f : g.references) {
       vp::SourceWriter src(h.stage(f.stage), keep_going);
       // What the samples mean, in vpipe's sideband colour keys
@@ -4822,6 +4838,7 @@ private:
   JobId                                 _cmd_job;
   vpipe::StageHandle                    _cmd_stage{};
   bool                                  _relays = false;
+  bool                                  _seedvr2 = false;
   bool                                  _kandinsky_sr = false;
   bool                                  _scene_gaussians = false;
   bool                                  _moving_gaussians = false;

@@ -14510,6 +14510,151 @@ TEST(controller, relayvsr_upscales_clips_where_vpipe_has_it)
   CHECK(upscale_at(2) == "relayvsr");
 }
 
+// SEEDVR2 (vpipe d6072790): an upscaler of clips and pictures chosen in
+// Settings › Upscaling, never Auto's while FlashVSR+ or VOSR is here; its
+// colour fix, chunk overlap and arithmetic offered; its int8 file no
+// upscaler of its own but its Weights -- offered "not-installed" until
+// it is here, then run; not ready on a vpipe without its stage.
+TEST(controller, seedvr2_upscales_clips_and_pictures_where_vpipe_has_it)
+{
+  auto root = test::temp_dir("ctl-seedvr2");
+  const fs::path models = root / "models";
+  auto put = [&](const std::string& file) {
+    const fs::path f = models / file;
+    fs::create_directories(f.parent_path());
+    std::ofstream(f) << "w";
+  };
+  const std::string repo = "Comfy-Org/SeedVR2/";
+  put(repo + "diffusion_models/seedvr2_3b_fp16.safetensors");
+  put(repo + "vae/seedvr2_ema_vae_fp16.safetensors");
+  put("ruchangyao/FlashVSR_plus/base/dit.safetensors");
+  put("ruchangyao/FlashVSR_plus/base/lq_proj_in.safetensors");
+  ControllerConfig cfg;
+  cfg.support_root = root / "support";
+  cfg.model_roots = {models};
+  cfg.with_engine = false;
+  cfg.extensions = false;
+  HeldEngine* engine = nullptr;
+  cfg.engine_factory = [&engine] {
+    auto e = std::make_unique<HeldEngine>();
+    engine = e.get();
+    return std::unique_ptr<engine::Engine>(std::move(e));
+  };
+  auto made = Controller::create(cfg);
+  REQUIRE_OK(made);
+  REQUIRE(engine != nullptr);
+  Controller& ctl = **made;
+  auto kind = [&](const char* k) {
+    const Json all = ctl.upscale_settings();
+    for (const auto& x : all["kinds"]) {
+      if (x["kind"] == k) {
+        return x;
+      }
+    }
+    return Json();
+  };
+  auto row = [&](const char* id) {
+    const Json all = ctl.upscale_settings();
+    for (const auto& u : all["upscalers"]) {
+      if (u["id"] == id) {
+        return u;
+      }
+    }
+    return Json();
+  };
+  auto option = [&](const char* key) {
+    const Json r = row("seedvr2-3b");
+    for (const auto& o : r["tuning"]["options"]) {
+      if (o["key"] == key) {
+        return o;
+      }
+    }
+    return Json();
+  };
+  // The 3B here, ready, for clips and pictures; Auto keeps FlashVSR+.
+  CHECK(jget(row("seedvr2-3b"), "ready", false));
+  CHECK(row("seedvr2-3b")["kinds"].size() == 2);
+  CHECK(!jget(row("seedvr2-7b"), "ready", true));
+  CHECK(row("seedvr2-7b")["state"] == "missing");
+  CHECK(kind("video")["auto"] == "flashvsr-plus-base");
+  // Its int8 files are no upscalers of their own.
+  for (const auto& u : ctl.upscale_settings()["upscalers"]) {
+    CHECK(u["id"] != "seedvr2-3b-int8");
+    CHECK(u["id"] != "seedvr2-7b-int8");
+  }
+  // Its options and arithmetic.
+  CHECK(row("seedvr2-3b")["tuning"]["values"]["color_fix"] == "wavelet");
+  CHECK(!option("temporal_overlap").is_null());
+  CHECK(!jget(option("weights"), "available", true));
+  for (const char* k : {"i8_gemm", "i8_gemm_tier", "sage_attn", "sage_pv8",
+                        "ane_ffn", "ane_qkv"}) {
+    CHECK(!option(k).is_null());
+  }
+  CHECK(option("steps").is_null());
+  // Picked for both kinds: it runs; an older vpipe -- not ready, the
+  // pick kept, FlashVSR+ running.
+  REQUIRE_OK(ctl.use_upscaler("video", "seedvr2-3b"));
+  REQUIRE_OK(ctl.use_upscaler("image", "seedvr2-3b"));
+  CHECK(kind("video")["runs"] == "seedvr2-3b");
+  CHECK(kind("image")["runs"] == "seedvr2-3b");
+  engine->lacks.insert(std::string(engine::kOpUpscaleSeedVR2));
+  CHECK(!jget(row("seedvr2-3b"), "ready", true));
+  CHECK(kind("video")["chosen"] == "seedvr2-3b");
+  CHECK(kind("video")["runs"] == "flashvsr-plus-base");
+  engine->lacks.clear();
+
+  // Render Upscaled on a picture's layer runs it, at any scale.
+  auto pid = ctl.create_project(root / "S.valtz", "seed");
+  REQUIRE_OK(pid);
+  REQUIRE(write_png(root / "small.png", 32, 24, {0x40, 0x80, 0xc0, 0xff}));
+  auto pic = import_and_wait(ctl, *pid, root / "small.png");
+  REQUIRE(pic);
+  auto still = ctl.create_composition(*pid, project::AssetClass::Still,
+                                      {96, 72});
+  REQUIRE_OK(still);
+  auto placed = ctl.instantiate(*pid, *pic, *still);
+  REQUIRE_OK(placed);
+  auto upscale_at = [&](double k) -> std::string {
+    media::Crop c;
+    c.scale_x = c.scale_y = k;
+    if (!ctl.set_crop(*pid, *still, c, placed->second).ok()) {
+      return "crop refused";
+    }
+    Controller::AssetOpRequest up;
+    up.project = *pid;
+    up.asset = *still;
+    up.layer = placed->second;
+    up.operation = "upscale";
+    auto made = ctl.run_asset_operation(up);
+    if (!made.ok()) {
+      return made.error().message;
+    }
+    const engine::JobSpec* spec = engine->spec(made->job);
+    if (!spec || spec->op != engine::kOpUpscaleImage) {
+      return "no picture upscale";
+    }
+    return spec->model.id + ":" +
+           jget<std::string>(jget(spec->params, "tuning", Json::object()),
+                             "color_fix", "");
+  };
+  CHECK(upscale_at(3) == "seedvr2-3b:wavelet");
+  // Weights int8 asked without its file (greyed in the app): settled
+  // back, the fp16 one runs.
+  REQUIRE_OK(ctl.set_upscale_tuning("seedvr2-3b", {{"weights", "int8"},
+                                                   {"color_fix", "adain"}}));
+  CHECK(upscale_at(2) == "seedvr2-3b:adain");
+  // Here: offered, and run -- its arithmetic the fp16 one's settings.
+  put(repo + "diffusion_models/seedvr2_3b_int8_convrot.safetensors");
+  ctl.rescan_models();
+  CHECK(jget(option("weights"), "available", false));
+  REQUIRE_OK(ctl.set_upscale_tuning("seedvr2-3b", {{"weights", "int8"},
+                                                   {"color_fix", "adain"}}));
+  CHECK(upscale_at(2) == "seedvr2-3b-int8:adain");
+  REQUIRE_OK(ctl.set_upscale_tuning("seedvr2-3b", {{"weights", "fp16"},
+                                                   {"color_fix", "adain"}}));
+  CHECK(upscale_at(2) == "seedvr2-3b:adain");
+}
+
 // Kandinsky ImageSR 2.0 (vpipe's kandinsky-image-sr): a picture upscaler,
 // ready only where vpipe has its stage, its Creativity and arithmetic in
 // Settings › Upscaling, run by Render Upscaled on a picture's layer.
@@ -27566,6 +27711,109 @@ TEST(controller, qwen4s_republished_files_and_heads_are_found)
         "Qwen4-35B-A3B-Uncensored-AD-Q4_K_M-00001-of-00002.gguf");
 }
 
+// MUSE GLIMMER'S DFLASH 2 DRAFTERS: no MTP head, so its default drafter
+// is its DFlash 2 drafter as released, named to the chat and held as read
+// (draft_bits 0); Drafter DFlash 2 at 8 or 4 bits names it at those bits.
+// AtomicChat's uncensored model drafts with its own, else the release's
+// (unsloth's, downloaded alone or with that model); neither here, none.
+// The regular GGUF (unsloth's UD-Q4_K_XL) drafts with the release's.
+TEST(controller, muse_glimmer_drafts_with_its_dflash2_or_the_releases)
+{
+  auto root = test::temp_dir("ctl-muse-dflash");
+  const fs::path models = root / "models";
+  const fs::path a = models / "AtomicChat" / "Muse-Glimmer-1.5-30B-Uncensored-GGUF";
+  fs::create_directories(a);
+  std::ofstream(a / "Muse-Glimmer-1.5-30B-Uncensored-Q4_K_M.gguf") << "GGUF";
+  std::ofstream(a / "mmproj-Muse-Glimmer-1.5-30B-Uncensored-BF16.gguf")
+      << "GGUF";
+  ControllerConfig cfg;
+  cfg.support_root = root / "support";
+  cfg.model_roots = {models};
+  cfg.with_engine = false;
+  cfg.extensions = false;
+  HeldEngine* engine = nullptr;
+  cfg.engine_factory = [&engine] {
+    auto e = std::make_unique<HeldEngine>();
+    engine = e.get();
+    return std::unique_ptr<engine::Engine>(std::move(e));
+  };
+  auto made = Controller::create(cfg);
+  REQUIRE_OK(made);
+  REQUIRE(engine != nullptr);
+  Controller& ctl = **made;
+  const auto& cat = ctl.catalog();
+  const auto* unc = cat.find("muse-glimmer-1.5-30b-uncensored-q4km");
+  const auto* reg = cat.find("muse-glimmer-1.5-30b-q4kxl");
+  REQUIRE(unc != nullptr && reg != nullptr);
+  CHECK(reg->fetch_variant.rfind("GGUF UD-Q4_K_XL + mmproj", 0) == 0);
+  CHECK(reg->by_name && reg->has(models::Capability::VideoSummary));
+  for (const char* id : {"muse-glimmer-1.5-30b-dflash2",
+                         "muse-glimmer-1.5-30b-uncensored-dflash2"}) {
+    const auto* d = cat.find(id);
+    REQUIRE(d != nullptr);
+    CHECK(d->role == "drafter" && d->fetch_variant == "dflash-q8_0");
+  }
+  auto chat_params = [&] {
+    EnhancePromptRequest req;
+    req.prompt = "a fox in snow";
+    auto j = ctl.enhance_prompt(req);
+    if (!j.ok()) { return Json(); }
+    const engine::JobSpec* spec = engine->spec(*j);
+    return spec ? spec->params : Json();
+  };
+  REQUIRE_OK(ctl.choose_assistant(unc->id));
+  // No drafter here: it runs, none named.
+  Json p = chat_params();
+  CHECK(p.is_object() && !p.contains("draft_model"));
+  // The release's drafter alone: AtomicChat's model drafts with it, as
+  // read.
+  const fs::path u = models / "unsloth" / "Muse-Glimmer-1.5-30B-GGUF";
+  fs::create_directories(u / "dflash");
+  std::ofstream(u / "dflash" / "dflash-Muse-Glimmer-1.5-30B-Q8_0.gguf")
+      << "GGUF";
+  ctl.rescan_models();
+  p = chat_params();
+  CHECK(jget<std::string>(p, "draft_model", "").ends_with(
+      "unsloth/Muse-Glimmer-1.5-30B-GGUF/dflash/"
+      "dflash-Muse-Glimmer-1.5-30B-Q8_0.gguf"));
+  CHECK(jget(p, "draft_bits", -1) == 0);
+  // Its own here too: its own.
+  std::ofstream(a / "dflash-Muse-Glimmer-1.5-30B-Q8_0.gguf") << "GGUF";
+  ctl.rescan_models();
+  p = chat_params();
+  CHECK(jget<std::string>(p, "draft_model", "").ends_with(
+      "Uncensored-GGUF/dflash-Muse-Glimmer-1.5-30B-Q8_0.gguf"));
+  CHECK(jget(p, "draft_bits", -1) == 0);
+  // DFlash 2 at 4 bits: the same file at 4.
+  REQUIRE_OK(ctl.set_assistant_drafter("dflash", 4));
+  p = chat_params();
+  CHECK(jget<std::string>(p, "draft_model", "").ends_with(
+      "Uncensored-GGUF/dflash-Muse-Glimmer-1.5-30B-Q8_0.gguf"));
+  CHECK(jget(p, "draft_bits", -1) == 4);
+  // The helpers' row: a DFlash drafter as its default.
+  const Json hs = ctl.assistants();
+  bool row = false;
+  for (const auto& h : jget(hs, "models", Json::array())) {
+    if (jget<std::string>(h, "id", "") == unc->id) {
+      row = jget(h, "mtp_is_dflash", false) &&
+            jget<std::string>(jget(h, "dflash", Json()), "id", "") ==
+                "muse-glimmer-1.5-30b-uncensored-dflash2";
+    }
+  }
+  CHECK(row);
+  // The regular model: the release's drafter.
+  std::ofstream(u / "Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf") << "GGUF";
+  std::ofstream(u / "mmproj-Muse-Glimmer-1.5-30B-BF16.gguf") << "GGUF";
+  ctl.rescan_models();
+  CHECK(ctl.model_store().info(*reg).state == models::InstallState::Installed);
+  REQUIRE_OK(ctl.set_assistant_drafter("mtp", 8));
+  REQUIRE_OK(ctl.choose_assistant(reg->id));
+  p = chat_params();
+  CHECK(jget<std::string>(p, "draft_model", "").ends_with(
+      "GGUF/dflash/dflash-Muse-Glimmer-1.5-30B-Q8_0.gguf"));
+  CHECK(jget(p, "draft_bits", -1) == 0);
+}
+
 // DeepSeek V4.1 Flash's 1214 UPDATE, a version above 1017 (DESIGN §8): the
 // 4-bit and the 2-bit rows are lines of both. 1017 here goes on running --
 // the line chosen, no setting touched -- until 1214 is, which then runs;
@@ -32262,6 +32510,52 @@ TEST(controller, a_3d_scene_is_made_edited_laid_out_and_written)
     CHECK(a->scene->find("obj1")->transform.keys[0].value.s.z == 1);
     CHECK(a->scene->find(ball)->transform.keys.size() == 1);
   }
+  // A camera's lens set by its millimetres: a focal length on its
+  // sensor, a sensor changed keeping the focal length (Information's).
+  {
+    auto made = ctl.scene_op(*pid, *sid, {{"op", "add"}, {"kind", "camera"}});
+    REQUIRE_OK(made);
+    const std::string cam = jget<std::string>(*made, "id", "");
+    REQUIRE_OK(ctl.scene_op(*pid, *sid,
+                            {{"op", "set"}, {"id", cam},
+                             {"camera", {{"focal_length", 85.0},
+                                         {"f_stop", 1.8}}}}));
+    REQUIRE_OK(ctl.scene_op(*pid, *sid,
+                            {{"op", "set"}, {"id", cam},
+                             {"camera", {{"sensor_width", 24.0}}}}));
+    // A new scene is 3:2, a full-frame camera's.
+    auto sa = ctl.project(*pid)->asset(*sid);
+    CHECK(sa->canvas.frame_w == 1920);
+    CHECK(sa->canvas.frame_h == 1280);
+    auto c = sa->scene->find(cam)->camera;
+    CHECK(std::abs(media::focal_length(c, 1.5) - 85) < 1e-6);
+    CHECK(c.sensor_width == 24);
+    CHECK(c.f_stop == 1.8);
+    CHECK(std::abs(c.yfov - media::yfov_of_focal(85, 24, 1.5)) < 1e-9);
+    // The frame made 16:9: the focal length kept, the view made anew;
+    // the plan saying both.
+    REQUIRE_OK(ctl.scene_op(*pid, *sid, {{"op", "frame"}, {"width", 1920},
+                                         {"height", 1080}}));
+    sa = ctl.project(*pid)->asset(*sid);
+    CHECK(sa->canvas.frame_h == 1080);
+    c = sa->scene->find(cam)->camera;
+    CHECK(std::abs(media::focal_length(c, 16.0 / 9) - 85) < 1e-6);
+    auto fp = ctl.scene_plan(*pid, *sid);
+    REQUIRE_OK(fp);
+    CHECK((*fp)["frame"] == Json::array({1920, 1080}));
+    bool told = false;
+    for (const auto& o : (*fp)["objects"]) {
+      if (jget<std::string>(o, "id", "") == cam) {
+        told = std::abs(o["camera"]["focal_length"].get<double>() - 85) <
+               1e-6;
+      }
+    }
+    CHECK(told);
+    REQUIRE_OK(ctl.scene_op(*pid, *sid, {{"op", "frame"}, {"width", 1920},
+                                         {"height", 1280}}));
+    REQUIRE_OK(ctl.scene_op(*pid, *sid, {{"op", "remove"},
+                                         {"ids", Json::array({cam})}}));
+  }
   // A child under its own child refused; a parent's removal takes its
   // children.
   REQUIRE_OK(ctl.scene_op(*pid, *sid, {{"op", "set"}, {"id", ball},
@@ -32507,4 +32801,77 @@ TEST(controller, a_moving_cloud_plays_in_its_scene_and_exports_baked)
   CHECK(!fs::exists(root / "q-0001.ply"));
   // A GLB holds no Gaussians: a scene of a cloud alone is refused.
   CHECK(!ctl.export_scene(*pid, *sid, root / "out.glb", "glb").ok());
+}
+
+// A movie of several audio tracks: listed, and imported with the one
+// chosen alone (the app's floating card asks which). Made by ffmpeg
+// where it is here.
+TEST(controller, a_movies_chosen_audio_track_is_imported_alone)
+{
+  const char* ff = "/opt/homebrew/bin/ffmpeg";
+  if (!std::filesystem::exists(ff)) { SKIP("no ffmpeg to make the movie"); }
+  auto root = test::temp_dir("ctl-tracks");
+  const auto mov = root / "two.mov";
+  const std::string cmd = std::string(ff) +
+      " -v error -y -f lavfi -i testsrc2=size=320x180:rate=24"
+      " -f lavfi -i sine=frequency=440 -f lavfi -i sine=frequency=880"
+      " -t 2 -map 0 -map 1 -map 2 -c:v libx264 -c:a aac '" +
+      mov.string() + "'";
+  REQUIRE(std::system(cmd.c_str()) == 0);
+  ControllerConfig cfg;
+  cfg.support_root = root / "support";
+  cfg.model_roots = {root / "models"};
+  cfg.with_engine = false;
+  auto c = Controller::create(cfg);
+  REQUIRE_OK(c);
+  auto listed = (*c)->import_audio_tracks(mov);
+  REQUIRE_OK(listed);
+  REQUIRE((*listed)["tracks"].size() == 2);
+  CHECK((*listed)["tracks"][1]["index"] == 1);
+  CHECK((*listed)["tracks"][1]["codec"] == "AAC");
+  auto pid = (*c)->create_project(root / "P.valtz", "P");
+  REQUIRE_OK(pid);
+  auto job = (*c)->import_files(*pid, {mov}, {}, {{mov.string(), 1}});
+  REQUIRE_OK(job);
+  bool finished = false;
+  for (int i = 0; i < 100 && !finished; ++i) {
+    Event ev;
+    if ((*c)->events().wait(ev, 100)) {
+      finished = ev.job == *job && ev.kind == "job.finished";
+    }
+  }
+  REQUIRE(finished);
+  auto assets = (*c)->project(*pid)->assets();
+  REQUIRE_OK(assets);
+  REQUIRE(assets->size() == 1);
+  CHECK(assets->front().name == "two.mov");
+  auto file = (*c)->project(*pid)->media_path(assets->front().id);
+  REQUIRE_OK(file);
+  auto kept = media::audio_tracks(*file);
+  REQUIRE_OK(kept);
+  REQUIRE(kept->size() == 1);
+  // The second track's tone: 880 crossings a second, not 440.
+  const auto wav = root / "kept.wav";
+  REQUIRE_OK(media::write_sound(*file, wav, "wav", 0, 1));
+  std::ifstream in(wav, std::ios::binary);
+  std::vector<char> bytes((std::istreambuf_iterator<char>(in)), {});
+  // 24-bit PCM (a compressed sound's depth) after its "data" chunk's
+  // header, wherever the writer put it.
+  const std::string all(bytes.begin(), bytes.end());
+  const auto data = all.find("data");
+  REQUIRE(data != std::string::npos);
+  const std::size_t from = data + 8;
+  REQUIRE(bytes.size() > from + 4000);
+  int crossings = 0;
+  const std::size_t n = (bytes.size() - from) / 3;
+  auto at = [&](std::size_t i) {
+    const auto* p =
+        reinterpret_cast<const unsigned char*>(bytes.data() + from + 3 * i);
+    int v = p[0] | (p[1] << 8) | (p[2] << 16);
+    return v & 0x800000 ? v - 0x1000000 : v;
+  };
+  for (std::size_t i = 1; i < n; ++i) {
+    if (at(i - 1) < 0 && at(i) >= 0) { ++crossings; }
+  }
+  CHECK(crossings > 800 && crossings < 960);
 }

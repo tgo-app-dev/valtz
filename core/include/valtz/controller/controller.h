@@ -2384,9 +2384,19 @@ public:
 
   // Import files as source assets, in the background. By default video
   // is linked in place and everything else copied (project::Placement).
+  // `audio_tracks`: by a file's path, the one of its audio tracks to
+  // keep (from 0) where it has several -- the rest left out, a copy of
+  // it imported in its name.
   Result<JobId> import_files(ProjectId,
                              std::vector<std::filesystem::path> files,
-                             project::ImportOptions = {});
+                             project::ImportOptions = {},
+                             std::map<std::string, int> audio_tracks = {});
+  // A file's AUDIO TRACKS as an import would read them (a Matroska's,
+  // a WebM's or an AVI's once its streams are copied into a QuickTime
+  // file -- kept for the import that follows): {"tracks": [{"index",
+  // "codec", "channels", "rate", "seconds", "language", "title"}]}.
+  // Blocking: a long Matroska's copy takes a while.
+  Result<Json> import_audio_tracks(const std::filesystem::path&);
   // A file the import reads through the engine's remux (a Matroska, a
   // WebM, an AVI): valtzctl starts its engine for one.
   static bool needs_remux(const std::filesystem::path&);
@@ -3934,6 +3944,10 @@ private:
   // of its own; its bytes read told as `told`'s first half.
   Result<std::filesystem::path> remux_for_import_(
       const std::filesystem::path& src, const ByteProgress& told);
+  // Copies made by import_audio_tracks, by their file (its path, size
+  // and time), for the import that follows to take.
+  std::map<std::string, std::filesystem::path> _remux_kept;
+  std::mutex                                   _remux_mu;
   // Who sees a plan-from-video run's pictures: the model that told its
   // shots, else whoever captions pictures here.
   Captioner video_plan_seer_(const VideoPlanRun&, project::Project&);

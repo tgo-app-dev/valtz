@@ -59,10 +59,27 @@ Status add_soundtrack(const std::filesystem::path& video,
 // metadata kept and `software` named in it -- QuickTime's software keys in
 // a .mov, iTunes' encoding tool in the rest -- and `made` with it: the
 // description and comment of each (stamp.h). Blocking.
+// `audio_track` (from 0, among its audio tracks): that one alone kept
+// beside the pictures, the other sounds left out; -1 every one.
 Status remux_with_software(const std::filesystem::path& in,
                            const std::filesystem::path& out,
                            std::string_view software,
-                           const MadeFrom& made = {});
+                           const MadeFrom& made = {}, int audio_track = -1);
+
+// A movie's AUDIO TRACKS, in order (what an import offers to choose
+// between when it has more than one): its codec, channels, rate, length,
+// language and name where it says them. Blocking.
+struct AudioTrackInfo {
+  int         index = 0;
+  std::string codec;
+  int         channels = 0;
+  double      rate = 0;
+  double      seconds = 0;
+  std::string language;
+  std::string title;
+};
+Result<std::vector<AudioTrackInfo>> audio_tracks(
+    const std::filesystem::path&);
 
 // A SOUND written out (a song saved, trimmed): `src`'s first audio track
 // as `format` -- "wav" (PCM, as deep as the sound: its own integer

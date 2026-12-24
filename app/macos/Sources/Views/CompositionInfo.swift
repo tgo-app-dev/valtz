@@ -55,6 +55,9 @@ struct InfoNameField: View {
         case "audio": "Sound"
         case "text": "Text"
         case "refmod": "RefMod"
+        case "scene": "3-D"
+        case "mesh": "Mesh"
+        case "gaussians": "Gaussians"
         default: "Picture"
         }
     }
@@ -131,6 +134,7 @@ extension TimelineRow.Kind {
         case .still: "Still"
         case .blank: "Empty"
         case .folder: "Folder"
+        case .object: "3-D Object"
         }
     }
 }

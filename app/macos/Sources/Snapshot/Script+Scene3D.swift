@@ -11,7 +11,9 @@ extension AppDelegate {
     /// asset:<asset id>;place:<id>@x,y,z[@frame];key:<id>@frame;
     /// frame:<n>;play;pause;camera;ortho;look:<x|-x|y|-y|z|-z>;
     /// orbit:<dyaw>,<dpitch>;zoom:<factor>;eye:x,y,z>tx,ty,tz[@fov];frameall;remove;duplicate;
-    /// markup;grab;export:<file.glb|ply>;wait:<s>;shot:<png>;draw:<png>"
+    /// markup;grab;export:<file.glb|ply>;wait:<s>;shot:<png>;draw:<png>;
+    /// ifield:<box>;itype:<text>;ienter;ltype:<type>;parent:<id>;info"
+    /// (Information on the selected object: below)
     /// -- each printing `snapshot: scene3d <step> active= editable= objects=
     /// selection= tool= shading= frame=/<frames> animated= playing=
     /// camera= through= ortho= view=yaw/pitch/distance problem=`.
@@ -119,6 +121,81 @@ extension AppDelegate {
                 }
             case "select":
                 s.selection = Set(arg.split(separator: ",").map(String.init))
+            case "ifield", "itype", "ienter", "info", "ltype", "parent",
+                 "sframe", "overlays":
+                // Information's boxes for the selected object, as a hand
+                // works them: "ifield:scene-loc-x" (scene-rot-*, -scale-*,
+                // -focal, -sensor, -fstop, -power, -radius, -angle, -spot,
+                // -blend, -size, -sizey) clicked into, "itype:<text>",
+                // "ienter" Return; "info" alone printing -- each printing
+                // `snapshot: scene3d-info id= t= r= s= parent= lens= light=
+                // boxes= focus=`.
+                let win = m.editorWindow ?? NSApp.windows.first { $0.isVisible }
+                switch kv[0] {
+                case "ifield":
+                    if let f = ValtzApp.infoField(arg, in: win,
+                                                     prefix: "") {
+                        win?.makeFirstResponder(f)
+                        f.currentEditor()?.selectAll(nil)
+                    }
+                case "itype":
+                    (win?.firstResponder as? NSTextView)?.insertText(
+                        arg, replacementRange: NSRange(location: NSNotFound,
+                                                       length: 0))
+                case "ienter":
+                    (win?.firstResponder as? NSTextView)?.insertNewline(nil)
+                case "ltype":   // its type's segment, as a click picks it
+                    if let id = s.selection.first {
+                        m.setSceneLightType(id, to: arg)
+                    }
+                case "sframe":  // the Frame's ratio menu: "16:9", or WxH
+                    let wh = arg.split(separator: "x").compactMap {
+                        Double($0) }
+                    if wh.count == 2 {
+                        m.setSceneFrame(width: wh[0], height: wh[1])
+                    }
+                case "overlays":  // the viewport's Overlays: on | off
+                    s.overlays = arg != "off"
+                case "parent":  // its Parent menu's item ("" the root)
+                    if let id = s.selection.first {
+                        m.setSceneParent(id, to: arg)
+                    }
+                default: break
+                }
+                try? await Task.sleep(for: .milliseconds(400))
+                let o = s.selection.first.flatMap { s.plan.object($0) }
+                func f3(_ v: SIMD3<Double>) -> String {
+                    String(format: "%.3f,%.3f,%.3f", v.x, v.y, v.z)
+                }
+                let t = o.map { $0.transform(at: s.frame) }
+                let boxes = InfoFieldFrames.frames.keys
+                    .filter { $0.hasPrefix("scene-") }.sorted()
+                    .map { k in "\(k.dropFirst(6))="
+                        + (ValtzApp.infoField(k, in: win, prefix: "")?
+                            .stringValue ?? "?") }
+                    .joined(separator: ",")
+                let focus = (win?.firstResponder as? NSTextView).flatMap {
+                    ($0.delegate as? NSTextField)?.accessibilityIdentifier()
+                } ?? "-"
+                let lens = o.map { String(format: "%.2fmm/%.1fmm/f%.2f/yfov%.2f",
+                                          $0.lens.focal, $0.lens.sensorWidth,
+                                          $0.lens.fStop, $0.cameraFov) } ?? "-"
+                let light = o.map { o in
+                    let z = o.lightSize
+                    return "\(o.lightType):\(f3(o.lightColor)):p\(o.lightPower)"
+                        + ":r\(z.radius):a\(z.angle):spot\(z.spotAngle)/\(z.spotBlend)"
+                        + ":\(z.shape)\(z.size)x\(z.sizeY)"
+                } ?? "-"
+                print("snapshot: scene3d-info \(kv[0]) \(arg) "
+                      + "frame=\(Int(s.plan.frameSize.x))x\(Int(s.plan.frameSize.y)) "
+                      + "overlays=\(s.overlays) "
+                      + "id=\(o?.id ?? "-") t=\(t.map { f3($0.t) } ?? "-") "
+                      + "r=\(t.map { f3($0.r) } ?? "-") "
+                      + "s=\(t.map { f3($0.s) } ?? "-") "
+                      + "parent=\(o?.parent ?? "-") keyed=\(o?.keyed ?? false) "
+                      + "lens=\(lens) light=\(light) "
+                      + "boxes=\(boxes) focus=\(focus) "
+                      + "undo=\(m.document.undo ?? "-")")
             case "none":
                 s.selection = []
             case "tool":
@@ -229,6 +306,54 @@ extension AppDelegate {
                 continue
             case "draw":
                 Self.drawWindow(to: arg)
+                continue
+            case "import":
+                // "import:<file>": a mesh or a cloud brought into Assets
+                // (waited for), as a drop from the Finder brings one.
+                let url = URL(fileURLWithPath: arg)
+                _ = m.importFiles([url])
+                for _ in 0..<100 where m.asset(forFile: url) == nil {
+                    try? await Task.sleep(for: .milliseconds(100))
+                }
+                print("snapshot: scene3d-import \(arg) asset=\(m.asset(forFile: url)?.id ?? "-")")
+                continue
+            case "dropasset", "dropfile", "listed", "timeline", "rows",
+                 "tlselect", "tlfold", "tlseek":
+                // The Edit side of a 3-D composition: an asset of the
+                // list ("dropasset:<name>") or a file ("dropfile:<path>")
+                // dropped on the stage; what Assets lists; the timeline
+                // in the prompt's place ("timeline:open|close") and its
+                // rows, a header pressed, a fold, the ruler -- each
+                // printing `snapshot: scene3d-edit <step> listed= rows=
+                // selection= frame=`.
+                let tm = m.sceneTimelineActions
+                switch kv[0] {
+                case "dropasset":
+                    if let a = m.assets.first(where: { $0.name == arg }) {
+                        _ = m.dropAssetOnStage(a.id)
+                    }
+                case "dropfile":
+                    _ = m.dropFilesOnStage([URL(fileURLWithPath: arg)])
+                    try? await Task.sleep(for: .seconds(2))
+                case "timeline": m.showTimeline(arg != "close")
+                case "tlselect": tm.select(arg)
+                case "tlfold": tm.toggleFolded(arg)
+                case "tlseek": tm.seek(Int(arg) ?? 0)
+                default: break
+                }
+                try? await Task.sleep(for: .milliseconds(400))
+                let listed = m.listedAssets.map { "\($0.name):\($0.kind)" }
+                    .joined(separator: ",")
+                let rows = m.timelineModel.rows.map { r in
+                    String(repeating: ">", count: r.depth) + r.id
+                        + (r.opens ? (r.folded ? "+" : "-") : "")
+                        + (r.keys.isEmpty ? "" : ":k\(r.keys.count)")
+                }.joined(separator: ",")
+                print("snapshot: scene3d-edit \(kv[0]) \(arg) "
+                      + "open=\(m.timelineOpen) scene=\(m.timelineModel.scene) "
+                      + "listed=\(listed) rows=\(rows) "
+                      + "selection=\(s.selection.sorted().joined(separator: ",")) "
+                      + "frame=\(Int(s.frame)) banner=\(m.banner ?? "-")")
                 continue
             default:
                 break

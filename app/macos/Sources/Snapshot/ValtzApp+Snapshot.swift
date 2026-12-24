@@ -134,10 +134,11 @@ extension ValtzApp {
     @MainActor
     /// Information's box "X", "Y", "W", "H", "R" (the rotation): its
     /// AppKit field, by the identifier PixelField gives it.
-    static func infoField(_ axis: String, in win: NSWindow?) -> NSTextField? {
+    static func infoField(_ axis: String, in win: NSWindow?,
+                          prefix: String = "info-") -> NSTextField? {
         guard let win, let content = win.contentView,
               let root = content.superview,
-              let r = InfoFieldFrames.frames["info-" + axis] else {
+              let r = InfoFieldFrames.frames[prefix + axis] else {
             return nil
         }
         // Its middle, from the content's top left to the window's points.

@@ -109,6 +109,11 @@ struct JobPhase {
   int           step = 0;
   int           steps = 0;
   int           refine_steps = 0;
+  // A chunk's step (SeedVR2's): the clip's frames it covers, from 1, of
+  // the clip's; 0 for none.
+  std::int64_t  frame_from = 0;
+  std::int64_t  frame_to = 0;
+  std::int64_t  frames_of = 0;
 
   float fraction() const;  // done / total, -1 when indeterminate
 
@@ -217,6 +222,13 @@ public:
     _frames_done = done;
   }
 
+  // A clip's frames, where its upscaler counts its CHUNKS' steps
+  // (SeedVR2: "seedvr2 read" / "restore" / "decode", each over a chunk's
+  // frames): the label then says which frames "of" how many. A step going
+  // is followed over the writer's count, which moves only as a chunk's
+  // frames come out -- minutes apart on a big frame.
+  void set_clip_frames(std::int64_t n) { _clip_frames = n > 0 ? n : 0; }
+
   // The newest report's id in a document; 0 for none. Ids only grow, so
   // every report opened later has a larger one.
   static std::uint64_t last_id(const Json& doc);
@@ -231,6 +243,7 @@ private:
   bool across_frames_(JobPhase& p, double now);
 
   std::uint64_t _after;
+  std::int64_t  _clip_frames = 0;
   bool          _download;
   bool          _export;
   bool          _restore;

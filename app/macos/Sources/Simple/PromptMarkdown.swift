@@ -80,7 +80,7 @@ enum PromptMarkdown {
 
     /// (pattern, kind, options): the markers are groups 1 and 3, the
     /// content group 2. Code first: nothing is read inside it.
-    nonisolated(unsafe) private static let inline: [(NSRegularExpression,
+    private static let inline: [(NSRegularExpression,
                                                      MarkdownRun.Kind)] = {
         let p: [(String, MarkdownRun.Kind)] = [
             (#"(\*\*\*)(?=\S)(.+?)(?<=\S)(\*\*\*)"#, .boldItalic),
@@ -96,9 +96,9 @@ enum PromptMarkdown {
         ]
         return p.map { (try! NSRegularExpression(pattern: $0.0), $0.1) }
     }()
-    nonisolated(unsafe) private static let code = try! NSRegularExpression(
+    private static let code = try! NSRegularExpression(
         pattern: #"(`)([^`\n]+)(`)"#)
-    nonisolated(unsafe) private static let heading = try! NSRegularExpression(
+    private static let heading = try! NSRegularExpression(
         pattern: #"^(#{1,3})([ \t]+)(\S.*)$"#, options: .anchorsMatchLines)
 
     /// Every span in `text`, in no particular order. Spans do not cross a

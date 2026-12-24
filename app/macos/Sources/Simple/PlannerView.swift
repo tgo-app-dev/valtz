@@ -757,6 +757,8 @@ struct PlanSegmentConfig: View {
                 planner.edit(["op": "set_segment", "segment": s.id,
                               "mode": preview ? "preview" : "full"])
             }
+            // In the middle of the column, over the settings it chooses.
+            .frame(maxWidth: .infinity)
             VStack(alignment: .leading, spacing: 2) {
                 titleRow(s, index: index, count: segs.count)
                 Text(verbatim: "\(planner.timecode(s.start)) – "
@@ -868,18 +870,6 @@ struct PlanSegmentConfig: View {
                     }
                 }
                 GridRow {
-                    label("Prompt")
-                    PlanCapsules(
-                        items: [("raw", String(localized: "Raw"), true),
-                                ("enhanced", String(localized: "Enhanced"),
-                                 !s.enhancedText.isEmpty)],
-                        selection: s.use) { u in
-                        planner.edit(["op": "set_prompt", "segment": s.id,
-                                      "use": u])
-                    }
-                    .help("Which of its prompts the segment is made from")
-                }
-                GridRow {
                     label("Latents")
                     let needed = planner.latentsNeeded(after: s)
                     Toggle("Keep for continuing", isOn: Binding(
@@ -909,6 +899,9 @@ struct PlanSegmentConfig: View {
                 }
             }
             .fixedSize()
+            .font(.system(size: 11))
+            .controlSize(.small)
+            .environment(\.planCapsulesSmall, true)
             // A PSEUDO MULTI-SEGMENT: one pass, chunked by its map.
             if !s.isPreview || s.attention != nil {
                 Divider()
@@ -918,53 +911,98 @@ struct PlanSegmentConfig: View {
                     why: planner.doc?.videoAttention == true
                         ? String(localized: "Only MiniMax H3 FL2VA and Ref2VA make a clip by an attention map")
                         : String(localized: "Needs a newer engine: update Valtz to make a clip in chunks in one pass"))
+                    // At Tune's size, as the settings above it.
+                    .font(.system(size: 11))
+                    .controlSize(.small)
+                    .environment(\.planCapsulesSmall, true)
             }
-            // The prompt's two, then the take's, each row at the right.
-            VStack(alignment: .trailing, spacing: 8) {
-                HStack(spacing: 8) {
-                    PromptOutputChoice(model: model, modelId: s.runsOn)
-                    Button("Build Prompt") { planner.buildPrompt(s.id) }
-                    Button {
-                        planner.enhancePrompt(s.id)
-                    } label: {
-                        Text(planner.enhancing[s.id] != nil
-                             ? "Enhancing…" : "Enhance Prompt")
+            // The prompt's and the take's rows apart from the settings.
+            Divider()
+            // Prompt: its state, then { ( EN | ZH ) Build Enhance } at the
+            // right; Takes: its state, then { ( Raw | Enhanced Prompt )
+            // Make } -- each named at its left, as the settings' rows are.
+            Grid(alignment: .leading, horizontalSpacing: 12,
+                 verticalSpacing: 6) {
+                GridRow {
+                    label("Prompt")
+                    status(Self.promptStatus(s),
+                           stale: s.promptState == "stale")
+                }
+                GridRow {
+                    HStack(spacing: 6) {
+                        Spacer(minLength: 0)
+                        PromptOutputChoice(model: model, modelId: s.runsOn)
+                        Button("Build") { planner.buildPrompt(s.id) }
+                            .help("Build Prompt: this segment's prompt from what falls in it, at the times its model counts")
+                        Button {
+                            planner.enhancePrompt(s.id)
+                        } label: {
+                            Text(planner.enhancing[s.id] != nil
+                                 ? "Enhancing…" : "Enhance")
+                        }
+                        .disabled(planner.enhancing[s.id] != nil)
+                        .help("Enhance Prompt: the segment's prompt rewritten for its model")
+                        // Beside the button: in it, greyed, it hardly
+                        // shows.
+                        if planner.enhancing[s.id] != nil {
+                            WorkingCircle()
+                        }
                     }
-                    .disabled(planner.enhancing[s.id] != nil)
-                    // Beside the button: in it, greyed, it hardly shows.
-                    if planner.enhancing[s.id] != nil {
-                        WorkingCircle()
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                    .gridCellColumns(2)
+                }
+                GridRow {
+                    label("Takes")
+                    status(Self.takeStatus(s),
+                           stale: s.generationState == "stale"
+                               || s.takeMade == "failed"
+                               || s.takeMade == "gone")
+                }
+                if !s.method.isEmpty {
+                    GridRow {
+                        label("Continuation")
+                        status(Self.continuationStatus(s),
+                               stale: s.continuationState == "stale")
                     }
                 }
-                HStack(spacing: 8) {
-                    // How far it is, at the row's left.
-                    if let job = s.makingJob {
+                // How far the take being made is.
+                if let job = s.makingJob {
+                    GridRow {
+                        Color.clear.gridCellUnsizedAxes([.horizontal,
+                                                         .vertical])
                         PlanTakeProgress(model: model, job: job)
-                    } else if s.held {
-                        Text("Waiting for the take before")
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
-                            .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    // Its latest take still being made, stopped; Make
-                    // stays, another take queued behind it.
-                    if s.makingJob != nil {
-                        Button {
-                            planner.stop(s.id)
-                        } label: {
-                            Label("Stop", systemImage: "stop.fill")
+                }
+                // Across the whole column, at its right: on one line even
+                // with "Make Previz" and Stop beside it.
+                GridRow {
+                    HStack(spacing: 6) {
+                        Spacer(minLength: 0)
+                        promptUsed(s)
+                        makeButtons(s)
+                    }
+                    .gridCellColumns(2)
+                }
+                // Why Make was refused, until it is asked for again.
+                if let why = planner.refused[s.id] {
+                    GridRow {
+                        Color.clear.gridCellUnsizedAxes([.horizontal,
+                                                         .vertical])
+                        Label {
+                            Text(verbatim: why)
+                                .fixedSize(horizontal: false, vertical: true)
+                        } icon: {
+                            Image(systemName: "exclamationmark.octagon.fill")
+                                .foregroundStyle(.red)
                         }
-                        .help("Stop this segment's latest take being made")
-                    }
-                    PlanMakeButton(model: model, preview: s.isPreview) {
-                        planner.generate(s.id, runOn: $0)
                     }
                 }
             }
             .buttonStyle(.bordered)
             .buttonBorderShape(.capsule)
-            .frame(maxWidth: .infinity, alignment: .trailing)
-            states(s)
+            .font(.system(size: 11))
+            .controlSize(.small)
+            .environment(\.planCapsulesSmall, true)
         }
     }
 
@@ -1043,71 +1081,86 @@ struct PlanSegmentConfig: View {
         }
     }
 
-    @ViewBuilder
-    private func states(_ s: PlanSegment) -> some View {
-        // A column, beside Custom's options.
-        VStack(alignment: .leading, spacing: 4) {
-            stateLine(String(localized: "Prompt"),
-                      s.promptState == "none" ? String(localized: "Not built")
-                      : s.promptState == "stale"
-                          ? String(localized: "Out of date: its blocks changed")
-                          : String(localized: "Built"),
-                      stale: s.promptState == "stale")
-            stateLine(String(localized: "Take"),
-                      s.held ? String(localized: "Waiting for the take before")
-                      : s.generationState == "none"
-                          ? String(localized: "None yet")
-                          : s.generationState == "preview"
-                              ? String(localized: "A preview: Start makes it whole")
-                          : s.generationState == "stale"
-                              ? String(localized: "Out of date: made from other words or settings")
-                          : s.takeMade == "making"
-                              ? String(localized: "Being made")
-                          : s.takeMade == "failed" || s.takeMade == "gone"
-                              ? String(localized: "Not made: choose another take or make it again")
-                              : String(localized: "Current"),
-                      stale: s.generationState == "stale"
-                          || s.takeMade == "failed" || s.takeMade == "gone")
-            if !s.method.isEmpty {
-                stateLine(String(localized: "Continuation"),
-                          s.continuationState == "stale"
-                              ? String(localized: "Out of date: the take before was made again")
-                              : s.continuationState == "current"
-                                  ? String(localized: "From the chosen take before")
-                                  : String(localized: "Made with its first take"),
-                          stale: s.continuationState == "stale")
-            }
-            // Why Make was refused, until it is asked for again.
-            if let why = planner.refused[s.id] {
-                Label {
-                    Text(verbatim: why)
-                        .fixedSize(horizontal: false, vertical: true)
-                } icon: {
-                    Image(systemName: "exclamationmark.octagon.fill")
-                        .foregroundStyle(.red)
-                }
-                .frame(maxWidth: Self.columnWidth, alignment: .leading)
-            }
+    /// ( Raw Prompt | Enhanced Prompt ): which of its prompts a take is
+    /// made from.
+    private func promptUsed(_ s: PlanSegment) -> some View {
+        PlanCapsules(
+            items: [("raw", String(localized: "plan.rawPrompt"), true),
+                    ("enhanced", String(localized: "plan.enhancedPrompt"),
+                     !s.enhancedText.isEmpty)],
+            selection: s.use) { u in
+            planner.edit(["op": "set_prompt", "segment": s.id, "use": u])
         }
-        .font(.callout)
-        .fixedSize(horizontal: false, vertical: true)
+        .help("Which of its prompts the segment is made from")
     }
 
-    private func stateLine(_ what: String, _ how: String,
-                           stale: Bool) -> some View {
-        HStack(spacing: 5) {
+    /// Stop while its latest take is being made -- Make stays, another
+    /// take queued behind it -- then ( Make | v ).
+    @ViewBuilder
+    private func makeButtons(_ s: PlanSegment) -> some View {
+        if s.makingJob != nil {
+            Button {
+                planner.stop(s.id)
+            } label: {
+                Image(systemName: "stop.fill")
+            }
+            .help("Stop this segment's latest take being made")
+        }
+        PlanMakeButton(model: model, preview: s.isPreview) {
+            planner.generate(s.id, runOn: $0)
+        }
+    }
+
+    /// A state after its row's name: a dot (a warning while out of
+    /// date), then its words.
+    private func status(_ how: String, stale: Bool) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 5) {
             Image(systemName: stale ? "exclamationmark.triangle.fill"
                                     : "circle.fill")
                 .foregroundStyle(stale ? Color.yellow : Color.secondary)
                 .imageScale(.small)
-            Text(verbatim: what).foregroundStyle(.secondary)
             Text(verbatim: how)
+                .fixedSize(horizontal: false, vertical: true)
         }
+        // The column of states takes the width the button rows span, so
+        // the names keep to the settings' edge.
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private static func promptStatus(_ s: PlanSegment) -> String {
+        s.promptState == "none" ? String(localized: "Not built")
+            : s.promptState == "stale"
+                ? String(localized: "Out of date: its blocks changed")
+                : String(localized: "Built")
+    }
+
+    private static func takeStatus(_ s: PlanSegment) -> String {
+        s.held ? String(localized: "Waiting for the take before")
+            : s.generationState == "none"
+                ? String(localized: "None made")
+            : s.generationState == "preview"
+                ? String(localized: "A preview: Start makes it whole")
+            : s.generationState == "stale"
+                ? String(localized: "Out of date: made from other words or settings")
+            : s.takeMade == "making"
+                ? String(localized: "Being made")
+            : s.takeMade == "failed" || s.takeMade == "gone"
+                ? String(localized: "Not made: choose another take or make it again")
+                : String(localized: "Current")
+    }
+
+    private static func continuationStatus(_ s: PlanSegment) -> String {
+        s.continuationState == "stale"
+            ? String(localized: "Out of date: the take before was made again")
+            : s.continuationState == "current"
+                ? String(localized: "From the chosen take before")
+                : String(localized: "Made with its first take")
     }
 }
 
-/// ( Preview | Full ): which settings Make uses -- a quick look at 384
-/// on the short side, or the segment as planned. Big, atop its settings.
+/// ( Previz | Final ): which settings Make uses -- a quick look at 384
+/// on the short side, or the segment as planned. Atop its settings, as
+/// wide as its two words.
 struct PlanModeSwitch: View {
     let preview: Bool
     let pick: (Bool) -> Void
@@ -1115,13 +1168,13 @@ struct PlanModeSwitch: View {
 
     var body: some View {
         HStack(spacing: 3) {
-            item(true, "Preview", "eye")
-            item(false, "Full", "film")
+            item(true, "Previz", "eye")
+            item(false, "Final", "film")
         }
         .padding(3)
         .background(Capsule().fill(Color.primary.opacity(0.05)))
         .overlay(Capsule().strokeBorder(Color.primary.opacity(0.1)))
-        .frame(maxWidth: .infinity)
+        .fixedSize()
     }
 
     private func item(_ p: Bool, _ title: LocalizedStringKey,
@@ -1135,7 +1188,8 @@ struct PlanModeSwitch: View {
                 .foregroundStyle(on ? (scheme == .dark ? Color.black
                                                        : .white)
                                     : Color.primary)
-                .frame(maxWidth: .infinity)
+                .padding(.horizontal, 14)
+                .frame(minWidth: 92)
                 .frame(height: 30)
                 // Valtz's accent, as every chosen capsule's.
                 .background(Capsule().fill(
@@ -1143,8 +1197,8 @@ struct PlanModeSwitch: View {
                 .contentShape(Capsule())
         }
         .buttonStyle(.plain)
-        .help(p ? "Make a quick preview of the segment: 384 pixels on the short side, with a model, Favor, Custom values and seed of its own"
-                : "Make the segment as planned, at the plan's size")
+        .help(p ? "Previz: a quick look at the segment, 384 pixels on the short side, with a model, Favor, Custom values and seed of its own"
+                : "Final: the segment as planned, at the plan's size")
     }
 }
 
@@ -1248,11 +1302,11 @@ struct PlanMakeButton: View {
             }
         } label: {
             // Its words whole: a button-style Menu sized its label to
-            // the minimum, cutting "Make Preview" short.
-            Text(preview ? "Make Preview" : "Make")
+            // the minimum, cutting "Make Previz" short.
+            Text(preview ? "Make Previz" : "Make")
                 .lineLimit(1)
                 .fixedSize()
-                .frame(minWidth: preview ? 104 : 60)
+                .frame(minWidth: 48)
         } primaryAction: {
             make(nil)
         }
@@ -1260,7 +1314,7 @@ struct PlanMakeButton: View {
         .menuIndicator(.visible)
         .fixedSize()
         .tint(.accentColor)
-        .help(preview ? "Make a preview take of this segment; its arrow: where it runs"
+        .help(preview ? "Make a previz take of this segment; its arrow: where it runs"
                       : "Make a take of this segment; its arrow: where it runs. Each Make is another take")
     }
 }
@@ -1272,6 +1326,8 @@ struct PlanCapsules: View {
     let selection: String
     let pick: (String) -> Void
     @Environment(\.colorScheme) private var scheme
+    /// Tune's size (11 points, 20 high): a segment's settings.
+    @Environment(\.planCapsulesSmall) private var small
 
     var body: some View {
         HStack(spacing: 2) {
@@ -1284,12 +1340,15 @@ struct PlanCapsules: View {
                     // card's selectors, the sliders and Tune's capsules
                     // draw theirs: a grey fill read as greyed out.
                     Text(verbatim: it.label)
-                        .font(.callout.weight(on ? .semibold : .regular))
+                        .font(small
+                              ? .system(size: 11,
+                                        weight: on ? .semibold : .regular)
+                              : .callout.weight(on ? .semibold : .regular))
                         .foregroundStyle(on ? (scheme == .dark ? Color.black
                                                                : .white)
                                             : Color.primary)
-                        .padding(.horizontal, 11)
-                        .frame(height: 22)
+                        .padding(.horizontal, small ? 9 : 11)
+                        .frame(height: small ? 20 : 22)
                         .background(Capsule().fill(
                             on ? Color.valtzAccent : .clear))
                         .contentShape(Capsule())
@@ -1304,6 +1363,11 @@ struct PlanCapsules: View {
         .overlay(Capsule().strokeBorder(Color.primary.opacity(0.08)))
         .fixedSize()
     }
+}
+
+extension EnvironmentValues {
+    /// PlanCapsules at Tune's size, for a segment's settings.
+    @Entry var planCapsulesSmall = false
 }
 
 /// Custom's panel for a segment: its values the plan's (set_segment's

@@ -1628,6 +1628,13 @@ Core::asset_op(const std::string& request_json)
     }
     // File › Insert Valtz Mark -- {"onto"?, "offset"?} -> {"asset": the
     // composition, "layer", "mark"} (Controller::insert_valtz_mark).
+    // A file's audio tracks as an import reads them -- {"path"} ->
+    // {"tracks"} (Controller::import_audio_tracks): several, the app
+    // asks which one to keep.
+    if (op == "audio-tracks") {
+      auto r = c.import_audio_tracks(jget<std::string>(*j, "path", ""));
+      return r.ok() ? ok(std::move(*r)) : err(r.error());
+    }
     if (op == "insert-mark") {
       std::optional<AssetId> onto;
       if (!jget<std::string>(*j, "onto", "").empty()) {
@@ -1971,7 +1978,15 @@ Core::import_files(const std::string& request_json)
     opts.placement = placement == "copy"   ? project::Placement::Copy
                      : placement == "link" ? project::Placement::Link
                                            : project::Placement::Auto;
-    auto r = _impl->ctl->import_files(*pid, std::move(files), opts);
+    // {"audio_tracks": {"<path>": <index>}}: the audio track kept of a
+    // file with several.
+    std::map<std::string, int> tracks;
+    const Json asked = jget(*j, "audio_tracks", Json::object());
+    for (const auto& [k, v] : asked.items()) {
+      if (v.is_number_integer()) { tracks[k] = v.get<int>(); }
+    }
+    auto r = _impl->ctl->import_files(*pid, std::move(files), opts,
+                                      std::move(tracks));
     return r.ok() ? ok({{"job", r->str()}}) : err(r.error());
   });
 }

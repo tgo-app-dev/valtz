@@ -100,21 +100,48 @@ const std::vector<std::string>& primitive_shapes();
 
 struct Camera {
   bool   ortho = false;
-  double yfov = 39.6;       // degrees (Blender's 50 mm on its 36 mm sensor)
+  double yfov = 26.99;      // degrees: 50 mm on a 36 x 24 frame
   double ortho_height = 6;  // the view's height, ortho
   double znear = 0.1;
   double zfar = 1000;
+  // The LENS as a photographer's (Information's): the sensor's width in
+  // millimetres and the aperture. The IR's lens stays its vertical field
+  // of view; the focal length is read off it on the composition's FRAME,
+  // the sensor across its longer side (Blender's sensor fit Auto): a 3:2
+  // frame on 36 mm is a 36 x 24 full-frame camera, 50 mm 27 degrees high.
+  double sensor_width = 36;
+  double f_stop = 2.8;
   bool operator==(const Camera&) const = default;
 };
+// Its focal length in millimetres on a frame of `aspect` (width over
+// height); the vertical field of view a focal length gives on a sensor
+// of `sensor_mm` there, degrees.
+double focal_length(const Camera&, double aspect);
+double yfov_of_focal(double focal_mm, double sensor_mm, double aspect);
+// A 3-D composition's frame, unset: 3:2, a full-frame camera's.
+inline constexpr int kSceneFrameW = 1920;
+inline constexpr int kSceneFrameH = 1280;
 
 struct Light {
-  std::string           type = "point";  // point | sun | spot
+  std::string           type = "point";  // point | sun | spot | area
   std::array<double, 3> color{1, 1, 1};
-  double                power = 1000;    // watts (point, spot); sun: W/m²
+  double                power = 1000;    // watts; sun: W/m²
   double                spot_angle = 45; // degrees, the cone's whole angle
   double                spot_blend = 0.15;
+  // Its size, as Blender's: a point's or a spot's radius (soft shadows),
+  // metres; a sun's angle across the sky, degrees; an area's shape --
+  // square | rectangle | disk | ellipse -- its size, and a rectangle's or
+  // an ellipse's other side.
+  double                radius = 0.1;
+  double                angle = 0.526;
+  std::string           shape = "square";
+  double                size = 1;
+  double                size_y = 1;
   bool operator==(const Light&) const = default;
 };
+// The light types and an area's shapes, in Information's order.
+const std::vector<std::string>& light_types();
+const std::vector<std::string>& area_shapes();
 
 struct Material {
   std::string           id;

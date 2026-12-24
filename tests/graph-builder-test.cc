@@ -183,6 +183,65 @@ TEST(graph_builder, qwen_base_is_resampled_once_for_both_encoders)
   CHECK(jget(cc, "vl_min_pixels", 1 << 30) <= 1152 * 864);
 }
 
+// SNAPPED BACK as Ideogram's edits are: the decoded result against the
+// base as fitted to its frame -- the same size and framing -- every pixel
+// the edit left alone put back (vpipe's diff-snapback); not with Keep
+// Unchanged Pixels off, a transparent result, or no base (a composition
+// of references); the Turbo alike.
+TEST(graph_builder, a_qwen_image_edit_is_snapped_back_against_its_fitted_base)
+{
+  for (const char* id : {"qwen-image-2.1", "qwen-image-2.1-turbo"}) {
+    auto job = job_for(id, kOpEditImage);
+    job.params["width"] = 1024;
+    job.params["height"] = 768;
+    const std::vector<vp::RefImage> pics = {
+        {"/in/photo.png", {1600, 1200}, false, true}};
+    auto g = vp::build_image_edit(job, pics);
+    REQUIRE_OK(g);
+    const Json* snap = find_stage(g->spec, "snapback");
+    REQUIRE(snap);
+    CHECK(jget<std::string>(*snap, "type", "") == "diff-snapback");
+    CHECK(src_of(snap, 0) == "vae-decode");
+    CHECK(src_of(snap, 1) == "ref-0-fit");
+    CHECK(!config_of(snap).contains("size_rule"));   // the same size
+    // Looser than Ideogram's 15 (catalog): Qwen redraws a pixel off.
+    CHECK(jget(config_of(snap), "threshold", 0.0) == 25.0);
+    CHECK(src_of(find_stage(g->spec, "save-image"), 0) == "snapback");
+    CHECK(g->width == 1024 && g->height == 768);
+    // Still made at the size asked (not at the picture's own).
+    CHECK(jget(config_of(find_stage(g->spec, "generate-image")), "width",
+               0) == 1024);
+    JobSpec off = job;
+    off.params["tuning"] = {{"snapback", false}};
+    auto o = vp::build_image_edit(off, pics);
+    REQUIRE_OK(o);
+    CHECK(!find_stage(o->spec, "snapback"));
+    CHECK(src_of(find_stage(o->spec, "save-image"), 0) == "vae-decode");
+    JobSpec clear = job;
+    clear.params["transparent"] = true;
+    auto c = vp::build_image_edit(clear, pics);
+    REQUIRE_OK(c);
+    CHECK(!find_stage(c->spec, "snapback"));
+    // A base fitted under a `base_area` (smaller than the output): the
+    // snapback resizes it to the picture.
+    JobSpec small = job;
+    small.model.engine["vpipe"]["edit"]["base_area"] = 400000;
+    auto s = vp::build_image_edit(small, pics);
+    REQUIRE_OK(s);
+    CHECK(jget<std::string>(config_of(find_stage(s->spec, "snapback")),
+                            "size_rule", "") == "fit");
+    auto compose = vp::build_image_edit(
+        job, {{"/in/fox.png", {512, 512}, false, /*base=*/false}});
+    REQUIRE_OK(compose);
+    CHECK(!find_stage(compose->spec, "snapback"));
+  }
+  // A picture from words is never snapped back.
+  auto t2i = job_for("qwen-image-2.1", kOpGenerateImage);
+  auto w = vp::build_text_to_image(t2i);
+  REQUIRE_OK(w);
+  CHECK(!find_stage(w->spec, "snapback"));
+}
+
 // A size asked for wins over the base's shape (the app always asks): the
 // base fills that frame, centre-cropped, and the size is put on the grid.
 TEST(graph_builder, qwen_edit_follows_the_size_asked_for)
@@ -216,7 +275,7 @@ TEST(graph_builder, base_exif_is_linked_to_the_result)
   CHECK(jget<std::string>(*src, "type", "") == exchange::kSourceType);
   const Json* save = find_stage(g->spec, "save-image");
   REQUIRE(save);
-  CHECK(src_of(save, 0) == "vae-decode");
+  CHECK(src_of(save, 0) == "snapback");
   CHECK(src_of(save, 1) == vp::kExifSource);
   CHECK(jget<std::string>(config_of(save), "software_host", "")
             .starts_with("Valtz "));
@@ -769,6 +828,138 @@ TEST(graph_builder, relayvsr_reads_its_own_size_and_makes_four_times)
   CHECK(find_stage(big->spec, "fit") == nullptr);
 }
 
+// SeedVR2 (vpipe d6072790): the clip read at its own size, the stage
+// resizing it to the size asked (even sides) and restoring it a chunk at
+// a time -- no gate, no fit-in -- its transformer named by the catalog's
+// block (variant, file), the template's seed, Settings › Upscaling's
+// colour fix, chunk overlap and arithmetic; an odd size fitted after.
+TEST(graph_builder, seedvr2_restores_a_clip_and_a_picture_at_any_scale)
+{
+  JobSpec job = job_for("seedvr2-3b", kOpUpscaleVideo);
+  job.model.dir = "/m/Comfy-Org/SeedVR2";
+  job.params = {{"width", 1280}, {"height", 704}, {"count", 40},
+                {"first", 8}};
+  JobInput in;
+  in.role = "source";
+  in.path = "/tmp/clip.mp4";
+  in.info.type = media::MediaType::Video;
+  in.info.frame.width = 640;
+  in.info.frame.height = 352;
+  in.info.frame_rate = {24, 1};
+  in.info.frame_count = 56;
+  job.inputs.push_back(in);
+  auto g = vp::build_upscale_video(job);
+  REQUIRE_OK(g);
+  const Json* up = find_stage(g->spec, "upscale");
+  REQUIRE(up);
+  CHECK(jget<std::string>(*up, "type", "") == "seedvr2-upscale");
+  CHECK(src_of(up, 0) == "read");
+  CHECK(find_stage(g->spec, "fit-in") == nullptr);
+  CHECK(find_stage(g->spec, "fit") == nullptr);
+  const Json c = config_of(up);
+  CHECK(jget<std::string>(c, "hf_dir", "") == "/m/Comfy-Org/SeedVR2");
+  CHECK(jget<std::string>(c, "variant", "") == "3b");
+  CHECK(jget<std::string>(c, "dit_format", "") == "fp16");
+  CHECK(jget<std::string>(c, "mode", "") == "video");
+  CHECK(jget(c, "output_width", 0) == 1280);
+  CHECK(jget(c, "output_height", 0) == 704);
+  CHECK(jget<std::int64_t>(c, "seed", 0) == 959948902156062);
+  CHECK(jget<std::string>(c, "color_correction", "") == "wavelet");
+  CHECK(!c.contains("temporal_overlap"));
+  CHECK(!c.contains("i8_gemm"));
+  CHECK(src_of(find_stage(g->spec, "tap"), 0) == "upscale");
+  CHECK(jget(config_of(find_stage(g->spec, "tap")), "max_frames", 0) ==
+        40);
+  REQUIRE(g->movie);
+  CHECK(g->movie->first == 8);
+  CHECK(g->movie->count == 40);
+  CHECK(g->movie->size.width == 640);
+  CHECK(g->movie->gate.group == 0);   // not gated
+  CHECK(g->movie->sample == media::Sample::U8);
+
+  // An odd size: made at even sides, fitted after; its settings, a seed
+  // asked, the int8 file's block, untuned.
+  JobSpec i8 = job_for("seedvr2-7b-sharp-int8", kOpUpscaleVideo);
+  i8.model.dir = job.model.dir;
+  i8.inputs = job.inputs;
+  i8.params = {{"width", 1281}, {"height", 705}, {"seed", 7},
+               {"tuning", {{"color_fix", "none"}, {"temporal_overlap", 2},
+                           {"weights", "int8"},
+                           {"i8_gemm", true}, {"i8_gemm_tier", "token"},
+                           {"sage_attn", true}, {"ane_ffn", true},
+                           {"ane_qkv", true}, {"autotune", false}}}};
+  auto h = vp::build_upscale_video(i8);
+  REQUIRE_OK(h);
+  vp::untune_stages(i8, h->spec);
+  const Json hc = config_of(find_stage(h->spec, "upscale"));
+  CHECK(jget<std::string>(hc, "variant", "") == "7b_sharp");
+  CHECK(jget<std::string>(hc, "dit_format", "") == "int8_convrot");
+  CHECK(jget(hc, "output_width", 0) == 1280);
+  CHECK(jget(hc, "output_height", 0) == 704);
+  CHECK(jget<std::int64_t>(hc, "seed", 0) == 7);
+  CHECK(jget<std::string>(hc, "color_correction", "") == "none");
+  CHECK(jget(hc, "temporal_overlap", 0) == 2);
+  CHECK(jget(hc, "i8_gemm", false));
+  CHECK(jget<std::string>(hc, "i8_gemm_tier", "") == "token");
+  CHECK(jget(hc, "sage_attn", false));
+  CHECK(jget(hc, "ane_ffn", false) && jget(hc, "ane_qkv", false));
+  CHECK(!jget(hc, "autotune", true));
+  CHECK(!hc.contains("weights") && !hc.contains("color_fix"));
+  const Json* fit = find_stage(h->spec, "fit");
+  REQUIRE(fit);
+  CHECK(jget(config_of(fit), "width", 0) == 1281);
+  CHECK(jget(config_of(fit), "height", 0) == 705);
+  CHECK(src_of(find_stage(h->spec, "tap"), 0) == "fit");
+
+  // A picture: one frame of its own (mode pictures), read as it is, an
+  // 8-bit PNG; no chunk overlap for a picture.
+  const auto png = test::temp_dir("gb-seedvr2-pic") / "pic.png";
+  {
+    std::vector<std::uint8_t> px(320 * 176 * 4, 120);
+    CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGContextRef ctx = CGBitmapContextCreate(
+        px.data(), 320, 176, 8, 320 * 4, cs,
+        static_cast<std::uint32_t>(kCGImageAlphaNoneSkipLast));
+    CGImageRef img = CGBitmapContextCreateImage(ctx);
+    CFURLRef url = CFURLCreateFromFileSystemRepresentation(
+        nullptr, reinterpret_cast<const UInt8*>(png.c_str()),
+        static_cast<CFIndex>(std::strlen(png.c_str())), false);
+    CGImageDestinationRef dst = CGImageDestinationCreateWithURL(
+        url, CFSTR("public.png"), 1, nullptr);
+    CGImageDestinationAddImage(dst, img, nullptr);
+    REQUIRE(CGImageDestinationFinalize(dst));
+    CFRelease(dst);
+    CFRelease(url);
+    CGImageRelease(img);
+    CGContextRelease(ctx);
+    CGColorSpaceRelease(cs);
+  }
+  JobSpec pic = job_for("seedvr2-7b", kOpUpscaleImage);
+  pic.model.dir = job.model.dir;
+  pic.params = {{"width", 1280}, {"height", 704},
+                {"tuning", {{"temporal_overlap", 2}}}};
+  JobInput pin;
+  pin.role = "source";
+  pin.path = png;
+  pin.info.type = media::MediaType::Image;
+  pin.info.frame.width = 320;
+  pin.info.frame.height = 176;
+  pic.inputs.push_back(pin);
+  auto p = vp::build_upscale_image(pic);
+  REQUIRE_OK(p);
+  const Json* pup = find_stage(p->spec, "upscale");
+  REQUIRE(pup);
+  CHECK(jget<std::string>(*pup, "type", "") == "seedvr2-upscale");
+  CHECK(jget<std::string>(config_of(pup), "mode", "") == "pictures");
+  CHECK(jget<std::string>(config_of(pup), "variant", "") == "7b");
+  CHECK(jget(config_of(pup), "output_width", 0) == 1280);
+  CHECK(!config_of(pup).contains("temporal_overlap"));
+  CHECK(find_stage(p->spec, "fit") == nullptr);
+  CHECK(src_of(find_stage(p->spec, "write"), 0) == "upscale");
+  REQUIRE(p->references.size() == 1);
+  CHECK(p->references[0].size.width == 320);
+}
+
 // RelayVSR restores a PICTURE too: a clip of one frame through its
 // stage, read as Read At says, fitted to the size by lanczos -- and its
 // 2x checkpoint (Model Scale x2: a folder of ComfyUI's holding both)
@@ -1263,6 +1454,27 @@ TEST(graph_builder, a_video_summary_reads_sparse)
     REQUIRE_OK(dg);
     CHECK(jget(config_of(find_stage(dg->spec, "summary")),
                ex::kSummarySceneFrames, 0) == 36);
+    // A tower reading each frame alone (Muse Glimmer's): a token a
+    // 28-pixel cell, 256 at most -- 576 x 320 is 21 x 12 = 252 a frame,
+    // 104 in two fifths of 65,536; 1152 x 640 held at 256, 102.
+    dense.params["context_tokens"] = 65536;
+    dense.params["video_frames"] = {{"cell", 28}, {"pairs", false},
+                                    {"most", 256}};
+    dg = vp::build_summarize_video(dense, {576, 320});
+    REQUIRE_OK(dg);
+    CHECK(jget(config_of(find_stage(dg->spec, "summary")),
+               ex::kSummarySceneFrames, 0) == 104);
+    dg = vp::build_summarize_video(dense, {1152, 640});
+    REQUIRE_OK(dg);
+    CHECK(jget(config_of(find_stage(dg->spec, "summary")),
+               ex::kSummarySceneFrames, 0) == 102);
+    // Paired unless it says not (Qwen3-VL's way): 90 a frame again.
+    dense.params["video_frames"] = {{"cell", 32}};
+    dg = vp::build_summarize_video(dense, {576, 320});
+    REQUIRE_OK(dg);
+    CHECK(jget(config_of(find_stage(dg->spec, "summary")),
+               ex::kSummarySceneFrames, 0) == 291);
+    dense.params.erase("video_frames");
     dense.params.erase("scene_pixels");
     dense.params.erase("context_tokens");
     // Cut at given shots: every frame kept, each shrunk to the budget by
@@ -3060,6 +3272,13 @@ TEST(graph_builder, chat_decodes_with_the_mtp_head)
       CHECK(jget(smp, "temperature", 0.0) == 1.0);
       CHECK(jget(smp, "top_p", 0.0) == 1.0);
       CHECK(jget(smp, "top_k", -1) == 0);
+      continue;
+    }
+    // Muse Glimmer as its generation config: 1.0, top-k 64, top-p 0.95.
+    if (m->family == "muse-glimmer") {
+      CHECK(jget(smp, "temperature", 0.0) == 1.0);
+      CHECK(jget(smp, "top_p", 0.0) == 0.95);
+      CHECK(jget(smp, "top_k", -1) == 64);
       continue;
     }
     if (m->family == "deepseek-v4.1") {
@@ -7177,13 +7396,25 @@ TEST(graph_builder, an_edits_latents_and_conditioning_are_kept_apart)
   CHECK(src_of(find_stage(lk->spec, "generate-image"), 8) ==
         vp::kKeptLatents);
 
-  // Both kept: no picture read, no encoder.
+  // Both kept: no encoder; the base alone read and fitted, for the
+  // snapback -- and with Keep Unchanged Pixels off, no picture read.
   fc.held.insert(cond_key);
   auto both = vp::build_image_edit(j, pics, &fc.c);
   REQUIRE_OK(both);
-  CHECK(both->references.empty());
-  CHECK(!find_stage(both->spec, "ref-0") && !find_stage(both->spec,
+  REQUIRE(both->references.size() == 1);
+  CHECK(both->references[0].base);
+  CHECK(find_stage(both->spec, "ref-0") && !find_stage(both->spec,
+                                                       vp::kRefList));
+  CHECK(src_of(find_stage(both->spec, "snapback"), 1) == "ref-0-fit");
+  CHECK(src_of(find_stage(both->spec, "ref-0-fit"), 0) == "ref-0");
+  JobSpec plain = j;
+  plain.params["tuning"] = {{"snapback", false}};
+  auto none = vp::build_image_edit(plain, pics, &fc.c);
+  REQUIRE_OK(none);
+  CHECK(none->references.empty());
+  CHECK(!find_stage(none->spec, "ref-0") && !find_stage(none->spec,
                                                         vp::kRefList));
+  CHECK(!find_stage(none->spec, "snapback"));
   CHECK(!find_stage(both->spec, "diffusion-conditioner"));
   CHECK(!find_stage(both->spec, "text-prompt"));
   CHECK(both->exif_from == "/base.png");

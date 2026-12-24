@@ -1241,7 +1241,10 @@ final class CompareCanvas: NSView {
             case 53:        // escape
                 onMarkupKey?(.escape)
                 return
-            case 36, 76 where canMarkupKey?(.enter) ?? false:  // return
+            // Return or keypad Enter, where the markup takes it (a `where`
+            // binds only the pattern before it: Return was always taken).
+            case 36 where canMarkupKey?(.enter) ?? false,
+                 76 where canMarkupKey?(.enter) ?? false:
                 onMarkupKey?(.enter)
                 return
             default:

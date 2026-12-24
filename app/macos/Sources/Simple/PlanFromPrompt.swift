@@ -87,8 +87,11 @@ extension AppModel {
     /// What stays on the screen between notices: while the agent sets up
     /// a plan, that it does.
     var restingNotice: Notice? {
-        planMaking == nil
-            ? nil : Notice(text: Self.planMakingText, level: .info)
+        if planMaking != nil {
+            return Notice(text: Self.planMakingText, level: .info)
+        }
+        // A long import: its progress stays until it ends.
+        return importNotice.map { Notice(text: $0.text, level: .info) }
     }
 
     /// The agent done with it, or stopped: its notice goes.

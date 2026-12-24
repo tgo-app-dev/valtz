@@ -32,6 +32,12 @@ struct SceneStage: View {
                         SceneHandles(state: s)
                             .allowsHitTesting(false)
                     }
+                    .overlay {
+                        if s.throughCamera {
+                            CameraPassepartout(state: s)
+                                .allowsHitTesting(false)
+                        }
+                    }
                 SceneViewControls(state: s)
                     .padding(.top, 10 + topClear)
                     .padding(.trailing, 10)
@@ -100,6 +106,13 @@ struct SceneViewControls: View {
                     state.throughCamera.toggle()
                 }
                 .disabled(state.sceneCamera == nil)
+                toggleButton("square.2.layers.3d", on: state.overlays,
+                             help: state.overlays
+                                 ? String(localized: "Overlays shown -- the grid and axes, cameras, lights, the selection's outline: click to hide them")
+                                 : String(localized: "Overlays hidden: the scene alone, as it is drawn. Click to show the grid and axes, cameras, lights and the selection's outline"))
+                {
+                    state.overlays.toggle()
+                }
                 toggleButton(state.camera.ortho ? "square.grid.3x3"
                                  : "perspective",
                              on: state.camera.ortho,
@@ -504,5 +517,28 @@ struct SceneTransport: View {
             }
         }
         .transition(.opacity.combined(with: .scale(scale: 0.95)))
+    }
+}
+
+/// Through the scene's camera: its FRAME (DESIGN §6c) -- the view
+/// outside it dimmed, as a camera's passepartout, its edge a line.
+private struct CameraPassepartout: View {
+    let state: SceneViewState
+
+    var body: some View {
+        GeometryReader { g in
+            let r = state.cameraFrame(in: g.size)
+            ZStack {
+                Path { p in
+                    p.addRect(CGRect(origin: .zero, size: g.size))
+                    p.addRect(r)
+                }
+                .fill(Color.black.opacity(0.55), style: FillStyle(eoFill: true))
+                Rectangle()
+                    .strokeBorder(Color.white.opacity(0.6), lineWidth: 1)
+                    .frame(width: r.width, height: r.height)
+                    .position(x: r.midX, y: r.midY)
+            }
+        }
     }
 }

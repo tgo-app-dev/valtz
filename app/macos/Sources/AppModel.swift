@@ -2032,6 +2032,15 @@ final class AppModel: TuningHost {
     /// A big file's import told in the notice -- its job and the words
     /// shown -- so its end takes the notice away (not left at "98%").
     var importNotice: (job: String, text: String)?
+    /// A movie of several audio tracks being imported: which one to keep,
+    /// asked in a floating card (AudioTrackChooser), answered through
+    /// `audioTrackAnswer`.
+    var audioTrackAsk: AudioTrackAsk?
+    @ObservationIgnored var audioTrackAnswer: CheckedContinuation<Int?, Never>?
+    /// Files whose audio tracks are being read or asked about, and each
+    /// file's import job once it is begun: what importedAssets waits for.
+    @ObservationIgnored var importsAsking: Set<String> = []
+    @ObservationIgnored var importJobs: [String: String] = [:]
 
     /// An upscale running (Render Upscaled, the Crop panel): its job.
     var upscaleJob: String?

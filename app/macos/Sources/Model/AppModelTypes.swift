@@ -981,6 +981,11 @@ struct JobPhase: Equatable {
     var step = 0
     var steps = 0
     var refineSteps = 0
+    /// A chunk's step (SeedVR2's): the clip's frames it covers, from 1,
+    /// of the clip's; 0 for none.
+    var frameFrom = 0
+    var frameTo = 0
+    var framesOf = 0
 
     init(phase: String) { self.phase = phase }
 
@@ -1002,14 +1007,17 @@ struct JobPhase: Equatable {
         step = p["step"] as? Int ?? 0
         steps = p["steps"] as? Int ?? 0
         refineSteps = p["refine_steps"] as? Int ?? 0
+        frameFrom = p["frame_from"] as? Int ?? 0
+        frameTo = p["frame_to"] as? Int ?? 0
+        framesOf = p["frames_of"] as? Int ?? 0
     }
 
     /// The phases in the order a generation runs them.
     static let order = ["prepare", "references", "score", "song", "speech",
                         "transcribe", "summarize", "separate", "clean",
-                        "denoise", "enlarge", "regenerate", "decode",
-                        "sound", "restore", "interpolate", "extract",
-                        "finish"]
+                        "denoise", "enlarge", "regenerate", "read",
+                        "decode", "sound", "restore", "interpolate",
+                        "extract", "finish"]
 
     /// A phase's name, as the inspector lists how long each took -- a
     /// song's sound rendered and decoded, a clip's soundtrack.
@@ -1030,6 +1038,8 @@ struct JobPhase: Equatable {
         case "sound": kind == .audio ? String(localized: "Decoding")
             : String(localized: "Soundtrack")
         case "restore": String(localized: "Restoring detail")
+        // An upscaler's frames read toward a chunk (SeedVR2).
+        case "read": String(localized: "Reading the frames")
         // A clip's frames made between its frames (DESIGN §4u).
         case "interpolate": String(localized: "Interpolating")
         // A guide extracted -- a depth map, poses (DESIGN §4e Guides).
@@ -1118,12 +1128,23 @@ struct JobPhase: Equatable {
             }
             return String(localized: "Refining · step \(d) of \(n) · \(pct)")
         case "decode":
+            if framesOf > 0 {
+                name = String(localized: "Decoding frames \(String(frameFrom))–\(String(frameTo)) of \(String(framesOf))")
+                break
+            }
             name = kind == .video ? String(localized: "Decoding the clip")
                 : String(localized: "Decoding the picture")
+        // An upscaler's input read toward its next chunk (SeedVR2).
+        case "read":
+            name = framesOf > 0
+                ? String(localized: "Reading frames \(String(frameFrom))–\(String(frameTo)) of \(String(framesOf))")
+                : String(localized: "Reading the frames")
         case "sound":
             name = kind == .audio ? String(localized: "Decoding the sound")
                 : String(localized: "Making the soundtrack")
-        case "restore": name = String(localized: "Restoring detail")
+        case "restore": name = framesOf > 0
+            ? String(localized: "Restoring frames \(String(frameFrom))–\(String(frameTo)) of \(String(framesOf))")
+            : String(localized: "Restoring detail")
         case "interpolate": name = String(localized: "Interpolating frames")
         case "extract": name = String(localized: "Extracting the guide")
         // A continuation's guide cleaned (DESIGN §4e): its frames decoded,

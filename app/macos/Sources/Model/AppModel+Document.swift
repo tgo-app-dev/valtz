@@ -535,7 +535,7 @@ extension AppModel {
     /// without one).
     func confirmStopTasks(_ live: [TaskDTO], agent: Bool,
                                   _ why: CloseReason) -> Bool {
-        let name = projectName ?? windowTitle
+        let name = windowTitle
         let title = String(localized: "“\(name)” has work still under way")
         var lines = live.prefix(6).map { t in
             "• " + (t.title.isEmpty ? t.op : t.title) + " — "
@@ -577,7 +577,7 @@ extension AppModel {
                            then done: @escaping @MainActor () -> Void) {
         withAnimation(Self.motion) {
             closingTasks = ClosingTasks(
-                project: projectName ?? windowTitle, reason: why,
+                project: windowTitle, reason: why,
                 total: live.count, left: live.map(\.title))
         }
         // Nothing typed meanwhile.

@@ -69,7 +69,6 @@ struct PlanAttentionSection: View {
                 if a.edited {
                     HStack(spacing: 6) {
                         Text("Edited by hand")
-                            .font(.callout)
                             .foregroundStyle(.secondary)
                         Button("Reset") {
                             preset(chunks: a.chunks, by: a.by,
@@ -151,7 +150,8 @@ struct PlanAttentionSection: View {
 
     private func framesStepper(_ v: Int, fps: Double,
                                range: ClosedRange<Int>,
-                               set: @escaping (Int) -> Void) -> some View {
+                               set: @escaping @MainActor (Int) -> Void)
+        -> some View {
         Stepper(value: Binding(get: { v }, set: set), in: range, step: 4) {
             Text(verbatim: "\(v) " + String(localized: "frames")
                  + String(format: " · %.1f s", Double(v) / max(1, fps)))

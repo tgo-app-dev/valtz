@@ -96,8 +96,18 @@ place(SceneObject& o, const Transform& t, std::int64_t frame, bool key)
   keys = {{0, t}};
 }
 
+// A 3-D composition's frame (width over height): set, else 3:2.
+double
+frame_aspect(const project::Asset& a)
+{
+  return a.canvas.framed()
+             ? static_cast<double>(a.canvas.frame_w) / a.canvas.frame_h
+             : static_cast<double>(media::kSceneFrameW) / media::kSceneFrameH;
+}
+
+// `aspect`: the frame a camera's lens is measured on.
 void
-apply_object_fields(SceneObject& o, const Json& op)
+apply_object_fields(SceneObject& o, const Json& op, double aspect)
 {
   if (op.contains("name") && op["name"].is_string()) {
     const std::string n = one_line(op["name"].get<std::string>());
@@ -110,6 +120,7 @@ apply_object_fields(SceneObject& o, const Json& op)
   Json j = media::to_json(Scene{{o}, {}, "", {}, Json::object()})
                ["objects"][0];
   bool any = false;
+  const double focal = media::focal_length(o.camera, aspect);
   for (const char* k : {"primitive", "camera", "light"}) {
     if (op.contains(k) && op[k].is_object()) {
       for (auto it = op[k].begin(); it != op[k].end(); ++it) {
@@ -124,6 +135,16 @@ apply_object_fields(SceneObject& o, const Json& op)
       o.primitive = one.objects[0].primitive;
       o.camera = one.objects[0].camera;
       o.light = one.objects[0].light;
+    }
+    // The lens by its millimetres on the frame: a focal length -- or a
+    // sensor, the focal length kept, as a camera's -- sets the field of
+    // view (one given wins).
+    const Json c = jget(op, "camera", Json::object());
+    if (!c.contains("yfov") &&
+        (c.contains("focal_length") || c.contains("sensor_width"))) {
+      const double f = std::clamp(jget(c, "focal_length", focal), 1.0, 1e4);
+      o.camera.yfov = std::clamp(
+          media::yfov_of_focal(f, o.camera.sensor_width, aspect), 1.0, 170.0);
     }
   }
 }
@@ -172,6 +193,9 @@ Controller::new_scene(ProjectId pid, std::string name, bool empty,
   c.folder = std::move(folder);
   c.rate = Rational{24, 1};
   c.timeline_frames = 250;   // Blender's: ten seconds and a half
+  // A full-frame camera's 3:2 (its cameras' lenses measured on it).
+  c.canvas.frame_w = media::kSceneFrameW;
+  c.canvas.frame_h = media::kSceneFrameH;
   c.scene = Scene{};
   if (!empty) { starter(*c.scene); }
   VALTZ_ASSIGN(project::Asset made, p->add_asset(std::move(c), 64));
@@ -258,7 +282,7 @@ Controller::scene_op(ProjectId pid, AssetId aid, const Json& op)
         s, o.kind == SceneObjectKind::Camera ? "camera"
            : o.kind == SceneObjectKind::Light ? "light" : "obj");
     o.name = media::new_object_name(s, base);
-    apply_object_fields(o, op);
+    apply_object_fields(o, op, frame_aspect(a));
     const std::string parent = jget<std::string>(op, "parent", "");
     if (!parent.empty()) {
       if (!s.find(parent)) { return missing(parent); }
@@ -289,7 +313,7 @@ Controller::scene_op(ProjectId pid, AssetId aid, const Json& op)
     const std::string id = jget<std::string>(op, "id", "");
     SceneObject* o = s.find(id);
     if (!o) { return missing(id); }
-    apply_object_fields(*o, op);
+    apply_object_fields(*o, op, frame_aspect(a));
     if (op.contains("parent") && op["parent"].is_string()) {
       const std::string to = op["parent"].get<std::string>();
       if (!to.empty() && !s.find(to)) { return missing(to); }
@@ -408,6 +432,29 @@ Controller::scene_op(ProjectId pid, AssetId aid, const Json& op)
       if (!o || o->kind != SceneObjectKind::Camera) { return missing(id); }
     }
     s.active_camera = id;
+  } else if (what == "frame") {
+    // Its FRAME: what a camera sees and its lens is measured on -- each
+    // camera's focal length kept, its field of view made anew.
+    const double was = frame_aspect(a);
+    const int w = std::clamp(jget(op, "width", 0), 16, 16384);
+    const int h = std::clamp(jget(op, "height", 0), 16, 16384);
+    const double now = static_cast<double>(w) / h;
+    for (auto& o : s.objects) {
+      if (o.kind != SceneObjectKind::Camera) { continue; }
+      const double f = media::focal_length(o.camera, was);
+      o.camera.yfov = std::clamp(
+          media::yfov_of_focal(f, o.camera.sensor_width, now), 1.0, 170.0);
+    }
+    VALTZ_TRY(p->update_asset(aid, [&](project::Asset& r) {
+      r.canvas.frame_w = w;
+      r.canvas.frame_h = h;
+      if (r.scene) { r.scene->objects = s.objects; }
+      return ok_status();
+    }));
+    post_("assets.changed", JobId{}, {{"project", pid}, {"asset", aid},
+                                      {"reason", "changed"}});
+    out["frame"] = {w, h};
+    return out;
   } else if (what == "length") {
     const auto n = jget<std::int64_t>(op, "frames", a.timeline_frames);
     VALTZ_TRY(p->update_asset(aid, [&](project::Asset& r) {
@@ -656,6 +703,10 @@ Controller::scene_plan(ProjectId pid, AssetId aid)
   for (const auto& o : s.objects) {
     Json j = media::to_json(Scene{{o}, {}, "", {}, Json::object()})
                  ["objects"][0];
+    if (o.kind == SceneObjectKind::Camera) {
+      j["camera"]["focal_length"] =
+          media::focal_length(o.camera, frame_aspect(a));
+    }
     media::Bounds b;
     switch (o.kind) {
       case SceneObjectKind::Primitive: {
@@ -772,8 +823,14 @@ Controller::scene_plan(ProjectId pid, AssetId aid)
   const auto frames = std::max<std::int64_t>(
       {is_scene(a) ? a.timeline_frames : 1, s.last_key() + 1,
        moving_frames(moving_for, rate)});
+  const double aspect = frame_aspect(a);
+  const int fw = a.canvas.framed() ? a.canvas.frame_w : media::kSceneFrameW;
+  const int fh = a.canvas.framed() ? a.canvas.frame_h
+                                   : static_cast<int>(std::lround(
+                                         fw / aspect));
   return Json{{"name", a.name},
               {"editable", is_scene(a)},
+              {"frame", {fw, fh}},
               {"rate", {rate.num, rate.den}},
               {"frames", frames},
               {"animated", s.animated() || moving_for > 0 || shaded_moving},

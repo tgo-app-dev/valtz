@@ -1183,13 +1183,28 @@ build_image(const JobSpec& job, const std::vector<RefImage>& refs,
   // Custom's Keep Unchanged Pixels off (catalog option `snapback`): not
   // snapped back -- a restore, slight everywhere, reads as unchanged and
   // would be undone.
+  // A TRANSPARENT result (Qwen-Image's RGBA) neither: snapback reads no
+  // alpha and would drop it.
   const bool keep_pixels =
-      jget(jget(job.params, "tuning", Json::object()), "snapback", true);
-  const Json snapback = own_size && keep_pixels ? jget(ed, "snapback", Json())
-                                                : Json();
+      jget(jget(job.params, "tuning", Json::object()), "snapback", true) &&
+      !jget(job.params, "transparent", false);
+  // Or a base FITTED TO THE OUTPUT'S FRAME (Qwen-Image 2.1's: filled,
+  // centre-cut) snapped back against that fitted base -- the result's
+  // size and framing, so what the edit left alone lines up pixel for
+  // pixel; where the fit is smaller (a `base_area`), resized to it.
+  const bool fitted_base = have_refs && feeds[0].base && !own_size;
+  Json snapback = (own_size || fitted_base) && keep_pixels
+                      ? jget(ed, "snapback", Json())
+                      : Json();
+  if (fitted_base && snapback.is_object() &&
+      (feeds[0].fitted.width != width ||
+       feeds[0].fitted.height != height)) {
+    snapback["size_rule"] = "fit";
+  }
   // The picture the edit is made from, as snapback restores it.
   const std::string base_pic =
-      have_refs && feeds[0].presized.width > 0 ? feeds[0].stage + "-size"
+      fitted_base                              ? feeds[0].stage + "-fit"
+      : have_refs && feeds[0].presized.width > 0 ? feeds[0].stage + "-size"
       : have_refs                              ? feeds[0].stage
                                                : std::string();
   if (own_size) {
@@ -1326,8 +1341,14 @@ build_image(const JobSpec& job, const std::vector<RefImage>& refs,
     // from it.
     stages.push_back(stage(feeds[0].stage, ex::kSourceType, Json::array(),
                            Json::object()));
+    std::string from = feeds[0].stage;
     if (feeds[0].presized.width > 0) {
       add_presize(stages, feeds[0]);
+      from = feeds[0].stage + "-size";
+    }
+    if (fitted_base) {
+      stages.push_back(stage(feeds[0].stage + "-fit", "image-resample",
+                             Json::array({port(from)}), fits[0]));
     }
     g.references = {feeds[0]};
   }
@@ -4898,7 +4919,143 @@ build_relayvsr_video(const JobSpec& job, const Json& up)
   return g;
 }
 
+// A seedvr2-upscale stage's config (the `upscale` block's `kind`
+// "seedvr2"; vpipe d6072790, DESIGN §4f): ComfyUI's repack's folder,
+// the transformer the block names (`variant` 3b | 7b | 7b_sharp,
+// `dit_format` fp16 | int8_convrot), the frames resized to the size
+// asked -- even sides, as the stage cuts them -- by its own Lanczos, one
+// step at the job's seed (the template's where none), Settings ›
+// Upscaling's colour fix, and its arithmetic.
+Json
+seedvr2_config(const JobSpec& job, const Json& up, int W, int H,
+               bool pictures)
+{
+  const Json t = jget(job.params, "tuning", Json::object());
+  const auto seed = jget<std::int64_t>(job.params, "seed", 0);
+  Json cfg = {
+      {"hf_dir", job.model.dir.string()},
+      {"variant", jget<std::string>(up, "variant", "3b")},
+      {"dit_format", jget<std::string>(up, "dit_format", "fp16")},
+      {"mode", pictures ? "pictures" : "video"},
+      {"output_width", std::max(16, W / 2 * 2)},
+      {"output_height", std::max(16, H / 2 * 2)},
+      {"seed", seed > 0 ? seed : std::int64_t{959948902156062}},
+      {"color_correction",
+       jget<std::string>(t, "color_fix", "wavelet")},
+      {"output_dtype", "u8"}};
+  if (!pictures) {
+    if (const int o = jget(t, "temporal_overlap", 0); o > 0) {
+      cfg["temporal_overlap"] = std::clamp(o, 0, 8);
+    }
+  }
+  const Json all = accel_of(job);
+  for (const char* k : {"i8_gemm", "i8_gemm_tier", "sage_attn", "sage_pv8",
+                        "ane_ffn", "ane_qkv", "ane_rows", "ane_int8",
+                        "ane_int8_tier"}) {
+    if (all.contains(k)) {
+      cfg[k] = all[k];
+    }
+  }
+  return cfg;
 }
+
+// upscale-video by SEEDVR2: the clip's frames in at their own size (the
+// stage resizes them itself, as ComfyUI's workflow does, then restores
+// them a chunk at a time -- as many frames as this Mac holds, encoded as
+// they come), out one for one, fitted to an odd size asked by lanczos.
+// Not gated: the stage takes every frame as it comes (it holds a chunk's
+// latents, not the frames), so the feed's backpressure alone paces it.
+Result<BuiltGraph>
+build_seedvr2_video(const JobSpec& job, const Json& up)
+{
+  const JobInput& in = job.inputs.front();
+  const int W = jget(job.params, "width", 0);
+  const int H = jget(job.params, "height", 0);
+  const int SW = in.info.frame.width;
+  const int SH = in.info.frame.height;
+  const Rational rate = in.info.frame_rate.num > 0 ? in.info.frame_rate
+                                                   : Rational{24, 1};
+  const double fps = rate.to_double();
+  const std::int64_t total = in.info.frame_count;
+  const std::int64_t first = std::max<std::int64_t>(
+      0, jget<std::int64_t>(job.params, "first", 0));
+  std::int64_t count = jget<std::int64_t>(job.params, "count", -1);
+  if (count <= 0) {
+    count = total > first ? total - first : 0;
+  }
+  if (total > 0) {
+    count = std::min(count, total - first);
+  }
+  if (count <= 0) {
+    return make_error(Code::InvalidArgument, "the clip has no frames there");
+  }
+  BuiltGraph g;
+  const std::string jid = job.id.str();
+  const ClipFormat kept = clip_format(job);
+  g.output = job.output_dir / std::format("{}.{}", jid, kept.ext);
+  g.sound = kept.sound;
+  fs::path written = g.output;
+  if (in.info.has_audio) {
+    g.video_part = job.output_dir / std::format("{}-picture.{}", jid,
+                                                kept.ext);
+    g.audio_part = in.path;
+    g.audio_is_source = true;
+    g.audio_start = static_cast<double>(first) / fps;
+    g.audio_duration = static_cast<double>(count) / fps;
+    written = g.video_part;
+  }
+  g.width = W;
+  g.height = H;
+  g.frames = count;
+  MovieFeed m;
+  m.stage = "read";
+  m.path = in.path;
+  m.rate = rate;
+  m.first = first;
+  m.count = count;
+  m.size = {SW, SH};
+  m.sample = media::Sample::U8;
+  const auto& c = in.info.frame.color;
+  m.tags = {{"color_primaries", static_cast<int>(c.primaries)},
+            {"color_transfer", static_cast<int>(c.transfer)},
+            {"color_matrix", static_cast<int>(c.matrix)},
+            {"color_full_range", true},
+            {"fps", fps},
+            {"fps_num", rate.num},
+            {"fps_den", rate.den}};
+  g.movie = std::move(m);
+  Json stages = Json::array();
+  stages.push_back(stage("read", ex::kSourceType, Json::array(),
+                         Json::object()));
+  Json cfg = seedvr2_config(job, up, W, H, false);
+  const int OW = cfg["output_width"].get<int>();
+  const int OH = cfg["output_height"].get<int>();
+  stages.push_back(stage("upscale", "seedvr2-upscale",
+                         Json::array({port("read")}), std::move(cfg)));
+  std::string last = "upscale";
+  if (OW != W || OH != H) {
+    stages.push_back(stage("fit", "image-resample",
+                           Json::array({port(last)}),
+                           {{"width", W}, {"height", H}, {"fit", "stretch"},
+                            {"algorithm", "lanczos"}}));
+    last = "fit";
+  }
+  stages.push_back(stage("tap", ex::kTapType, Json::array({port(last)}),
+                         {{ex::kTapMaxFrames, count}}));
+  stages.push_back(stage("write", "avf-save-video",
+                         Json::array({port("tap")}),
+                         {{"path", written.string()},
+                          {"codec", kept.codec},
+                          {"alpha", "drop"},
+                          {"fps", fps},
+                          {"frames", count}}));
+  g.spec = {{"id", "valtz-" + jid},
+            {"stages", stages},
+            {"subpipelines", Json::array()}};
+  return g;
+}
+
+}  // namespace
 
 Result<BuiltGraph>
 build_upscale_video(const JobSpec& job)
@@ -4920,6 +5077,9 @@ build_upscale_video(const JobSpec& job)
                        "upscale", Json::object());
   if (jget<std::string>(up, "kind", "") == "relayvsr") {
     return build_relayvsr_video(job, up);
+  }
+  if (jget<std::string>(up, "kind", "") == "seedvr2") {
+    return build_seedvr2_video(job, up);
   }
   const int grid = std::max(16, jget(up, "grid", 128));
   const int PW = ceil_to(W, grid);
@@ -5948,6 +6108,58 @@ build_relayvsr_image(const JobSpec& job, const Json& up)
   return g;
 }
 
+// upscale-image by SEEDVR2: the picture read at its own size, resized by
+// the stage to the size asked (even sides) and restored in one step
+// (`mode` pictures), fitted to an odd size by lanczos, written as an
+// 8-bit PNG (the stage's u8, as ComfyUI saves it).
+Result<BuiltGraph>
+build_seedvr2_image(const JobSpec& job, const Json& up)
+{
+  const JobInput& in = job.inputs.front();
+  const int W = jget(job.params, "width", 0);
+  const int H = jget(job.params, "height", 0);
+  VALTZ_ASSIGN(media::PixelSize src, media::oriented_size(in.path));
+  if (src.width <= 0 || src.height <= 0) {
+    return make_error(Code::InvalidArgument, "an upscale needs a picture");
+  }
+  BuiltGraph g;
+  const std::string jid = job.id.str();
+  g.output = job.output_dir / std::format("{}.png", jid);
+  g.width = W;
+  g.height = H;
+  RefFeed f;
+  f.stage = "read";
+  f.path = in.path;
+  f.size = src;
+  f.fitted = src;
+  f.channels = 3;
+  g.references.push_back(f);
+  Json stages = Json::array();
+  stages.push_back(stage("read", ex::kSourceType, Json::array(),
+                         Json::object()));
+  Json cfg = seedvr2_config(job, up, W, H, true);
+  const int OW = cfg["output_width"].get<int>();
+  const int OH = cfg["output_height"].get<int>();
+  stages.push_back(stage("upscale", "seedvr2-upscale",
+                         Json::array({port("read")}), std::move(cfg)));
+  std::string last = "upscale";
+  if (OW != W || OH != H) {
+    stages.push_back(stage("fit", "image-resample",
+                           Json::array({port(last)}),
+                           {{"width", W}, {"height", H}, {"fit", "stretch"},
+                            {"algorithm", "lanczos"}}));
+    last = "fit";
+  }
+  stages.push_back(stage("write", "save-image", Json::array({port(last)}),
+                         {{"path", g.output.string()},
+                          {"format", "png"},
+                          {"bit_depth", 8}}));
+  g.spec = {{"id", "valtz-" + jid},
+            {"stages", stages},
+            {"subpipelines", Json::array()}};
+  return g;
+}
+
 // upscale-image by KANDINSKY IMAGESR 2.0 (the `upscale` block's `kind`
 // "kandinsky"; vpipe's kandinsky-image-sr, DESIGN §4f): one step a
 // 1024-pixel tile, the picture made at exactly one of its factors (the
@@ -6063,6 +6275,9 @@ build_upscale_image(const JobSpec& job)
                        "upscale", Json::object());
   if (jget<std::string>(up, "kind", "") == "relayvsr") {
     return build_relayvsr_image(job, up);
+  }
+  if (jget<std::string>(up, "kind", "") == "seedvr2") {
+    return build_seedvr2_image(job, up);
   }
   if (const auto kind = jget<std::string>(up, "kind", "");
       kind == "kandinsky" || kind == "esrgan") {
@@ -6838,9 +7053,23 @@ build_summarize_video(const JobSpec& job, media::PixelSize size)
   // of it). A Qwen3-VL tower merges two frames into one block (vpipe's
   // VideoTurn pairs them), a token a 32 x 32 cell: 90 a frame at 576 x
   // 320, 405 at 864 x 480, 360 at 1152 x 640 (two of them one block).
-  const std::int64_t frame_tokens = std::max<std::int64_t>(
+  // A tower reading each frame alone (catalog video_frames: Muse
+  // Glimmer's, a token a 28-pixel cell, 256 at most -- VideoTurn's frame
+  // budget) counts so: two fifths of the context then hold as many
+  // frames as it reads.
+  std::int64_t frame_tokens = std::max<std::int64_t>(
       1, static_cast<std::int64_t>(size.width / 32) * (size.height / 32) /
              2);
+  if (const Json vf = jget(job.params, "video_frames", Json());
+      vf.is_object()) {
+    const int cell = std::max(1, jget(vf, "cell", 32));
+    const auto most = jget<std::int64_t>(vf, "most", 0);
+    std::int64_t t = static_cast<std::int64_t>(
+        (size.width + cell - 1) / cell) * ((size.height + cell - 1) / cell);
+    if (jget(vf, "pairs", true)) { t /= 2; }
+    if (most > 0) { t = std::min(t, most); }
+    frame_tokens = std::max<std::int64_t>(1, t);
+  }
   const std::int64_t context = static_cast<std::int64_t>(
       helper_max_pages(job)) * kHelperPageTokens;
   int scene = static_cast<int>(std::clamp<std::int64_t>(
@@ -7127,6 +7356,7 @@ untune_stages(const JobSpec& job, Json& graph)
       "text-to-speech",  "vae-decode",            "vae-encode",
       "latent-upscale",  "diffusion-conditioner", "video-ref-encoder",
       "relayvsr-upscale", "kandinsky-image-sr", "esrgan-upscale",
+      "seedvr2-upscale",
   };
   // A graph's stages, and those of the subpipelines it holds.
   auto walk = [&](auto& self, Json& g) -> void {

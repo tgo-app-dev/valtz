@@ -2606,3 +2606,22 @@ struct AgentSettings: Decodable, Sendable, Equatable {
     var cloud: AgentCloudSettings
     var keys: [String: Bool]
 }
+
+/// A movie's audio track, as an import reads it (core
+/// import_audio_tracks): what the import's chooser lists.
+struct AudioTrackDTO: Decodable, Sendable, Hashable {
+    var index: Int
+    var codec: String
+    var channels: Int
+    var rate: Double
+    var seconds: Double
+    var language: String
+    var title: String
+}
+
+/// The import's question: which of a movie's audio tracks to keep.
+struct AudioTrackAsk: Identifiable {
+    let id = UUID()
+    let file: URL
+    let tracks: [AudioTrackDTO]
+}

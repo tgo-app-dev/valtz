@@ -7,7 +7,8 @@
 //   valtzctl new <project.valtz> [name]       create a project
 //   valtzctl info <project.valtz>             assets, versions, staleness
 //   valtzctl paths                            where Valtz keeps things
-//   valtzctl import <project.valtz> [--copy|--link] <file>...
+//   valtzctl import <project.valtz> [--copy|--link] [--audio-track N] <file>...
+//   valtzctl import --tracks <file>
 //                                             import (default: link video
 //                                             in place, copy the rest)
 //   valtzctl links <project.valtz>            re-check linked originals
@@ -184,7 +185,10 @@ usage()
       "         where they are and still used; the cache moved, kept or\n"
       "         dropped. A move across drives is copied, counted, then the\n"
       "         old files deleted)\n"
-      "  import <project.valtz> [--copy|--link] <file>...\n"
+      "  import <project.valtz> [--copy|--link] [--audio-track N] <file>...\n"
+      "                          (--audio-track: of a movie with several\n"
+      "                          audio tracks, that one alone, from 0)\n"
+      "  import --tracks <file>  its audio tracks, as an import reads them\n"
       "  links <project.valtz>\n"
       "  thumb <project.valtz> <asset-id> [px]\n"
       "  recipe <project.valtz> <asset-id>\n"
@@ -1492,10 +1496,34 @@ follow(Controller& c, JobId job, std::string* made = nullptr)
   int tenth = -1;
   // An export's previews come twice a second: one line in five seconds.
   auto previewed = std::chrono::steady_clock::time_point{};
+  // VALTZ_STOP_AFTER=<s>: the job stopped that long after it is followed,
+  // as the app's Stop -- and how long it then took to end, said.
+  double stop_after = -1;
+  if (const char* s = std::getenv("VALTZ_STOP_AFTER")) {
+    stop_after = std::atof(s);
+  }
+  const auto began = std::chrono::steady_clock::now();
+  auto stopped_at = std::chrono::steady_clock::time_point{};
   for (;;) {
+    const auto now_t = std::chrono::steady_clock::now();
+    if (stop_after >= 0 && stopped_at == decltype(stopped_at){} &&
+        std::chrono::duration<double>(now_t - began).count() >=
+            stop_after) {
+      stopped_at = now_t;
+      std::printf("stopping (VALTZ_STOP_AFTER)\n");
+      (void)c.cancel(job, "VALTZ_STOP_AFTER");
+    }
     Event ev;
-    if (!c.events().wait(ev, 1000)) {
+    if (!c.events().wait(ev, 200)) {
       continue;
+    }
+    if (stopped_at != decltype(stopped_at){} &&
+        (ev.kind == "job.finished" || ev.kind == "job.failed" ||
+         ev.kind == "job.cancelled") && ev.job == job) {
+      std::printf("ended %.1f s after the stop\n",
+                  std::chrono::duration<double>(
+                      std::chrono::steady_clock::now() - stopped_at)
+                      .count());
     }
     if (ev.kind == "log") {
       continue;  // already printed by the log sink
@@ -4376,6 +4404,22 @@ main(int argc, char** argv)
     }
     return 0;
   }
+  if (cmd == "import" && args.size() == 2 && args[0] == "--tracks") {
+    auto r = c.import_audio_tracks(args[1]);
+    if (!r.ok()) {
+      return fail(r.error());
+    }
+    for (const auto& t : (*r)["tracks"]) {
+      std::printf("%d  %s  %d ch  %.0f Hz  %.2f s  %s  %s\n",
+                  t["index"].get<int>(),
+                  t["codec"].get<std::string>().c_str(),
+                  t["channels"].get<int>(), t["rate"].get<double>(),
+                  t["seconds"].get<double>(),
+                  t["language"].get<std::string>().c_str(),
+                  t["title"].get<std::string>().c_str());
+    }
+    return 0;
+  }
   if (cmd == "import") {
     if (args.size() < 2) {
       return usage();
@@ -4386,16 +4430,23 @@ main(int argc, char** argv)
     }
     project::ImportOptions opts;
     std::vector<fs::path> files;
+    int track = -1;
     for (std::size_t i = 1; i < args.size(); ++i) {
       if (args[i] == "--copy") {
         opts.placement = project::Placement::Copy;
+      } else if (args[i] == "--audio-track" && i + 1 < args.size()) {
+        track = std::atoi(args[++i].c_str());
       } else if (args[i] == "--link") {
         opts.placement = project::Placement::Link;
       } else {
         files.emplace_back(args[i]);
       }
     }
-    auto j = c.import_files(*pid, files, opts);
+    std::map<std::string, int> tracks;
+    if (track >= 0) {
+      for (const auto& f : files) { tracks[f.string()] = track; }
+    }
+    auto j = c.import_files(*pid, files, opts, std::move(tracks));
     if (!j.ok()) {
       return fail(j.error());
     }

@@ -1631,10 +1631,18 @@ write_scene_glb(const Scene& s, const std::map<std::string, MeshData>& meshes,
         // 683 lm/W over the sphere; a sun's W/m² as lux.
         const double cd = l.type == "sun" ? l.power
                                           : l.power * 683 / (4 * kPi) / 1000;
-        Json lj = {{"type", l.type == "sun" ? "directional" : l.type},
+        // An area has no punctual kind: a point of its power, its shape
+        // in the extras.
+        Json lj = {{"type", l.type == "sun"    ? "directional"
+                            : l.type == "area" ? "point"
+                                               : l.type},
                    {"color", {l.color[0], l.color[1], l.color[2]}},
                    {"intensity", cd},
                    {"extras", {{"valtz_power", l.power}}}};
+        if (l.type == "area") {
+          lj["extras"]["valtz_area"] = {{"shape", l.shape}, {"size", l.size},
+                                        {"size_y", l.size_y}};
+        }
         if (l.type == "spot") {
           const double outer = l.spot_angle * kPi / 360;
           lj["spot"] = {{"outerConeAngle", outer},
